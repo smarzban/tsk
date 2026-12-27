@@ -5,11 +5,13 @@
 //! load and a diff, and only a change to a matching task ends the watch.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
 use crate::cli::context::InvocationContext;
+use crate::cli::home::HomeSession;
 use crate::cli::list::{self, ListError, ListInput};
 use crate::cli::{args, common};
 use crate::domain::{DomainState, HumanStatus, Task, TaskScope};
@@ -196,8 +198,9 @@ struct Seen {
 
 /// A watch with its baseline taken. [`Watcher::start`] reads the store and refuses a bad
 /// task, project, or store before any wait; [`Watcher::wait`] blocks.
-#[derive(Debug)]
 pub struct Watcher {
+    /// Set on a machine that works on the board of its Home, which says when that changes.
+    home: Option<Rc<HomeSession>>,
     input: ListInput,
     scope: Option<TaskScope>,
     store: TaskStore,
@@ -213,10 +216,12 @@ impl Watcher {
     pub fn start(input: WatchInput, context: &InvocationContext) -> Result<Self, ListError> {
         let store = context.store(input.list.state_dir.clone());
         // Stat before the load: a save between the two shows as a new signature next check.
-        let signature = store.state_signature();
-        let domain = store
-            .load()
-            .map_err(|error| ListError::Store(error.to_string()))?;
+        let home = context.home_session();
+        let signature = match home {
+            Some(_) => None,
+            None => store.state_signature(),
+        };
+        let domain = context.load(&store).map_err(ListError::Store)?;
         if let Some(missing) = input
             .list
             .tasks
@@ -228,6 +233,7 @@ impl Watcher {
         let scope = list::resolve_scope(&input.list, &domain, context)?;
         let baseline = snapshot(&input.list, scope.as_ref(), &store, &domain)?;
         Ok(Self {
+            home,
             input: input.list,
             scope,
             store,
@@ -255,6 +261,9 @@ impl Watcher {
             return Ok(WatchEvent::Matched(matched));
         }
         let deadline = Instant::now() + self.timeout;
+        if let Some(home) = self.home.take() {
+            return self.wait_for_home(&home, deadline);
+        }
         let first = self
             .interval
             .unwrap_or(Duration::from_millis(FIRST_INTERVAL_MS));
@@ -296,6 +305,34 @@ impl Watcher {
                     }
                 }
                 Err(error) => failed = Some(error),
+            }
+        }
+    }
+}
+
+impl Watcher {
+    /// [`Self::wait`] on the board of Home. Out of reach, it is looked for until `deadline`.
+    fn wait_for_home(
+        mut self,
+        home: &HomeSession,
+        deadline: Instant,
+    ) -> Result<WatchEvent, ListError> {
+        loop {
+            match home.wait_for_change(deadline) {
+                Ok(false) => return Ok(WatchEvent::Timeout),
+                Ok(true) => {
+                    let board = home.state();
+                    let seen = snapshot(&self.input, self.scope.as_ref(), &self.store, &board)?;
+                    let changes = diff(&self.baseline, &seen, &board);
+                    self.baseline = seen;
+                    if !changes.is_empty() {
+                        return Ok(WatchEvent::Changed(changes));
+                    }
+                }
+                Err(failure) if Instant::now() >= deadline || !failure.may_pass() => {
+                    return Err(ListError::Store(home.fail(failure)));
+                }
+                Err(_) => {}
             }
         }
     }

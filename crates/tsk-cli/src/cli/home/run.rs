@@ -1,0 +1,126 @@
+//! Running a command on the board of Home: the same verbs as on Home itself, on a copy.
+
+use std::io::Read;
+use std::rc::Rc;
+
+use super::session::{HomeSession, Setback};
+use super::{joined, Failure};
+use crate::cli::context::InvocationContext;
+use crate::cli::{args, parser, presenter, run_in, verb_help_requested, CliOutput};
+use crate::devices::HomeCredentials;
+use crate::domain::actor_from_env;
+use crate::scope::with_projects_elsewhere;
+
+/// How often a command runs again because someone else changed what it was changing.
+const TRIES: usize = 8;
+
+/// The verbs that work on the board, wherever that is.
+const VERBS: [&str; 12] = [
+    "add",
+    "archive",
+    "artifacts",
+    "checks",
+    "edit",
+    "list",
+    "project",
+    "reply",
+    "status",
+    "steps",
+    "unarchive",
+    "watch",
+];
+
+/// The verbs that work on this machine's own agents, worktrees and files, or on the store itself.
+const HOME_ONLY: [&str; 5] = ["backup", "clean", "dispatch", "restore", "trash"];
+
+/// What `args` gives on a machine that was joined to a Home. `None` on any other, and for a
+/// command that has nothing to do with a board.
+pub(crate) fn run(
+    args: &[String],
+    stdin: &mut impl Read,
+    stdin_is_tty: bool,
+    terminal_width: Option<usize>,
+) -> Option<CliOutput> {
+    let verb = args.get(1)?;
+    let home_only = HOME_ONLY.contains(&verb.as_str());
+    if !(home_only || VERBS.contains(&verb.as_str())) || verb_help_requested(args) {
+        return None;
+    }
+    let state_dir = args::scan_state_dir(args);
+    let credentials = match joined(&state_dir) {
+        Ok(credentials) => credentials?,
+        Err(error) => return Some(presenter::home_rejected(verb, &error)),
+    };
+    if home_only || reaches_an_agent(args) {
+        return Some(refuse(
+            verb,
+            "home-only",
+            "agents, worktrees, backups and the trash are on the board's own machine; run it there",
+        ));
+    }
+    let output = on_home(args, &credentials, stdin, stdin_is_tty, terminal_width);
+    Some(output.unwrap_or_else(|failure| presenter::home_failed(verb, &failure)))
+}
+
+/// Whether a flag asks for work on an agent. What parses with a mistake is refused by its verb.
+fn reaches_an_agent(args: &[String]) -> bool {
+    match args.get(1).map(String::as_str) {
+        Some("status") => parser::parse_flag_status(args)
+            .is_ok_and(|status| status.again || status.clean || status.merge || status.send),
+        Some("reply") => parser::parse_flag_reply(args).is_ok_and(|reply| reply.send),
+        _ => false,
+    }
+}
+
+fn refuse(verb: &str, code: &str, message: &str) -> CliOutput {
+    presenter::home_failed(
+        verb,
+        &Failure::Refused {
+            code: code.into(),
+            message: message.into(),
+        },
+    )
+}
+
+fn on_home(
+    args: &[String],
+    credentials: &HomeCredentials,
+    stdin: &mut impl Read,
+    stdin_is_tty: bool,
+    terminal_width: Option<usize>,
+) -> Result<CliOutput, Failure> {
+    // Read once, as the command may run again. Only a plan is ever read from there.
+    let mut piped = Vec::new();
+    let reads = parser::parse_flag_add(args).is_ok_and(|add| !add.has_item_flags);
+    if reads && !stdin_is_tty {
+        let read = stdin.read_to_end(&mut piped);
+        read.map_err(|error| Failure::Refused {
+            code: "unreadable-plan".into(),
+            message: error.to_string(),
+        })?;
+    }
+    let session = HomeSession::open(credentials, args::scan_state_dir(args))?;
+    let session = Rc::new(session);
+    for _ in 0..TRIES {
+        let context = InvocationContext::at_home(&actor_from_env(), Rc::clone(&session));
+        // The same path is another directory on the board's machine.
+        let output = with_projects_elsewhere(true, || {
+            run_in(
+                args.to_vec(),
+                &mut piped.as_slice(),
+                stdin_is_tty,
+                terminal_width,
+                &context,
+            )
+        });
+        match session.take_setback() {
+            None => return Ok(output),
+            Some(Setback::Failed(failure)) => return Err(failure),
+            Some(Setback::Overtaken) => session.refresh()?,
+        }
+    }
+    Err(Failure::Refused {
+        code: "task-changed".into(),
+        message: "the board keeps changing; nothing was saved, try again".into(),
+    })
+}

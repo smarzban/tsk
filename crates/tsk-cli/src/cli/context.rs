@@ -2,16 +2,23 @@
 //! its process. A command another machine relays runs the same verbs with a context of its own.
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
+use crate::agents::{AgentLoadError, AgentProfiles};
 use crate::cli::common;
+use crate::cli::home::HomeSession;
 use crate::context::{snapshot_from_env, InvocationSnapshot};
+use crate::dispatch::exec::{BaseChecks, ExecutionRouter};
 use crate::dispatch::HostKind;
 use crate::domain::{
-    Admission, ArtifactDraft, ArtifactError, DomainState, EnvId, OperationId, ProvenanceOrigin,
-    TaskScope,
+    Admission, ArtifactDraft, ArtifactError, Assignee, DomainState, EnvId, OperationId,
+    ProvenanceOrigin, TaskScope,
 };
-use crate::scope::{remote_project_key, resolve_permissive_project_path, ProjectResolveError};
+use crate::repository::{adopt_project, project_of_directory};
+use crate::scope::{
+    remote_project_key, resolve_flag_scope, resolve_permissive_project_path, ProjectResolveError,
+};
 use crate::spool::Seen;
 use crate::store::{TaskStore, TrashLine};
 
@@ -54,6 +61,8 @@ enum Board {
         state: Box<RefCell<DomainState>>,
         state_dir: PathBuf,
     },
+    /// The one of the Home that this machine was joined to. No store here is opened.
+    Home(Rc<HomeSession>),
 }
 
 /// What became of the change [`InvocationContext::op_id`] names.
@@ -129,6 +138,54 @@ impl InvocationContext {
         }
     }
 
+    /// `actor` on a machine that works on the board of its Home.
+    pub(crate) fn at_home(actor: &str, session: Rc<HomeSession>) -> Self {
+        Self {
+            allow_dispatch: false,
+            board: Board::Home(session),
+            ..Self::of(actor)
+        }
+    }
+
+    /// The board of Home, on a machine that was joined to one.
+    pub(crate) fn home(&self) -> Option<&HomeSession> {
+        match &self.board {
+            Board::Home(session) => Some(session),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn home_session(&self) -> Option<Rc<HomeSession>> {
+        match &self.board {
+            Board::Home(session) => Some(Rc::clone(session)),
+            _ => None,
+        }
+    }
+
+    /// The agent profiles a task can be assigned to: the ones where the board is.
+    pub(crate) fn profiles(&self, state_dir: &Path) -> Result<AgentProfiles, AgentLoadError> {
+        match self.home() {
+            Some(home) => Ok(AgentProfiles::named(&home.board().agents)),
+            None => AgentProfiles::load(state_dir),
+        }
+    }
+
+    pub(crate) fn assignee(&self, state_dir: &Path, name: &str) -> Result<Assignee, String> {
+        let profiles = self
+            .profiles(state_dir)
+            .map_err(|error| error.to_string())?;
+        profiles.resolve_assignee(name)
+    }
+
+    /// What tells whether a base is a branch. Home takes any name that could be one: it runs no
+    /// git for another machine.
+    pub(crate) fn base_checks(&self, state_dir: &Path) -> BaseChecks {
+        match self.home() {
+            Some(_) => BaseChecks::unchecked(),
+            None => BaseChecks::through(ExecutionRouter::linked(state_dir)),
+        }
+    }
+
     pub(crate) fn outcome(&self) -> Outcome {
         self.outcome.get()
     }
@@ -148,7 +205,7 @@ impl InvocationContext {
     /// The state directory to use where the command line asks for `asked`.
     pub(crate) fn state_dir(&self, asked: Option<PathBuf>) -> PathBuf {
         match &self.board {
-            Board::AsAsked => common::state_dir_or_default(asked),
+            Board::AsAsked | Board::Home(_) => common::state_dir_or_default(asked),
             Board::At(state_dir) | Board::Copy { state_dir, .. } => state_dir.clone(),
         }
     }
@@ -160,13 +217,14 @@ impl InvocationContext {
     pub(crate) fn load(&self, store: &TaskStore) -> Result<DomainState, String> {
         match &self.board {
             Board::Copy { state, .. } => Ok(state.borrow().clone()),
+            Board::Home(home) => Ok(home.state()),
             _ => store.load().map_err(|error| error.to_string()),
         }
     }
 
     pub(crate) fn load_trash(&self, store: &TaskStore) -> Result<Vec<TrashLine>, String> {
         match &self.board {
-            Board::Copy { .. } => Ok(Vec::new()),
+            Board::Copy { .. } | Board::Home(_) => Ok(Vec::new()),
             _ => store.load_trash().map_err(|error| error.to_string()),
         }
     }
@@ -178,6 +236,9 @@ impl InvocationContext {
         store: &TaskStore,
         change: impl FnOnce(&mut DomainState) -> Result<(T, bool), String>,
     ) -> Result<T, String> {
+        if let Board::Home(home) = &self.board {
+            return home.transition(&self.actor, change);
+        }
         if let Board::Copy { state, .. } = &self.board {
             let mut state = state.borrow_mut();
             let mut next = state.clone();
@@ -277,9 +338,17 @@ impl InvocationContext {
 
     /// The scope a listing reads when the command names none.
     pub(crate) fn default_scope(&self, domain: &DomainState) -> TaskScope {
+        if let Some(home) = self.home() {
+            return home.scope(domain);
+        }
         match (&self.scope, &self.env_id) {
             (InvocationScope::Here(snapshot), _) => {
                 let mut scope = snapshot.default_scope.clone();
+                if let TaskScope::Project { path } = &mut scope {
+                    if let Some(project) = project_of_directory(path, domain) {
+                        *path = project;
+                    }
+                }
                 crate::scope::adopt_checkout(&mut scope, domain);
                 scope
             }
@@ -299,6 +368,9 @@ impl InvocationContext {
         token: &str,
         domain: &DomainState,
     ) -> Result<String, ProjectResolveError> {
+        if let Some(home) = self.home() {
+            return home.project(token, domain);
+        }
         if let Some(there) = self
             .env_id
             .as_ref()
@@ -314,13 +386,35 @@ impl InvocationContext {
         resolve_permissive_project_path(token, domain, snapshot)
     }
 
+    /// The project a new task goes to that says `project`, or nothing.
+    pub(crate) fn new_task_scope(
+        &self,
+        project: Option<&str>,
+        global: bool,
+        domain: &DomainState,
+    ) -> Result<TaskScope, ProjectResolveError> {
+        if let Some(home) = self.home() {
+            return match project {
+                Some(token) => home
+                    .project(token, domain)
+                    .map(|path| TaskScope::Project { path }),
+                None if global => Ok(TaskScope::Global),
+                None => Ok(home.scope(domain)),
+            };
+        }
+        let mut snapshot = self.snapshot();
+        adopt_project(&mut snapshot, domain);
+        resolve_flag_scope(project, global, domain, &snapshot)
+    }
+
     /// An artifact given with the command. A path is one of the machine it was given on.
     pub(crate) fn artifact(
         &self,
         target: &str,
         label: Option<&str>,
     ) -> Result<ArtifactDraft, ArtifactError> {
-        ArtifactDraft::on(self.env_id.as_ref(), target, label)
+        let here = self.home().map(HomeSession::machine);
+        ArtifactDraft::on(here.as_ref().or(self.env_id.as_ref()), target, label)
     }
 }
 

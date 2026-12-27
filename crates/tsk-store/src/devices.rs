@@ -81,8 +81,7 @@ impl Device {
     /// The machine it is on the board: in tasks, checkouts and dispatch records. Made from the id
     /// that Home gave it, so no device can say that it is another one, or Home.
     pub fn machine(&self) -> EnvId {
-        let id = format!("{MACHINE}{}", self.id.simple());
-        EnvId::parse(&id).expect("letters, digits and one hyphen")
+        machine_of(self.id)
     }
 
     /// Whether `id` is a [`Self::machine`]. A linked machine makes its own id and is reached over
@@ -91,6 +90,11 @@ impl Device {
         let id = id.as_str().strip_prefix(MACHINE);
         id.is_some_and(|id| id.len() == 32 && Uuid::try_parse(id).is_ok())
     }
+}
+
+fn machine_of(device: Uuid) -> EnvId {
+    let id = format!("{MACHINE}{}", device.simple());
+    EnvId::parse(&id).expect("letters, digits and one hyphen")
 }
 
 #[derive(Serialize, Deserialize)]
@@ -410,6 +414,11 @@ pub struct HomeCredentials {
 
 impl HomeCredentials {
     pub const VERSION: u32 = VERSION;
+
+    /// What the board calls this machine ([`Device::machine`]).
+    pub fn machine(&self) -> EnvId {
+        machine_of(self.device_id)
+    }
 }
 
 /// The Home this machine was paired with, if any.

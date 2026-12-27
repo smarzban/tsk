@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use crate::cli::common::{self, MultiTaskLookupError};
 use crate::cli::context::InvocationContext;
+use crate::cli::home::place::Place;
 use crate::cli::parser::TaskAddress;
 use crate::domain::{DomainError, DomainState};
 
@@ -55,16 +56,12 @@ pub fn run_project(
     context: &InvocationContext,
 ) -> Result<ProjectResult, ArchiveCliError> {
     let store = context.store(state_dir);
-    store
-        .locked_transition_if_changed(|domain: &mut DomainState| {
+    context
+        .transition(&store, |domain: &mut DomainState| {
             // Project verbs keep the old permissive path contract so outside-Git invocation
             // directories, removed directories, and legacy relative scopes do not alter how an
             // existing project is addressed.
-            let resolved = match crate::scope::resolve_permissive_project_path(
-                &name,
-                domain,
-                Some(&context.snapshot()),
-            ) {
+            let resolved = match context.project(&name, domain) {
                 Ok(resolved) => resolved,
                 Err(error) => {
                     return Ok((
@@ -141,13 +138,9 @@ pub fn run_project_title(
     context: &InvocationContext,
 ) -> Result<ProjectTitleResult, ProjectTitleError> {
     let store = context.store(state_dir);
-    store
-        .locked_transition_if_changed(|domain: &mut DomainState| {
-            let resolved = match crate::scope::resolve_permissive_project_path(
-                &name,
-                domain,
-                Some(&context.snapshot()),
-            ) {
+    context
+        .transition(&store, |domain: &mut DomainState| {
+            let resolved = match context.project(&name, domain) {
                 Ok(resolved) => resolved,
                 Err(error) => {
                     return Ok((
@@ -184,20 +177,21 @@ pub fn run_project_title(
         .map_err(ProjectTitleError::Store)?
 }
 
-/// Where a project is on another machine now.
+/// A project, and a directory of this machine that it is now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectCheckout {
-    /// The project's title or folder name.
     pub name: String,
-    /// The environment's name.
-    pub env: String,
     pub path: String,
 }
 
-/// A `tsk project link` or `tsk project add` refusal.
+/// Why `tsk project link` or `add` changed nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectCheckoutError {
-    Refused { code: &'static str, message: String },
+    /// Exit 1, with a stable code.
+    Refused {
+        code: &'static str,
+        message: String,
+    },
     Store(String),
 }
 
@@ -213,6 +207,7 @@ impl ProjectCheckoutError {
         let code = match &error {
             DomainError::InvalidCheckout => "invalid-path",
             DomainError::CheckoutTaken { .. } => "checkout-taken",
+            DomainError::UnknownProject(_) => "unknown-project",
             DomainError::ProjectTitleTaken { .. } => "title-taken",
             DomainError::ProjectTitleInvalid(_) => "invalid-title",
             _ => return Self::Store(error.to_string()),
@@ -221,95 +216,104 @@ impl ProjectCheckoutError {
     }
 }
 
-/// Record that the project `name` is at `path` on `env`. The path is that machine's, so nothing
-/// here can check that it exists. Repeating it writes nothing.
+/// Which project a directory is.
+enum Checkout<'a> {
+    Of(&'a str),
+    OfNew(&'a str),
+}
+
+/// Record that `path`, or the repository the command was given in, is the project `name`.
 pub fn link_project(
     name: &str,
-    env: &str,
-    path: &str,
+    path: Option<&str>,
     state_dir: Option<PathBuf>,
     context: &InvocationContext,
 ) -> Result<ProjectCheckout, ProjectCheckoutError> {
-    checkout_transition(env, path, state_dir, context, |domain, env| {
-        let snapshot = context.snapshot();
-        let project =
-            crate::scope::resolve_project_path(name, domain, Some(&snapshot)).map_err(|error| {
-                ProjectCheckoutError::refused("unknown-project", error.message(name))
-            })?;
-        if let Some((owner, there)) = crate::scope::parse_remote_project_key(&project) {
-            if owner == *env {
-                return Err(ProjectCheckoutError::refused(
-                    "checkout-taken",
-                    format!(
-                        "{} is only there, at {there}",
-                        domain.project_name(&project)
-                    ),
-                ));
-            }
-        }
-        let changed = domain
-            .register_checkout(&project, env, path)
-            .map_err(ProjectCheckoutError::of)?;
-        Ok((project, changed))
-    })
+    check_out(Checkout::Of(name), path, state_dir, context)
 }
 
-/// Add the project at `path` on `env`, which is on no other machine, under `title`.
-pub fn add_remote_project(
+/// Make a new project of `path`, or of the repository the command was given in.
+pub fn add_project(
     title: &str,
-    env: &str,
-    path: &str,
+    path: Option<&str>,
     state_dir: Option<PathBuf>,
     context: &InvocationContext,
 ) -> Result<ProjectCheckout, ProjectCheckoutError> {
     if crate::domain::normalize_project_title(title).is_none() {
-        return Err(ProjectCheckoutError::refused(
-            "invalid-title",
-            "the project title is empty",
-        ));
+        let why = "the project title is empty";
+        return Err(ProjectCheckoutError::refused("invalid-title", why));
     }
-    checkout_transition(env, path, state_dir, context, |domain, env| {
-        domain
-            .register_remote_project(env, path, title)
-            .map_err(ProjectCheckoutError::of)
-    })
+    check_out(Checkout::OfNew(title), path, state_dir, context)
 }
 
-/// Run `change` on the environment `env` names, under the store's lock. It returns the
-/// project's key and whether anything changed.
-fn checkout_transition(
-    env: &str,
-    path: &str,
+fn check_out(
+    of: Checkout<'_>,
+    path: Option<&str>,
     state_dir: Option<PathBuf>,
     context: &InvocationContext,
-    change: impl FnOnce(
-        &mut DomainState,
-        &crate::domain::EnvId,
-    ) -> Result<(String, bool), ProjectCheckoutError>,
 ) -> Result<ProjectCheckout, ProjectCheckoutError> {
-    context
-        .store(state_dir)
-        .locked_transition_if_changed(|domain| {
-            let id = match common::find_environment(domain, env) {
-                Ok(id) => id,
-                Err(reason) => {
-                    let refused = ProjectCheckoutError::refused("unknown-environment", reason);
-                    return Ok((Err(refused), false));
-                }
-            };
-            Ok(match change(domain, &id) {
-                Ok((project, changed)) => (
-                    Ok(ProjectCheckout {
-                        name: domain.project_name(&project),
-                        env: domain.environment_name(&id).to_string(),
-                        path: path.to_string(),
-                    }),
-                    changed,
-                ),
-                Err(refused) => (Err(refused), false),
-            })
+    let place = Place::named(path.unwrap_or(".")).ok_or_else(|| {
+        let why = format!("no directory at {}", path.unwrap_or("."));
+        ProjectCheckoutError::refused("invalid-path", why)
+    })?;
+    let store = context.store(state_dir);
+    let known = |name: &str, board: &DomainState| {
+        let project = context.project(name, board).ok();
+        let project = project.filter(|project| {
+            board.projects().contains_key(project) || board.project_here(project).is_some()
+        });
+        project.ok_or_else(|| {
+            let why = format!("project {name} is not on the board");
+            ProjectCheckoutError::refused("unknown-project", why)
         })
-        .map_err(ProjectCheckoutError::Store)?
+    };
+    let done = |board: &DomainState, project: &str| ProjectCheckout {
+        name: board.project_name(project),
+        path: place.path.clone(),
+    };
+    if let Some(home) = context.home() {
+        let (project, title) = match of {
+            Checkout::Of(name) => (Some(known(name, &home.state())?), None),
+            Checkout::OfNew(title) => (None, Some(title.to_string())),
+        };
+        let project = home
+            .check_out(&place, project, title)
+            .map_err(ProjectCheckoutError::Store)?;
+        return Ok(done(&home.state(), &project));
+    }
+    let made = context.transition(&store, |board| {
+        let project = match of {
+            Checkout::Of(name) => known(name, board),
+            Checkout::OfNew(title) => match board.project_here(&place.path) {
+                Some(there) => {
+                    let why = format!("{} is {} already", place.path, board.project_name(&there));
+                    Err(ProjectCheckoutError::refused("checkout-taken", why))
+                }
+                None => board
+                    .add_neutral_project(title)
+                    .map_err(ProjectCheckoutError::of),
+            },
+        };
+        let checked_out = project.and_then(|project| {
+            let mut changed = board
+                .add_checkout(&project, None, &place.path)
+                .map_err(ProjectCheckoutError::of)?;
+            if let Some(origin) = place.origin.clone() {
+                let record = board.projects().get(&project);
+                if record.is_none_or(|record| record.origin.is_none()) {
+                    changed |= board
+                        .set_project_origin(&project, origin, false)
+                        .map_err(ProjectCheckoutError::of)?;
+                }
+            }
+            Ok((done(board, &project), changed))
+        });
+        Ok(match checked_out {
+            Ok((done, changed)) => (Ok(done), changed),
+            Err(refused) => (Err(refused), false),
+        })
+    });
+    made.map_err(ProjectCheckoutError::Store)?
 }
 
 /// Archive or unarchive one task by address.
@@ -325,8 +329,8 @@ pub fn run_task(
 ) -> Result<ArchiveResult, ArchiveCliError> {
     let store = context.store(state_dir);
     let display = target.display();
-    store
-        .locked_transition_if_changed(|state: &mut DomainState| {
+    context
+        .transition(&store, |state: &mut DomainState| {
             let found = common::find_task(state, target)
                 .map(|task| (task.id, task.number, task.title.clone(), task.soft_deleted));
             let (outcome, changed) = match found {
@@ -398,8 +402,8 @@ pub fn run_tasks(
     context: &InvocationContext,
 ) -> Result<Vec<ArchiveResult>, ArchiveCliError> {
     let store = context.store(state_dir);
-    store
-        .locked_transition_if_changed(|state: &mut DomainState| {
+    context
+        .transition(&store, |state: &mut DomainState| {
             let tasks = match common::find_tasks_unique(state, targets) {
                 Ok(tasks) => tasks,
                 Err(MultiTaskLookupError::Unknown(target)) => {

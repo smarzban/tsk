@@ -3,8 +3,12 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::domain::RepositoryOrigin;
+use crate::context::InvocationSnapshot;
+use crate::domain::{DomainState, RepositoryOrigin, TaskScope};
 use crate::process;
+use crate::scope::{
+    adopt_stored_identity, is_local_project_path, is_neutral_project_key, stored_spelling,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -42,6 +46,54 @@ pub fn repository_origin(directory: &Path) -> Option<RepositoryOrigin> {
     RepositoryOrigin::of_url(std::str::from_utf8(&urls).ok()?.lines().next()?)
 }
 
+/// The project that the directory at `path` belongs to, when it is none of its own: the one of the
+/// repository it is a worktree of, else the one project of no single machine that is a clone of
+/// the same address. `None` leaves `path` as it is.
+pub fn project_of_directory(path: &str, domain: &DomainState) -> Option<String> {
+    if stored_spelling(domain, path).is_some() {
+        return None;
+    }
+    // Only a worktree and a submodule have a file there. Git is asked for no other directory.
+    let directory = Path::new(path);
+    let root = match directory.join(".git").is_file() {
+        true => repository_root(directory)?.to_string_lossy().into_owned(),
+        false => path.to_string(),
+    };
+    if let Some(stored) = stored_spelling(domain, &root) {
+        return Some(stored);
+    }
+    let neutral = |key: &str| is_neutral_project_key(key);
+    let clones = domain.projects().iter();
+    if clones
+        .into_iter()
+        .any(|(key, it)| neutral(key) && it.origin.is_some())
+    {
+        let origin = repository_origin(Path::new(&root));
+        let clones = origin.map(|origin| domain.projects_with_origin(&origin));
+        if let Some([only]) = clones
+            .as_deref()
+            .filter(|only| only.iter().all(|key| neutral(key)))
+        {
+            return Some(only.to_string());
+        }
+    }
+    (root != path).then_some(root)
+}
+
+/// Rewrite the default destination of an invocation to the project its directory belongs to.
+pub fn adopt_project(snapshot: &mut InvocationSnapshot, domain: &DomainState) {
+    let TaskScope::Project { path } = &mut snapshot.default_scope else {
+        return;
+    };
+    if let Some(project) = project_of_directory(path, domain) {
+        if is_local_project_path(&project) {
+            snapshot.this_repo = Some(PathBuf::from(&project));
+        }
+        *path = project;
+    }
+    adopt_stored_identity(snapshot, domain);
+}
+
 fn git_path(directory: &Path, args: &[&str]) -> Option<PathBuf> {
     let mut path = git_output(directory, args)?;
     if path.last() == Some(&b'\n') {
@@ -66,7 +118,7 @@ fn git_output(directory: &Path, args: &[&str]) -> Option<Vec<u8>> {
 }
 
 /// `path` without the `\\?\` that Windows puts before a canonical one, as people and Git write it.
-fn plain(path: PathBuf) -> PathBuf {
+pub fn plain(path: PathBuf) -> PathBuf {
     if !cfg!(windows) {
         return path;
     }

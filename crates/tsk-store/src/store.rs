@@ -457,6 +457,12 @@ impl TaskStore {
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Whether a board was ever saved here, also when only the copy beside it is left.
+    pub fn has_board(&self) -> bool {
+        let is_there = |name: &str| self.path.join(name).symlink_metadata().is_ok();
+        [STATE_FILE, BACKUP_FILE].into_iter().any(is_there)
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }

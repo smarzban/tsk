@@ -354,10 +354,7 @@ pub fn project_added(result: &ProjectCheckout) -> CliOutput {
 }
 
 fn checkout_line(done: &str, result: &ProjectCheckout) -> CliOutput {
-    let line = format!(
-        "{done} project {} ({} on {})",
-        result.name, result.path, result.env
-    );
+    let line = format!("{done} project {} ({})", result.name, result.path);
     CliOutput {
         stdout: terminal_text(&line) + "\n",
         ..quiet()

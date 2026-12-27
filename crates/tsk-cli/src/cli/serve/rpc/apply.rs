@@ -173,6 +173,8 @@ impl Maker<'_> {
 
     fn add(&self, state: &mut DomainState, new: &NewTask) -> Made {
         let NewTask {
+            id: known_as,
+            number,
             title,
             notes,
             project: key,
@@ -183,6 +185,7 @@ impl Maker<'_> {
             due,
             after,
             steps,
+            step_ids,
             ready,
             once,
         } = new;
@@ -197,6 +200,10 @@ impl Maker<'_> {
         let due = due.as_deref().map(day).transpose()?;
         let steps = steps.iter().map(|text| step(text));
         let steps: Vec<String> = steps.collect::<Result<_, _>>()?;
+        if !step_ids.is_empty() && step_ids.len() != steps.len() {
+            let why = "each step has an id, or none has";
+            return Err(refused("invalid-params", why));
+        }
         if *once {
             let there = existing_task(
                 state,
@@ -221,11 +228,29 @@ impl Maker<'_> {
         let id = state
             .create_configured(title, notes, scope, origin, thread, assignee, base)
             .map_err(why_not)?;
+        let id = match known_as {
+            None => id,
+            Some(known_as) => {
+                let named = state.identify_new_task(id, *known_as);
+                if !named.map_err(why_not)? {
+                    return Err(id_taken());
+                }
+                *known_as
+            }
+        };
         state.set_env_on_create(id, on).map_err(why_not)?;
         state.set_due_on_create(id, due).map_err(why_not)?;
         // The number is the board's from here on: the store is locked.
         state.assign_numbers_for_persistence();
+        if number.is_some() && found(state, id)?.number != *number {
+            let why = "another task was added meanwhile; look again";
+            return Err(refused("task-changed", why));
+        }
         shape_new_task(state, id, after, &steps, status).map_err(why_not)?;
+        let added: Vec<Uuid> = found(state, id)?.steps.iter().map(|step| step.id).collect();
+        for (step, known_as) in added.into_iter().zip(step_ids) {
+            identify_step(state, id, step, *known_as)?;
+        }
         Ok((Target::Task(id), true))
     }
 
@@ -532,6 +557,12 @@ fn steps(state: &mut DomainState, id: Uuid, change: &StepChange) -> Result<bool,
         _ => None,
     };
     let text = text.unwrap_or_default();
+    if let StepChange::Add { id: Some(new), .. } = change {
+        if before.iter().any(|step| step.id == *new) {
+            return Err(id_taken());
+        }
+    }
+    let mut added = None;
     let done = state.with_steps_undo(id, |state| match change {
         StepChange::Check { steps, done } => {
             for step in steps {
@@ -548,9 +579,10 @@ fn steps(state: &mut DomainState, id: Uuid, change: &StepChange) -> Result<bool,
             Ok(())
         }
         StepChange::Toggle { step } => state.toggle_step(id, *step),
-        StepChange::Add { at, .. } => state
-            .insert_step(id, &text, at.unwrap_or(usize::MAX))
-            .map(drop),
+        StepChange::Add { at, .. } => {
+            added = Some(state.insert_step(id, &text, at.unwrap_or(usize::MAX))?);
+            Ok(())
+        }
         StepChange::Rename { step, .. } => {
             let same = |known: &&crate::domain::Step| known.id == *step && known.text == text;
             match before.iter().find(same) {
@@ -562,7 +594,28 @@ fn steps(state: &mut DomainState, id: Uuid, change: &StepChange) -> Result<bool,
         StepChange::Remove { step } => state.remove_step(id, *step),
     });
     done.map_err(why_not)?;
+    if let (StepChange::Add { id: Some(new), .. }, Some(step)) = (change, added) {
+        identify_step(state, id, step, *new)?;
+    }
     Ok(found(state, id)?.steps != before)
+}
+
+fn identify_step(
+    state: &mut DomainState,
+    task: Uuid,
+    step: Uuid,
+    known_as: Uuid,
+) -> Result<(), RpcError> {
+    let named = state.identify_new_step(task, step, known_as);
+    match named.map_err(why_not)? {
+        true => Ok(()),
+        false => Err(id_taken()),
+    }
+}
+
+/// An id is made once. One that is here came with a request whose answer was lost, as a rule.
+pub(super) fn id_taken() -> RpcError {
+    refused("id-taken", "that is on the board already")
 }
 
 fn block_patch(words: &Words, draft: BlockDraft) -> BlockPatch {

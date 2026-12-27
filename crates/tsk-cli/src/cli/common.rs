@@ -1,13 +1,12 @@
 //! Shared store opening, indexed task lookup, and assignee resolution for CLI verbs.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use uuid::Uuid;
 
-use crate::agents::AgentProfiles;
 use crate::cli::parser::TaskAddress;
-use crate::domain::{Assignee, DomainState, EnvId, EnvironmentWordError, TargetEnv, Task};
+use crate::domain::{DomainState, EnvId, EnvironmentWordError, TargetEnv, Task};
 use crate::store::{default_state_dir, TaskStore};
 
 /// Resolve an optional `--state-dir` override to the concrete state directory.
@@ -104,10 +103,4 @@ pub(crate) fn unknown_environment(word: &str) -> String {
 
 pub(crate) fn ambiguous_environment(word: &str) -> String {
     format!("more than one environment matches {word}")
-}
-
-/// Load `config.toml` profiles and resolve an assignee name (refusing broken configs).
-pub(crate) fn resolve_assignee(state_dir: &Path, name: &str) -> Result<Assignee, String> {
-    let profiles = AgentProfiles::load(state_dir).map_err(|error| error.to_string())?;
-    profiles.resolve_assignee(name)
 }

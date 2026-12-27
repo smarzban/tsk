@@ -21,6 +21,7 @@ pub mod dispatch;
 pub mod edit;
 pub mod env;
 pub mod guide;
+pub mod home;
 pub mod join;
 pub mod list;
 pub mod parser;
@@ -73,6 +74,9 @@ where
     if let Some(endpoint) = env::relay::client::endpoint(&args) {
         return env::relay::client::run(args, &endpoint, terminal_width);
     }
+    if let Some(output) = home::run::run(&args, &mut stdin, stdin_is_tty, terminal_width) {
+        return output;
+    }
     let context = InvocationContext::from_process();
     run_in(args, &mut stdin, stdin_is_tty, terminal_width, &context)
 }
@@ -96,9 +100,10 @@ pub(crate) fn run_in<R: Read>(
     // `config.toml`.
     let state_dir = context.state_dir(Some(args::scan_state_dir(&args)));
     let verb = args.get(1).cloned().unwrap_or_default();
+    let known = context.home().map(|home| home.board().owner.clone());
     let output = crate::agents::with_config_cache(|| {
         crate::domain::with_owner_name_lazy(
-            move || owner_name(&state_dir),
+            move || known.unwrap_or_else(|| owner_name(&state_dir)),
             || {
                 crate::domain::acting_as(&context.actor, || {
                     run_verb(args, stdin, stdin_is_tty, terminal_width, context)
@@ -939,15 +944,16 @@ fn run_project(args: Vec<String>, context: &InvocationContext) -> CliOutput {
                 Err(error) => presenter::project_title_rejected(error),
             };
         }
-        parser::ProjectAction::Link { name, env, path } => {
-            return match archive::link_project(&name, &env, &path, input.state_dir, context) {
+        parser::ProjectAction::Link { name, path } => {
+            let path = path.as_deref();
+            return match archive::link_project(&name, path, input.state_dir, context) {
                 Ok(result) => presenter::project_linked(&result),
                 Err(error) => presenter::project_checkout_rejected(&error),
             };
         }
-        parser::ProjectAction::Add { title, env, path } => {
-            return match archive::add_remote_project(&title, &env, &path, input.state_dir, context)
-            {
+        parser::ProjectAction::Add { title, path } => {
+            let path = path.as_deref();
+            return match archive::add_project(&title, path, input.state_dir, context) {
                 Ok(result) => presenter::project_added(&result),
                 Err(error) => presenter::project_checkout_rejected(&error),
             };

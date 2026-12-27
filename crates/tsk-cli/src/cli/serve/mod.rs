@@ -9,6 +9,7 @@ use crate::cli::args::ArgCursor;
 use crate::cli::common;
 use crate::cli::env::own_id;
 use crate::cli::env::relay::client::configured;
+use crate::cli::home::joined;
 use crate::device::Role;
 use crate::devices::{Device, Devices, Revoked};
 use crate::domain::{normalize_thread, thread_refusal_message, EnvId};
@@ -18,7 +19,8 @@ use crate::transport::{AuthError, PairingCode};
 mod https;
 mod link;
 mod log;
-mod rpc;
+mod origins;
+pub(in crate::cli) mod rpc;
 mod tailscale;
 
 /// The port of this machine's tailnet name when none is asked for. Not 443: another service is
@@ -179,6 +181,12 @@ impl HomeError {
         }
     }
 
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Refused { message, .. } | Self::Store(message) => message,
+        }
+    }
+
     pub(super) fn store(error: impl std::fmt::Display) -> Self {
         Self::Store(error.to_string())
     }
@@ -197,13 +205,14 @@ pub(super) fn unix_now() -> u64 {
 /// The state directory of the board on this machine, for the `tsk serve` in `args`. A machine
 /// that works for another one's board has none, and its files must not make one.
 pub fn own_board(args: &[String], state_dir: Option<PathBuf>) -> Result<PathBuf, HomeError> {
-    if configured(args).is_some() {
+    let state_dir = common::state_dir_or_default(state_dir);
+    if configured(args).is_some() || joined(&state_dir)?.is_some() {
         return Err(HomeError::refused(
             "not-the-home",
             "this machine works on another machine's board; run it there",
         ));
     }
-    Ok(common::state_dir_or_default(state_dir))
+    Ok(state_dir)
 }
 
 fn home_id(state_dir: &Path) -> Result<EnvId, HomeError> {

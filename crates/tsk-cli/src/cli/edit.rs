@@ -8,12 +8,11 @@ use crate::cli::add::has_c0_control;
 use crate::cli::common::{self, MultiTaskLookupError};
 use crate::cli::context::InvocationContext;
 use crate::cli::parser::TaskAddress;
-use crate::dispatch::exec::{BaseChecks, ExecutionRouter};
+use crate::dispatch::exec::BaseChecks;
 use crate::domain::{
     block_text, Assignee, BlockField, BlockKind, BlockOn, DomainError, DomainState, EnvId,
     TaskScope,
 };
-use crate::store::TaskStore;
 use uuid::Uuid;
 
 /// Parsed field values after the argv boundary. `None` means leave the stored value.
@@ -157,7 +156,9 @@ pub fn run(
     // refuse rather than guess, so a profile's name never becomes a person by accident.
     let assignee = match fields.assignee.as_ref() {
         Some(Some(name)) => Some(Some(
-            common::resolve_assignee(&state_dir, name).map_err(EditError::AgentConfig)?,
+            context
+                .assignee(&state_dir, name)
+                .map_err(EditError::AgentConfig)?,
         )),
         Some(None) => Some(None),
         None => None,
@@ -166,7 +167,7 @@ pub fn run(
     let profiles = fields
         .on
         .as_ref()
-        .map(|_| AgentProfiles::load(&state_dir).unwrap_or_default());
+        .map(|_| context.profiles(&state_dir).unwrap_or_default());
     let edit = Edit {
         title: fields.title,
         notes: fields.notes,
@@ -179,11 +180,11 @@ pub fn run(
         after: fields.after,
         on: fields.on.zip(profiles),
     };
-    let mut bases = BaseChecks::through(ExecutionRouter::linked(&state_dir));
-    let store = TaskStore::new(state_dir);
+    let mut bases = context.base_checks(&state_dir);
+    let store = context.store(Some(state_dir));
     // Before the lock; the transaction below refuses in its own order, from what this finds.
     if let Some(Some(base)) = edit.base.as_ref() {
-        if let Ok(state) = store.load() {
+        if let Ok(state) = context.load(&store) {
             if let Some(task) = common::find_task(&state, target) {
                 if let Ok(env) = resolve_env(&state, edit.env.as_ref()) {
                     let env = env.as_ref().unwrap_or(&task.env);
@@ -192,8 +193,8 @@ pub fn run(
             }
         }
     }
-    store
-        .locked_transition_if_changed(|state: &mut DomainState| {
+    context
+        .transition(&store, |state: &mut DomainState| {
             let found = common::find_task(state, target).map(|task| Found {
                 id: task.id,
                 number: task.number,
@@ -473,7 +474,8 @@ pub fn run_many(
     let state_dir = context.state_dir(state_dir);
     let assignee = match fields.assignee.as_ref() {
         Some(Some(name)) => Some(Some(
-            common::resolve_assignee(&state_dir, name)
+            context
+                .assignee(&state_dir, name)
                 .map_err(|error| (EditError::AgentConfig(error), first))?,
         )),
         Some(None) => Some(None),
@@ -482,12 +484,12 @@ pub fn run_many(
     let profiles = fields
         .on
         .as_ref()
-        .map(|_| AgentProfiles::load(&state_dir).unwrap_or_default());
-    let mut bases = BaseChecks::through(ExecutionRouter::linked(&state_dir));
-    let store = TaskStore::new(state_dir);
+        .map(|_| context.profiles(&state_dir).unwrap_or_default());
+    let mut bases = context.base_checks(&state_dir);
+    let store = context.store(Some(state_dir));
     // Before the lock; the transaction below refuses in its own order, from what this finds.
     if let Some(Some(base)) = fields.base.as_ref() {
-        if let Ok(state) = store.load() {
+        if let Ok(state) = context.load(&store) {
             if let Ok(env) = resolve_env(&state, fields.env.as_ref()) {
                 for target in targets {
                     if let Some(task) = common::find_task(&state, *target) {
@@ -498,8 +500,8 @@ pub fn run_many(
             }
         }
     }
-    store
-        .locked_transition_if_changed(|state: &mut DomainState| {
+    context
+        .transition(&store, |state: &mut DomainState| {
             Ok(apply_many(
                 state,
                 targets,

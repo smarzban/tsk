@@ -629,6 +629,20 @@ impl AgentProfiles {
         ConfigDocument::parse(content).agent_profiles()
     }
 
+    /// Profiles of another machine, of which only the names are known.
+    pub fn named(names: &[String]) -> Self {
+        let unknown = || AgentProfile {
+            command: Vec::new(),
+            prompt: None,
+            prompt_append: None,
+            env: BTreeMap::new(),
+        };
+        Self {
+            profiles: names.iter().map(|name| (name.clone(), unknown())).collect(),
+            projects: Vec::new(),
+        }
+    }
+
     fn from_table(document: &toml_edit::Table) -> Result<Self, AgentLoadError> {
         let projects = match document.get("project") {
             None => Vec::new(),

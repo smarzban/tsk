@@ -1043,6 +1043,19 @@ pub struct DomainState {
     version: u64,
 }
 
+/// What [`DomainState::of_parts`] is made from.
+#[derive(Debug, Clone)]
+pub struct BoardParts {
+    /// The number the next new task gets.
+    pub next_number: u64,
+    pub tasks: Vec<Task>,
+    pub projects: BTreeMap<String, ProjectRecord>,
+    /// The machines the board knows, with what they are called.
+    pub environments: BTreeMap<EnvId, String>,
+    pub hidden_assignees: BTreeSet<String>,
+    pub generation: Uuid,
+}
+
 impl Default for DomainState {
     fn default() -> Self {
         Self::new()
@@ -1072,6 +1085,43 @@ impl DomainState {
             index: std::sync::OnceLock::new(),
             version: 0,
         }
+    }
+
+    /// A board that another machine holds, to work on in memory. It counts as saved, and its
+    /// [`Self::changes`] are what was done to it since.
+    pub fn of_parts(parts: BoardParts) -> Self {
+        let BoardParts {
+            next_number,
+            tasks,
+            projects,
+            environments,
+            hidden_assignees,
+            generation,
+        } = parts;
+        let record = |name| EnvRecord {
+            name,
+            applied_seq: 0,
+            link: None,
+        };
+        Self {
+            next_task_number: next_number,
+            tasks: tasks.into_iter().map(Arc::new).collect(),
+            projects,
+            environments: environments
+                .into_iter()
+                .map(|(id, name)| (id, record(name)))
+                .collect(),
+            hidden_assignees,
+            board_generation: Some(generation),
+            was_saved: true,
+            ..Self::new()
+        }
+    }
+
+    /// The number the next new task gets.
+    pub fn next_task_number(&self) -> u64 {
+        let last = self.tasks.iter().filter_map(|task| task.number).max();
+        self.next_task_number.max(last.map_or(1, |last| last + 1))
     }
 
     pub fn format_version(&self) -> u32 {
@@ -2193,7 +2243,7 @@ impl DomainState {
     }
 
     /// `task` in place of the one with its id, or as a new one.
-    pub(super) fn put_changed_task(&mut self, task: Task) {
+    pub fn put_task(&mut self, task: Task) {
         match self.position(task.id) {
             Some(position) => *self.task_at_mut(position) = task,
             None => self.tasks_mut().push(Arc::new(task)),
@@ -2269,6 +2319,32 @@ impl DomainState {
             updated_at: now,
         }));
         Ok(id)
+    }
+
+    /// Give the task that was just created as `id` the id it has where it was made. False, and
+    /// nothing changes, when that one is taken.
+    pub fn identify_new_task(&mut self, id: Uuid, known_as: Uuid) -> Result<bool, DomainError> {
+        if self.position(known_as).is_some() {
+            return Ok(false);
+        }
+        self.task_mut(id)?.id = known_as;
+        Ok(true)
+    }
+
+    /// [`Self::identify_new_task`] for the step of `task_id` that was just added as `step_id`.
+    pub fn identify_new_step(
+        &mut self,
+        task_id: Uuid,
+        step_id: Uuid,
+        known_as: Uuid,
+    ) -> Result<bool, DomainError> {
+        let task = self.task_mut(task_id)?;
+        if task.steps.iter().any(|step| step.id == known_as) {
+            return Ok(false);
+        }
+        let step = task.steps.iter_mut().find(|step| step.id == step_id);
+        step.ok_or(DomainError::UnknownStep(step_id))?.id = known_as;
+        Ok(true)
     }
 
     /// Create with an optional validated assignee in the same creation mutation.

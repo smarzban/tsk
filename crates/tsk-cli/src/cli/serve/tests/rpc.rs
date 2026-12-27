@@ -30,10 +30,10 @@ const SECRETS: [&str; 7] = [
 const HOME_PATHS: [&str; 2] = ["/HOME-WORKTREE", "/HOME-CHECKOUT"];
 
 /// A device that hears what it is told.
-struct Client {
+pub(super) struct Client {
     link: Connection,
     told: Receiver<(String, Value)>,
-    device: Device,
+    pub(super) device: Device,
 }
 
 struct Listening(Mutex<std::sync::mpsc::Sender<(String, Value)>>);
@@ -49,7 +49,7 @@ impl Handler for Listening {
 }
 
 impl Client {
-    fn ask(&self, method: &str, params: Value) -> Result<Value, String> {
+    pub(super) fn ask(&self, method: &str, params: Value) -> Result<Value, String> {
         match self.link.call(method, params, WAIT) {
             Ok(answer) => Ok(answer),
             Err(CallError::Refused(error)) => Err(error.code),
@@ -57,7 +57,7 @@ impl Client {
         }
     }
 
-    fn read(&self, method: &str) -> Value {
+    pub(super) fn read(&self, method: &str) -> Value {
         let answer = self.ask(method, Value::Null);
         answer.unwrap_or_else(|code| panic!("{method}: {code}"))
     }
@@ -77,7 +77,7 @@ impl Client {
 }
 
 /// A Home with a device of each role on its board.
-struct World {
+pub(super) struct World {
     home: Dir,
     board: Arc<Board>,
     /// What the devices keep.
@@ -85,7 +85,7 @@ struct World {
 }
 
 impl World {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let home = Dir::new();
         let board = Board::open(&home.0, quiet()).expect("board");
         Self {
@@ -99,11 +99,11 @@ impl World {
         TaskStore::new(&self.home.0)
     }
 
-    fn state(&self) -> DomainState {
+    pub(super) fn state(&self) -> DomainState {
         self.store().load().expect("load")
     }
 
-    fn task(&self, number: u64) -> Task {
+    pub(super) fn task(&self, number: u64) -> Task {
         let state = self.state();
         state.task_by_number(number).expect("task").clone()
     }
@@ -118,13 +118,13 @@ impl World {
     }
 
     /// Change the board as someone at Home does.
-    fn at_home<T>(&self, change: impl FnOnce(&mut DomainState) -> T) -> T {
+    pub(super) fn at_home<T>(&self, change: impl FnOnce(&mut DomainState) -> T) -> T {
         self.store()
             .locked_transition(|state| Ok(change(state)))
             .expect("save")
     }
 
-    fn client(&mut self, name: &str, role: Role) -> Client {
+    pub(super) fn client(&mut self, name: &str, role: Role) -> Client {
         let kept = Dir::new();
         let code = self.home.pair(name, role);
         joins(&kept, &self.board, URL, false, &code.shown()).expect("joined");
@@ -210,18 +210,18 @@ fn replace(file: &Path, content: &[u8]) {
     eventually("replaced", || fs::rename(&beside, file).is_ok());
 }
 
-fn project(path: &str) -> TaskScope {
+pub(super) fn project(path: &str) -> TaskScope {
     TaskScope::Project { path: path.into() }
 }
 
-fn add(state: &mut DomainState, title: &str, scope: TaskScope) -> Uuid {
+pub(super) fn add(state: &mut DomainState, title: &str, scope: TaskScope) -> Uuid {
     let id = state.create(title, None, scope, ProvenanceOrigin::Manual, None);
     let id = id.expect("create");
     state.assign_numbers_for_persistence();
     id
 }
 
-fn dispatched(on: Option<EnvId>) -> Dispatch {
+pub(super) fn dispatched(on: Option<EnvId>) -> Dispatch {
     Dispatch {
         argv: vec!["SECRET-ARGV".into(), "SECRET-PROMPT".into()],
         worktree: "/HOME-WORKTREE".into(),
@@ -258,7 +258,7 @@ const T4: u64 = 4;
 const T5: u64 = 5;
 
 impl Four {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut world = World::new();
         fs::write(
             world.home.0.join("config.toml"),

@@ -73,7 +73,7 @@ impl DomainState {
             self.set_restore_token(token);
         }
         for task in changes.tasks {
-            self.put_changed_task(task);
+            self.put_task(task);
         }
         for (key, change) in changes.projects {
             self.put_project_change(&key, change);

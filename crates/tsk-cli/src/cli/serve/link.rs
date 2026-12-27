@@ -10,6 +10,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::log::Log;
+use super::origins::Origins;
 use super::rpc::{Caller, Live, Watch, METHODS};
 use super::{home_id, unix_now, HomeError};
 use crate::device::Secret;
@@ -44,6 +45,7 @@ pub(super) struct Board {
     pub(super) devices: Devices,
     /// Who is connected.
     pub(super) live: Live,
+    origins: Origins,
     /// The board's generation, and the store it was read from.
     generation: Mutex<Option<(StoreSignature, Uuid)>>,
     ending: AtomicBool,
@@ -92,6 +94,7 @@ impl Board {
             store: TaskStore::new(state_dir),
             devices: Devices::new(state_dir),
             live: Live::default(),
+            origins: Origins::default(),
             generation: Mutex::default(),
             ending: AtomicBool::new(false),
             links: AtomicUsize::new(0),
@@ -389,6 +392,10 @@ pub(super) fn serve(
         watch: Arc::clone(&watch),
         arriving: Arc::clone(&arriving),
     };
+    // It may have a clone of a project that is here. It can look at the board without that.
+    if let Err(error) = board.origins.note(&board.store) {
+        board.log.warn(&error);
+    }
     // Tasks can be sent to its machine from now on. It can look at the board without that.
     if let Err(error) = board.enroll(&caller) {
         board.log.warn(&error.message);

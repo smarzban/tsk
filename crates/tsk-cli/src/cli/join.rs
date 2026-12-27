@@ -9,6 +9,7 @@ use crate::cli::common;
 use crate::cli::serve::HomeError;
 use crate::devices::{read_home, with_join_lock, write_home, HomeCredentials, SshRoute};
 use crate::domain::EnvId;
+use crate::store::TaskStore;
 use crate::transport::{
     check_destination, check_remote_tsk, dial, open_command, prove, ssh_home_command, AuthError,
     Claim, DialError, Home, LinkUrl, PairingCode, Said, Streams, Tls, Welcome, AUTH_TIMEOUT,
@@ -164,6 +165,16 @@ pub(super) fn join(
     code: impl FnOnce() -> Result<PairingCode, HomeError>,
     open: impl FnOnce(&Route) -> Result<Opened, HomeError>,
 ) -> Result<Joined, HomeError> {
+    // Its tasks would show nowhere once this machine is joined.
+    if TaskStore::new(state_dir).has_board() {
+        return Err(HomeError::refused(
+            "has-a-board",
+            format!(
+                "this machine has a board of its own in {}; a joined one works on Home's, so move that away first",
+                state_dir.display()
+            ),
+        ));
+    }
     // Also shows, before a code is used up, that this directory can be written to.
     let joined = with_join_lock(state_dir, || {
         match read_home(state_dir).map_err(HomeError::store)? {
@@ -232,18 +243,7 @@ fn add_route(
     state_dir: &Path,
     open: impl FnOnce(&Route) -> Result<Opened, HomeError>,
 ) -> Result<Joined, HomeError> {
-    let opened = open(route)?;
-    let claim = Claim::Device {
-        id: credentials.device_id,
-        home: Home {
-            id: credentials.home_id.clone(),
-            generation: credentials.board_generation,
-        },
-    };
-    let (at, token) = (route.authority(), credentials.token.clone());
-    let proven = prove(opened.streams, claim, token, at.as_deref(), opened.timeout);
-    let (streams, home, device) =
-        proven.map_err(|error| refusal(&error, false, opened.said.as_ref()))?;
+    let (streams, home, device) = enter(route, &credentials, open)?;
     streams.end();
     remember(&mut credentials, route);
     credentials.name.clone_from(&device.name);
@@ -254,6 +254,25 @@ fn add_route(
         route: route.to_string(),
         paired: false,
     })
+}
+
+/// Go to the Home of `credentials` by `route`, and prove to be its device there.
+pub(super) fn enter(
+    route: &Route,
+    credentials: &HomeCredentials,
+    open: impl FnOnce(&Route) -> Result<Opened, HomeError>,
+) -> Result<(Streams, Home, Welcome), HomeError> {
+    let opened = open(route)?;
+    let claim = Claim::Device {
+        id: credentials.device_id,
+        home: Home {
+            id: credentials.home_id.clone(),
+            generation: credentials.board_generation,
+        },
+    };
+    let (at, token) = (route.authority(), credentials.token.clone());
+    let proven = prove(opened.streams, claim, token, at.as_deref(), opened.timeout);
+    proven.map_err(|error| refusal(&error, false, opened.said.as_ref()))
 }
 
 fn remember(credentials: &mut HomeCredentials, route: &Route) {

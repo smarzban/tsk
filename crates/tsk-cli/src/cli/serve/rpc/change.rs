@@ -74,6 +74,11 @@ impl std::fmt::Display for TaskRef {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct NewTask {
+    /// The id it has on the device, which may have named it already.
+    pub(crate) id: Option<Uuid>,
+    /// The number the device told people. Home gives numbers out: with another one it refuses,
+    /// and the device asks again.
+    pub(crate) number: Option<u64>,
     pub(crate) title: String,
     pub(crate) notes: Option<String>,
     /// The key of a project of the board. Without one it goes on the desk.
@@ -86,6 +91,8 @@ pub(crate) struct NewTask {
     pub(crate) due: Option<String>,
     pub(crate) after: Vec<u64>,
     pub(crate) steps: Vec<String>,
+    /// The ids of its steps on the device, one for each. None at all leaves them to Home.
+    pub(crate) step_ids: Vec<Uuid>,
     /// Whether it is ready at once.
     pub(crate) ready: bool,
     /// Give back the task that says the same instead of adding another one.
@@ -225,6 +232,9 @@ pub(crate) enum StepChange {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<usize>,
+        /// The id it has on the device.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<Uuid>,
     },
     Rename {
         step: Uuid,
@@ -435,7 +445,10 @@ impl Change {
     /// Every entry is an event on the task, which stays there.
     pub(super) fn is_bounded(&self) -> Result<(), RpcError> {
         let (longest, repeats) = match self {
-            Self::Add(new) => (new.after.len().max(new.steps.len()), false),
+            Self::Add(new) => {
+                let steps = new.steps.len().max(new.step_ids.len());
+                (new.after.len().max(steps), repeats(&new.step_ids))
+            }
             Self::Edit(edit) => (edit.after.as_ref().map_or(0, Vec::len), false),
             Self::Status(set) => {
                 let words = set.words.as_ref();

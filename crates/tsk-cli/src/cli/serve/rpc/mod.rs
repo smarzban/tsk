@@ -31,10 +31,10 @@ use crate::store::StoreError;
 use crate::transport::{Connection, Home, RpcError, MAX_FRAME};
 
 mod apply;
-mod change;
+pub(in crate::cli) mod change;
 mod judge;
 mod live;
-mod view;
+pub(in crate::cli) mod view;
 
 use apply::{Maker, Target};
 use change::{Change, Changes, TaskRef, MAX_CHANGES, MAX_ITEMS};
@@ -42,7 +42,7 @@ pub(super) use live::Live;
 use view::{Beside, ReleasedView, Seen, TaskView, Viewer};
 
 /// Told to a device that watches: the board is another one than it was told of last.
-pub(super) const BOARD_CHANGED: &str = "board-changed";
+pub(in crate::cli) const BOARD_CHANGED: &str = "board-changed";
 
 /// How long a change waits for the registry of devices.
 const REGISTRY_WAIT: Duration = Duration::from_secs(10);
@@ -273,6 +273,7 @@ impl Board {
     pub(super) fn change(&self, caller: &Caller, changes: &Changes) -> Result<Changed, RpcError> {
         let device = self.device(caller.device, &caller.home)?;
         may_make(&device, changes)?;
+        self.are_new(changes)?;
         let settings = self.settings();
         #[cfg(test)]
         self.reached(Point::Change);
@@ -328,6 +329,25 @@ impl Board {
             released,
             note,
         })
+    }
+
+    /// Whether no task that `changes` adds has the id of one in the trash. Two with one id there
+    /// would read as one, and the other would be lost.
+    fn are_new(&self, changes: &Changes) -> Result<(), RpcError> {
+        let ids = changes.changes.iter().filter_map(|change| match change {
+            Change::Add(new) => new.id,
+            _ => None,
+        });
+        let ids: HashSet<Uuid> = ids.collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let trash = self.store.load_trash();
+        let trash = trash.map_err(|error| self.unreadable(error))?;
+        match trash.iter().any(|line| ids.contains(&line.task.id)) {
+            true => Err(apply::id_taken()),
+            false => Ok(()),
+        }
     }
 
     /// Have the board know the machine of a device that may work on it, so that tasks can be sent

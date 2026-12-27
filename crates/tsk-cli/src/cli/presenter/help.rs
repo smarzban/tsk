@@ -140,8 +140,8 @@ pub(super) const PROJECT_USAGE: &[&str] = &[
     "tsk project unarchive <name> [--state-dir <dir>]",
     "tsk project title <name> <title> [--state-dir <dir>]",
     "tsk project title <name> --clear [--state-dir <dir>]",
-    "tsk project link <name> --env <env> --path <path> [--state-dir <dir>]",
-    "tsk project add <title> --env <env> --path <path> [--state-dir <dir>]",
+    "tsk project link <name> [<path>] [--state-dir <dir>]",
+    "tsk project add <title> [<path>] [--state-dir <dir>]",
 ];
 pub(super) const ENV_USAGE: &[&str] = &[
     "tsk env link <name> --ssh <target> [--tsk <path>] [--host herdr|rex] [--json] [--compact] [--state-dir <dir>]",

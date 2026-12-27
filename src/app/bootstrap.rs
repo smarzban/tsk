@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 /// popup, and the board's quick add all take their snapshot from here.
 pub fn load_snapshot(state: &DomainState) -> InvocationSnapshot {
     let mut snapshot = launch_snapshot();
-    crate::scope::adopt_stored_identity(&mut snapshot, state);
+    crate::repository::adopt_project(&mut snapshot, state);
     snapshot
 }
 
