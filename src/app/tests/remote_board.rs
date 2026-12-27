@@ -639,7 +639,7 @@ fn a_device_looks_at_the_board_for_a_machine_and_retargets_nothing() {
     assert!(!row(&here, "shared work").contains('·'));
     assert_eq!(look_at(&mut here, "vps"), [all[0], all[2], all[3]]);
     assert!(row(&here, "far work").contains("train · vps"));
-    assert_eq!(look_at(&mut here, "local"), all[..3]);
+    assert_eq!(look_at(&mut here, "box"), all[..3]);
     assert_eq!(look_at(&mut here, "all"), all);
     assert_eq!(
         home.load().tasks(),

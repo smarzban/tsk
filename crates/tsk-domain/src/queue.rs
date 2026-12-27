@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use uuid::Uuid;
 
 use crate::domain::{BlockOn, EnvId, HumanStatus, Task, TaskScope};
-use crate::placement::{Placement, LOCAL};
+use crate::placement::Placement;
 use crate::scope::{
     is_local_project_path, parse_remote_project_key, PathIdentityCache, ProjectNames,
 };
@@ -194,15 +194,6 @@ impl EnvFilter {
                     // At work there, whatever became of the checkout.
                     || matches!(self, EnvFilter::Env(env) if placement.env(task.id) == Some(env))
             }
-        }
-    }
-
-    /// The label the board's filter control paints for this filter.
-    pub fn label(&self, placement: &Placement) -> String {
-        match self {
-            EnvFilter::All => "all".to_string(),
-            EnvFilter::Local => LOCAL.to_string(),
-            EnvFilter::Env(env) => placement.name(env).to_string(),
         }
     }
 }
@@ -3865,7 +3856,6 @@ mod tests {
             let app = BoardLens::Project(Path::new("/w/app"));
             let expected = [here, there].into_iter().filter(|id| tasks.contains(id));
             assert_eq!(shown(&all, app, &viewed).0, expected.collect(), "{label}");
-            assert_eq!(viewed.label(&placement), label);
         }
         assert_eq!(state.tasks(), before.tasks(), "a view changes no task");
 

@@ -7,7 +7,6 @@ use uuid::Uuid;
 
 use crate::domain::EnvId;
 use crate::domain::{Assignee, BlockKey, BlockKind, BlockOn, HumanStatus, Task, TaskScope};
-use crate::placement::LOCAL;
 use crate::scope::PathIdentityCache;
 use crate::ui::queue::{
     AssigneeFilter, EnvFilter, GroupBy, ProjectFilter, ProjectSort, SortBy, ThreadFilter,
@@ -746,7 +745,7 @@ impl BoardModel {
                 0,
             ),
             (
-                LOCAL.to_string(),
+                terminal_text(paint.links.own()),
                 ListPickerValue::EnvFilterLocal,
                 EnvFilter::Local,
                 0,

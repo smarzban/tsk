@@ -19,9 +19,16 @@ pub struct EnvLinks {
     present: Option<BTreeSet<EnvId>>,
     /// Machines something was asked of in vain, until one of them answers again.
     unreachable: BTreeSet<EnvId>,
+    /// What people call the board's own machine where the board is shown on another one.
+    home: Option<String>,
 }
 
 impl EnvLinks {
+    /// The board's own machine: `local`, or its name where that would be this one's.
+    pub fn own(&self) -> &str {
+        self.home.as_deref().unwrap_or(LOCAL)
+    }
+
     pub fn offline(&self, env: &EnvId) -> bool {
         let away = |present: &BTreeSet<EnvId>| !present.contains(env);
         self.unreachable.contains(env) || self.present.as_ref().is_some_and(away)
@@ -39,6 +46,10 @@ impl SharedEnvLinks {
 
     pub(crate) fn now(&self) -> EnvLinks {
         self.lock().clone()
+    }
+
+    pub(crate) fn set_home(&self, name: &str) {
+        self.lock().home = Some(name.to_string());
     }
 
     /// Take which machines are there, and whether that is news.
@@ -100,10 +111,10 @@ impl EnvPaint<'_> {
         }
     }
 
-    /// Where a task runs: `local`, `vps offline`, or `gpu or vps` while nothing says which.
+    /// Where a task runs: `local` on the board's own machine, `vps offline`, or `gpu or vps` while nothing says which.
     pub fn target(&self, target: &TargetEnv) -> String {
         match target {
-            TargetEnv::Local => LOCAL.to_string(),
+            TargetEnv::Local => self.links.own().to_string(),
             TargetEnv::Remote(env) => self.label(env),
             TargetEnv::Ambiguous(on) => {
                 let mut on: Vec<String> = on.iter().map(|env| self.label(env)).collect();
@@ -156,9 +167,9 @@ impl EnvPaint<'_> {
     fn on(&self, path: &str) -> Option<Vec<String>> {
         let placement = self.placed()?;
         let Some(places) = placement.places(path) else {
-            return Some(vec![LOCAL.to_string()]);
+            return Some(vec![self.links.own().to_string()]);
         };
-        let local = places.local.iter().map(|_| LOCAL.to_string());
+        let local = places.local.iter().map(|_| self.links.own().to_string());
         let mut envs: Vec<&EnvId> = places.on.keys().collect();
         envs.sort_by_key(|env| placement.name(env).to_lowercase());
         Some(
@@ -194,7 +205,8 @@ impl EnvPaint<'_> {
                 None => path.to_string(),
             };
         };
-        let local = places.local.iter().map(|path| format!("{LOCAL}: {path}"));
+        let own = self.links.own();
+        let local = places.local.iter().map(|path| format!("{own}: {path}"));
         let mut on: Vec<_> = places.on.iter().collect();
         on.sort_by_key(|(env, _)| self.label(env).to_lowercase());
         let on = on
@@ -205,16 +217,17 @@ impl EnvPaint<'_> {
 
     /// Whether `query`, in lowercase, names a machine the project at `path` is on.
     pub(crate) fn project_matches(&self, path: &str, query: &str) -> bool {
+        let own = self.links.own().to_lowercase();
         self.placed()
             .is_some_and(|placement| match placement.places(path) {
                 Some(places) => {
-                    (places.local.is_some() && LOCAL.contains(query))
+                    (places.local.is_some() && own.contains(query))
                         || places
                             .on
                             .keys()
                             .any(|env| placement.name(env).to_lowercase().contains(query))
                 }
-                None => LOCAL.contains(query),
+                None => own.contains(query),
             })
     }
 }
@@ -292,6 +305,16 @@ mod tests {
         assert_eq!(paint.project_path(&key), "gpu offline: /srv/train");
         assert_eq!(paint.project_path("/w/other"), "/w/other");
         assert!(paint.project_matches("/w/app", "vp") && !paint.project_matches(&key, "vp"));
+
+        // Shown on another machine, where "local" would be that one.
+        shared.set_home("Box");
+        let paint = self::paint(&placement, shared.now());
+        assert_eq!(
+            paint.project_cell("/w/app", 40).as_deref(),
+            Some("Box · gpu offline · vps")
+        );
+        assert!(paint.project_path("/w/app").starts_with("Box: /w/app"));
+        assert!(paint.project_matches("/w/app", "bo") && !paint.project_matches("/w/app", "loc"));
 
         let one = Placement::default();
         let bare = EnvPaint {

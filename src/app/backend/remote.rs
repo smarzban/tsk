@@ -165,6 +165,7 @@ impl BoardBackend for RemoteBoardBackend {
     }
 
     fn adopt_settings(&self, model: &mut BoardModel) {
+        model.set_home(self.link.name());
         let Ok(copy) = self.link.latest() else {
             return;
         };

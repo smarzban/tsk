@@ -88,13 +88,21 @@ impl BoardModel {
 
     /// What people call the machine this board is looked at for, unless that is all of them.
     pub(in crate::ui::board) fn viewed_label(&self) -> Option<String> {
-        let viewed = Some(&self.viewed).filter(|viewed| **viewed != EnvFilter::All);
-        viewed.map(|viewed| viewed.label(self.snapshot.placement()))
+        match &self.viewed {
+            EnvFilter::All => None,
+            EnvFilter::Local => Some(self.env_links.now().own().to_string()),
+            EnvFilter::Env(env) => Some(self.snapshot.placement().name(env).to_string()),
+        }
     }
 
     /// The project board's filter, for its chip and the idle status row.
     pub(in crate::ui::board) fn board_filter_label(&self) -> String {
         self.filter.label_on(self.viewed_label())
+    }
+
+    /// This board is the one of the machine that people call `name`, shown on another.
+    pub fn set_home(&mut self, name: &str) {
+        self.env_links.set_home(name);
     }
 
     /// The machines that are connected to the board's own; `None` while nobody can say.
