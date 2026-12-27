@@ -435,6 +435,40 @@ fn a_watch_whose_home_is_slow_ends_when_its_time_is_up() {
     joined.homes.0.let_go();
 }
 
+/// Nor when it is not even told that it will hear of changes.
+#[test]
+fn a_watch_that_home_never_takes_ends_when_its_time_is_up() {
+    let joined = Joined::new("editor");
+    joined.homes.0.listen();
+    joined.homes.0.hold("watch");
+    let args = ["watch", "--once", "T1", "--json", "--timeout", "2"];
+    let started = Instant::now();
+    let event = joined.ok(&args);
+    assert!(started.elapsed() < WAIT, "{:?}", started.elapsed());
+    let event: Value = serde_json::from_str(&event).expect("one JSON value");
+    assert_eq!(event["event"], "timeout", "{event}");
+    assert!(joined.homes.0.heard().contains(&"watch".to_string()));
+    joined.homes.0.let_go();
+}
+
+/// Nobody can say that nothing changed when Home is gone and stays away.
+#[test]
+fn a_watch_whose_home_stays_away_fails_when_its_time_is_up() {
+    let joined = Joined::new("editor");
+    let args = ["watch", "--once", "T1", "--json", "--timeout", "3"];
+    let started = Instant::now();
+    let mut watch = watches(&joined, &joined.worktree, &args);
+    joined.homes.0.reachable(false);
+    joined.homes.0.cut();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(watch.try_wait().expect("running"), None, "it looks for it");
+    let output = watch.wait_with_output().expect("output");
+    assert!(started.elapsed() < WAIT, "{:?}", started.elapsed());
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let event = String::from_utf8_lossy(&output.stdout);
+    assert!(!event.contains("timeout"), "{event}");
+}
+
 /// Two boards on one machine would each show half of its tasks.
 #[test]
 fn a_machine_with_a_board_of_its_own_does_not_join() {
@@ -563,8 +597,13 @@ fn a_capture_on_a_joined_machine_waits_for_its_home() {
     joined.no_store_here();
 
     joined.homes.0.reachable(true);
-    // It looks for Home by itself. Until it is there, a save does nothing.
-    assert!(capture.send_until_exit(save).success());
+    // It looks for Home by itself, and leaves the saving to whoever typed it.
+    capture.output_until("editing…");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(capture.is_running(), "it stays open");
+    assert_eq!(titles().len(), 3, "nothing is saved by itself");
+    capture.send(save);
+    assert!(capture.wait_exit(WAIT).success());
     assert_eq!(titles().last().map(String::as_str), Some("a long thought"));
     assert_eq!(titles().len(), 4, "once");
     joined.no_store_here();
@@ -797,15 +836,33 @@ fn a_home_that_is_not_at_its_address_is_reached_over_ssh() {
     let joined = Joined::new("editor");
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listen");
     let port = listener.local_addr().expect("address").port();
-    let tried = std::thread::spawn(move || listener.accept().map(drop));
+    listener.set_nonblocking(true).expect("listen");
+    let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ends = std::sync::Arc::clone(&over);
+    // Whoever comes is let in and sent away, until the command is over.
+    let callers = std::thread::spawn(move || {
+        let mut callers = 0;
+        loop {
+            let last = ends.load(std::sync::atomic::Ordering::SeqCst);
+            match listener.accept() {
+                Ok(_) => callers += 1,
+                Err(_) if last => return callers,
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    });
     let file = joined.homes.0.state("laptop").join("home.json");
     let kept = std::fs::read(&file).expect("read");
     let mut kept: Value = serde_json::from_slice(&kept).expect("json");
     assert!(kept["ssh"].is_object(), "{kept}");
     kept["urls"] = serde_json::json!([format!("https://localhost:{port}")]);
     std::fs::write(&file, kept.to_string()).expect("write");
-    let listed = joined.ok(&["list"]);
+    let listed = joined.at(&joined.worktree, &["list"]);
+    over.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        callers.join().expect("listener") > 0,
+        "the address is tried"
+    );
+    let listed = said(&listed, &["list"]);
     assert!(listed.contains("first"), "{listed}");
-    let tried = tried.join().expect("listener");
-    tried.expect("the address came first");
 }

@@ -521,29 +521,6 @@ impl Session {
         }
     }
 
-    /// Send `bytes` again and again until the child exits: it takes them only at some point.
-    #[allow(dead_code)]
-    pub fn send_until_exit(&mut self, bytes: &[u8]) -> ExitStatus {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let mut next = Instant::now();
-        loop {
-            let mut drain = [0; 8192];
-            let n = self.read_tty(&mut drain);
-            if let Some(status) = self.child.try_wait().unwrap() {
-                return status;
-            }
-            assert!(Instant::now() < deadline, "process did not exit");
-            if next <= Instant::now() {
-                next += Duration::from_millis(200);
-                // It may exit right now.
-                let _ = self.tty().write_all(bytes);
-            }
-            if n == 0 {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        }
-    }
-
     #[allow(dead_code)]
     pub fn is_running(&mut self) -> bool {
         self.child.try_wait().unwrap().is_none()

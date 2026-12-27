@@ -634,7 +634,11 @@ pub fn run_many_with_host(
     drop(state);
     let (results, released, launches, token, after) = store
         .locked_transition_if_changed(|state: &mut DomainState| {
-            let (results, ids, changed) = match change_all(state, targets, status) {
+            let AllSet {
+                results,
+                ids,
+                changed,
+            } = match change_all(state, targets, status) {
                 Ok(done) => done,
                 Err(refused) => return Ok((Err(refused), false)),
             };
@@ -677,14 +681,21 @@ pub fn run_many_with_host(
     })
 }
 
-/// Set every task of `targets` to `status`: what each was, their ids, and whether that is any
-/// different.
-#[allow(clippy::type_complexity)]
+/// What came of setting several tasks to one status.
+struct AllSet {
+    /// What each was and is.
+    results: Vec<StatusResult>,
+    ids: Vec<Uuid>,
+    /// Whether any of them is different now.
+    changed: bool,
+}
+
+/// Set every task of `targets` to `status`.
 fn change_all(
     state: &mut DomainState,
     targets: &[TaskAddress],
     status: HumanStatus,
-) -> Result<(Vec<StatusResult>, Vec<Uuid>, bool), (StatusError, TaskAddress)> {
+) -> Result<AllSet, (StatusError, TaskAddress)> {
     let found = find_all(state, targets)?;
     let results: Vec<StatusResult> = found
         .iter()
@@ -711,7 +722,11 @@ fn change_all(
         other => state.change_status(&ids, other, true),
     };
     match applied {
-        Ok(changed) => Ok((results, ids, changed)),
+        Ok(changed) => Ok(AllSet {
+            results,
+            ids,
+            changed,
+        }),
         Err(error) => Err((StatusError::Store(error.to_string()), targets[0])),
     }
 }

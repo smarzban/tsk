@@ -382,13 +382,18 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   itself: the verb decides on what is there.
 - `Change::Undo` names the entry that was seen as the last one, and `Change::ProjectTitle` the title
   that was there. Home refuses when another one is by then: neither has a revision that would tell.
-- What is sent again after a lost answer has to be recognised (`translate::is_there`). By then who and
-  when are Home's words, so they are left out of the comparison and nothing else is.
+- What is sent again after a lost answer has to be recognised (`translate::is_there`), and only that is
+  looked for (`HomeLink`: `unanswered`). By then who and when are Home's words. They are taken over
+  where Home signed for this device, never where someone else said the same: that is `task-changed`.
 - An undo or a title whose answer was lost goes again only while Home still shows what it was made on
-  (`HomeLink`: `undoing`, `titling`). A title that was changed and changed back looks untouched.
+  (`HomeLink`: `undoing`, `titling`). An undo beneath something newer is refused, never made of that.
+  A title that was changed and changed back looks untouched.
 - `tsk join` writes `home.json` under the store's lock and only while there is no `tsk.json`
   (`TaskStore::while_there_is_no_board`): the code may take minutes to type.
 - Whoever only ran out of time waiting for a board on its way never ends the link (`Shared::fetch`).
+- A wait of `HomeSession` hangs up on a Home that says nothing for `ANSWER`: only a new link tells
+  whether it is there. One whose own time was up before that (`Waited::CutShort`) says nothing
+  against Home.
 - Where a command was given on a device leads to a project through `home/place.rs`: by its checkout,
   then by its `origin`, always from the main checkout of its worktree. The device says where it is,
   and Home alone decides which project that is. A new one is called after its directory, or `api-2`

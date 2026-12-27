@@ -486,6 +486,63 @@ fn a_machine_view_shows_the_desk_and_the_projects_checked_out_there() {
     assert_eq!(shown(&board), ["local work", "remote work"]);
 }
 
+/// The tabs beside it still filter within what the machine has, and follow each other in a circle.
+#[test]
+fn the_other_filters_count_and_work_under_a_machine_view() {
+    let (mut board, _) = linked();
+    let tab = |board: &Board, rows: &[&str]| {
+        let text = board.text(80, 30);
+        for row in rows {
+            assert!(text.contains(row), "{row}: {text}");
+        }
+    };
+    let right = |board: &mut Board| board.key(KeyCode::Right, KeyModifiers::NONE);
+
+    // Each tab counts the open tasks of the whole board, whatever else is in force.
+    for machine in ["all", "vps"] {
+        look_at(&mut board, "t", machine);
+        board.keys("t");
+        tab(&board, &["All threads 3 ✓", "Without a thread 3"]);
+        right(&mut board);
+        tab(&board, &["All projects 3 ✓", "desk 0", "app 2", "train 1"]);
+        right(&mut board);
+        tab(&board, &["All assignees 3 ✓", "unassigned 3"]);
+        right(&mut board);
+        let looked_at = format!("{machine} {} ✓", if machine == "all" { 3 } else { 2 });
+        tab(&board, &["all 3", "local 2", "gpu 1", "vps 2", &looked_at]);
+        right(&mut board);
+        tab(&board, &["All threads 3 ✓", "Without a thread 3"]);
+        board.key(KeyCode::Esc, KeyModifiers::NONE);
+    }
+
+    // A project board has no tab of projects.
+    look_at(&mut board, "t", "all");
+    let app = Some(PathBuf::from("/w/app"));
+    board.model.set_selected_project(app);
+    board.keys("t");
+    tab(&board, &["Without a thread 2"]);
+    right(&mut board);
+    tab(&board, &["unassigned 2"]);
+    right(&mut board);
+    tab(&board, &["all 2 ✓", "local 2", "gpu 0", "vps 2"]);
+    right(&mut board);
+    tab(&board, &["Without a thread 2"]);
+    board.key(KeyCode::Left, KeyModifiers::NONE);
+    board.keys("vps");
+    board.enter();
+    assert_eq!(shown(&board), ["local work", "remote work"]);
+    tab(&board, &["vps ▾", "remote work", "app · vps"]);
+
+    // One of them on top of the machine filters what that shows, and lets go again.
+    board.keys("t");
+    right(&mut board);
+    board.keys("unassigned");
+    board.enter();
+    assert_eq!(shown(&board), ["local work", "remote work"]);
+    look_at(&mut board, "t", "gpu");
+    assert_eq!(shown(&board), <[&str; 0]>::default());
+}
+
 /// What is made while the board is looked at for a machine is sent to none, and neither is what
 /// is changed there.
 #[test]

@@ -123,6 +123,8 @@ pub(crate) struct BoardView {
     /// Which history of the board it is part of.
     pub(crate) generation: Uuid,
     pub(crate) you: DeviceView,
+    /// Who a change of this device is recorded as made by, when no agent makes it.
+    pub(crate) signs: String,
     /// How the owner's handle reads. Absent for `you`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) owner: Option<String>,
@@ -513,6 +515,7 @@ impl UndoView {
 pub(super) struct Beside<'a> {
     pub(super) version: String,
     pub(super) generation: Uuid,
+    pub(super) signs: String,
     pub(super) owner: Option<String>,
     pub(super) agents: Vec<String>,
     pub(super) device: &'a Device,
@@ -528,6 +531,7 @@ pub(super) fn board(state: &DomainState, viewer: &Viewer, beside: Beside<'_>) ->
         version: beside.version,
         generation: beside.generation,
         you: DeviceView::of(beside.device),
+        signs: beside.signs,
         owner: beside.owner,
         tasks: state
             .tasks()

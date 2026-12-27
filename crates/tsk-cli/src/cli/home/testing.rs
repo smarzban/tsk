@@ -17,7 +17,7 @@ use crate::cli::serve::log::Log;
 use crate::cli::serve::{pair, HomeError};
 use crate::device::Role;
 use crate::devices::{read_home, HomeCredentials};
-use crate::transport::{LinkUrl, Streams};
+use crate::transport::{Handler, LinkUrl, Streams};
 
 const WAIT: Duration = Duration::from_secs(20);
 const URL: &str = "https://home.example.ts.net:18443";
@@ -45,6 +45,9 @@ struct Inner {
     /// Requests for the board that are refused from now on.
     refuses: AtomicUsize,
     dialled: AtomicUsize,
+    /// How many links there were so far, and how many of them, from the first, are asleep.
+    links: AtomicUsize,
+    asleep: AtomicUsize,
 }
 
 /// A request, and the way it was going.
@@ -70,6 +73,8 @@ impl TestHome {
             held: Mutex::default(),
             refuses: AtomicUsize::new(0),
             dialled: AtomicUsize::new(0),
+            links: AtomicUsize::new(0),
+            asleep: AtomicUsize::new(0),
         }))
     }
 
@@ -126,6 +131,13 @@ impl TestHome {
         }
     }
 
+    /// Nothing gets through on the links that are open now, and none of them ends: so it is when a
+    /// machine sleeps, or a network forgets a connection. A new one works.
+    pub fn sleep_on_open_links(&self) {
+        let links = self.0.links.load(Ordering::SeqCst);
+        self.0.asleep.store(links, Ordering::SeqCst);
+    }
+
     /// Refuse the next request for the board, as a Home does whose store is busy.
     pub fn refuse_a_board(&self) {
         self.0.refuses.fetch_add(1, Ordering::SeqCst);
@@ -134,6 +146,20 @@ impl TestHome {
     /// How often a device came by its [`Self::way`].
     pub fn dialled(&self) -> usize {
         self.0.dialled.load(Ordering::SeqCst)
+    }
+
+    /// Go there as the device of `credentials`.
+    pub(super) fn client(
+        &self,
+        credentials: &HomeCredentials,
+        handler: impl Handler,
+    ) -> Result<Client, Failure> {
+        if self.0.off.load(Ordering::SeqCst) {
+            return Err(Failure::Away("no route to host".into()));
+        }
+        self.0.dialled.fetch_add(1, Ordering::SeqCst);
+        let open = |_: &Route| Ok(self.opened());
+        Ok(Client::by(&route(), credentials, handler, open)?)
     }
 
     fn opened(&self) -> Opened {
@@ -158,6 +184,7 @@ impl TestHome {
         let writes = Writes {
             socket: here.try_clone().expect("clone"),
             answers,
+            number: self.0.links.fetch_add(1, Ordering::SeqCst),
             lost,
             home: self.clone(),
         };
@@ -204,12 +231,17 @@ struct Writes {
     socket: TcpStream,
     /// Where Home writes its answers.
     answers: TcpStream,
+    /// Which link it is, from 0.
+    number: usize,
     lost: Arc<AtomicBool>,
     home: TestHome,
 }
 
 impl Write for Writes {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.number < self.home.0.asleep.load(Ordering::SeqCst) {
+            return Ok(bytes.len());
+        }
         let text = String::from_utf8_lossy(bytes);
         if text.contains("\"method\":\"change\"") {
             lock(&self.home.0.changes).push(text.to_string());
@@ -264,13 +296,7 @@ struct Way {
 
 impl Dial for Way {
     fn dial(&self, news: News) -> Result<Dialed, Failure> {
-        if self.home.0.off.load(Ordering::SeqCst) {
-            return Err(Failure::Away("no route to host".into()));
-        }
-        self.home.0.dialled.fetch_add(1, Ordering::SeqCst);
-        let open = |_: &Route| Ok(self.home.opened());
-        let client = Client::by(&route(), &self.credentials, news, open)?;
-        Ok(Dialed(client))
+        Ok(Dialed(self.home.client(&self.credentials, news)?))
     }
 }
 

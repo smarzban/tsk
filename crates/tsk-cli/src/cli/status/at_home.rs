@@ -96,7 +96,7 @@ pub(super) fn many(
     let results = context
         .transition(&store, |state| {
             Ok(match change_all(state, targets, status) {
-                Ok((results, _, changed)) => (Ok(results), changed),
+                Ok(all) => (Ok(all.results), all.changed),
                 Err(refused) => (Err(refused), false),
             })
         })

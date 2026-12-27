@@ -19,6 +19,8 @@ pub struct HomeBoard {
     pub state: DomainState,
     pub(crate) version: String,
     pub(crate) you: DeviceView,
+    /// Who Home says a change is by that a person makes here.
+    pub(super) signs: String,
     /// The agent profiles at Home, which are the ones a task can be assigned to.
     pub agents: Vec<String>,
     /// How the owner's handle reads there. `None` for `you`.
@@ -38,6 +40,7 @@ impl HomeBoard {
             version,
             generation,
             you,
+            signs,
             owner,
             tasks,
             next_number,
@@ -61,6 +64,7 @@ impl HomeBoard {
             state,
             version,
             you,
+            signs,
             agents,
             owner,
             undo,

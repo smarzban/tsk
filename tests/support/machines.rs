@@ -106,7 +106,7 @@ if [ -e "$root/$machine-is-heard" ]; then
       case $line in *"\"method\":\"$held\""*) sleep 0.05 ;; *) break ;; esac
     done
     printf '%s\n' "$line"
-  done | /bin/sh -c "exec $*"
+  done | /bin/sh -c "echo \$\$ >>'$root/$machine-serves'; exec $*"
   exit
 fi
 exec /bin/sh -c "exec $*"
@@ -133,7 +133,8 @@ exec /bin/sh -c "exec $*"
     pub(crate) fn cut(&self) {
         let server = std::fs::read_to_string(self.flag("serves")).expect("a link");
         let mut kill = Command::new("/bin/kill");
-        assert!(kill.arg(server.trim()).status().expect("kill").success());
+        let kill = kill.args(server.split_whitespace());
+        assert!(kill.status().expect("kill").success());
     }
 
     /// Note what the links to the board ask from now on, for [`Self::heard`].

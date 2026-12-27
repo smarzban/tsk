@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::place::{is_path, Known, Place};
 use super::translate::{translate, Untranslated};
@@ -24,6 +24,9 @@ use crate::transport::{Handler, Peer, RpcError};
 /// How long a watch waits before it looks for a Home that went away again.
 const AGAIN: Duration = Duration::from_secs(2);
 
+/// How often a wait looks whether the link is still there.
+const LOOK: Duration = Duration::from_millis(200);
+
 /// Why a command did not do what it was asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Setback {
@@ -32,7 +35,21 @@ pub(crate) enum Setback {
     Failed(Failure),
 }
 
-/// Rings when Home says that the board changed, or the link ended.
+/// How waiting for a change ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Waited {
+    /// The board is another one, and the copy is that.
+    Changed,
+    /// The time is up, and Home had said until then that nothing changed.
+    Quiet,
+    /// The time was up before Home had said anything.
+    CutShort,
+}
+
+/// Opens a link to Home.
+type OpenLink = Arc<dyn Fn(&HomeCredentials, Bell) -> Result<Client, Failure> + Send + Sync>;
+
+/// Rings when Home says that the board changed.
 #[derive(Clone, Default)]
 struct Bell(Arc<(Mutex<u64>, Condvar)>);
 
@@ -41,14 +58,15 @@ impl Bell {
         *self.0 .0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Wait until it rang after `last`, up to `timeout`.
-    fn wait_after(&self, last: u64, timeout: Duration) {
+    /// Wait until it rang after `last`, up to `timeout`, and say whether it did.
+    fn wait_after(&self, last: u64, timeout: Duration) -> bool {
         let rung = self.0 .0.lock().unwrap_or_else(PoisonError::into_inner);
         let waited = self
             .0
              .1
             .wait_timeout_while(rung, timeout, |rung| *rung == last);
-        drop(waited);
+        let (rung, _) = waited.unwrap_or_else(PoisonError::into_inner);
+        *rung != last
     }
 }
 
@@ -80,6 +98,9 @@ pub(crate) struct HomeSession {
     released: RefCell<Vec<ReleasedView>>,
     /// Whether this link is told when the board changes.
     watches: Cell<bool>,
+    dial: OpenLink,
+    /// [`ANSWER`], but for tests.
+    patience: Duration,
 }
 
 struct Here {
@@ -89,8 +110,20 @@ struct Here {
 
 impl HomeSession {
     pub(crate) fn open(credentials: &HomeCredentials, state_dir: PathBuf) -> Result<Self, Failure> {
+        Self::open_by(
+            Arc::new(|credentials, bell| Ok(Client::open(credentials, bell)?)),
+            credentials,
+            state_dir,
+        )
+    }
+
+    fn open_by(
+        dial: OpenLink,
+        credentials: &HomeCredentials,
+        state_dir: PathBuf,
+    ) -> Result<Self, Failure> {
         let bell = Bell::default();
-        let client = Client::open(credentials, bell.clone())?;
+        let client = dial(credentials, bell.clone())?;
         let board = client.board(ANSWER)?;
         Ok(Self {
             state_dir,
@@ -102,6 +135,8 @@ impl HomeSession {
             setback: RefCell::default(),
             released: RefCell::default(),
             watches: Cell::new(false),
+            dial,
+            patience: ANSWER,
         })
     }
 
@@ -119,11 +154,7 @@ impl HomeSession {
 
     /// Get the board as it is now.
     pub(crate) fn refresh(&self) -> Result<(), Failure> {
-        self.refresh_within(ANSWER)
-    }
-
-    fn refresh_within(&self, patience: Duration) -> Result<(), Failure> {
-        let board = self.client.borrow().board(patience)?;
+        let board = self.client.borrow().board(ANSWER)?;
         self.board.replace(board);
         Ok(())
     }
@@ -286,65 +317,102 @@ impl HomeSession {
         }
     }
 
-    /// Wait until the board is another one than the copy, up to `deadline`. False when it is not
-    /// by then. An error is why nobody can tell, which may pass.
-    pub(crate) fn wait_for_change(&self, deadline: Instant) -> Result<bool, Failure> {
+    /// Wait until the board is another one than the copy, up to `deadline`. An error is why nobody
+    /// can tell, which may pass.
+    pub(crate) fn wait_for_change(&self, deadline: Instant) -> Result<Waited, Failure> {
+        let waited = self.wait_until(deadline);
+        if waited.as_ref().is_err_and(Failure::may_pass) {
+            // A Home that says nothing may be gone without a word. Only a new link tells.
+            self.hang_up();
+        }
+        waited
+    }
+
+    fn wait_until(&self, deadline: Instant) -> Result<Waited, Failure> {
+        if !self.watches.get() && !self.watch(deadline)? {
+            return Ok(Waited::CutShort);
+        }
         loop {
-            let Some(left) = left_until(deadline) else {
-                return Ok(false);
-            };
-            if !self.watches.get() {
-                self.watch(deadline)?;
-                continue;
-            }
             let rung = self.bell.rung();
-            let version = self.board.borrow().version.clone();
-            let connection_ended = {
-                let client = self.client.borrow();
-                client.connection().ended_within(Duration::ZERO)
-            };
-            if let Some(why) = connection_ended {
-                self.watches.set(false);
-                return Err(Failure::Away(why));
-            }
             // Asked for each time it rings: what it rang for may be in the copy already.
-            self.refresh_within(left.min(ANSWER))
-                .inspect_err(|_| self.watches.set(false))?;
-            if self.board.borrow().version != version {
-                return Ok(true);
+            let Some(answer) = self.ask("board", deadline)? else {
+                return Ok(Waited::CutShort);
+            };
+            let board = super::copy::read(answer)?;
+            let before = self.board.replace(board);
+            if self.board.borrow().version != before.version {
+                return Ok(Waited::Changed);
             }
-            // Woken now and then as well, to notice that the link ended.
-            let left = deadline.saturating_duration_since(Instant::now());
-            self.bell.wait_after(rung, left.min(ANSWER));
+            // And now and then without: a link may go dead and look open.
+            let ask_again = Instant::now() + self.patience;
+            loop {
+                if let Some(why) = self.ended() {
+                    return Err(Failure::Away(why));
+                }
+                let Some(left) = left_until(deadline) else {
+                    return Ok(Waited::Quiet);
+                };
+                // It does not ring for a link that ended.
+                let rang = self.bell.wait_after(rung, left.min(LOOK));
+                if rang || Instant::now() >= ask_again {
+                    break;
+                }
+            }
         }
     }
 
-    /// Be told of changes from now on, over a new link when the last one ended.
-    fn watch(&self, deadline: Instant) -> Result<(), Failure> {
-        let ended = self
-            .client
-            .borrow()
-            .connection()
-            .ended_within(Duration::ZERO);
-        let late = || Failure::Unanswered("Home did not answer in time".into());
-        if ended.is_some() {
+    /// Be told of changes from now on, over a new link when the last one ended. False when that
+    /// took until `deadline`.
+    fn watch(&self, deadline: Instant) -> Result<bool, Failure> {
+        if self.ended().is_some() {
             std::thread::sleep(AGAIN.min(left_until(deadline).unwrap_or_default()));
             let credentials = joined(&self.state_dir)?
                 .filter(|now| now.home_id == self.home)
                 .ok_or_else(|| HomeError::refused("not-joined", "this machine left its Home"))?;
-            let left = left_until(deadline).ok_or_else(late)?;
-            let client = open_within(credentials, self.bell.clone(), left)?;
+            let Some(left) = left_until(deadline) else {
+                return Ok(false);
+            };
+            let client = open_within(Arc::clone(&self.dial), credentials, self.bell.clone(), left)?;
             self.client.replace(client);
         }
-        let left = left_until(deadline).ok_or_else(late)?;
-        let answer = self
-            .client
-            .borrow()
-            .call("watch", json!({}), left.min(ANSWER))?;
+        let Some(answer) = self.ask("watch", deadline)? else {
+            return Ok(false);
+        };
         let _: BoardState =
             serde_json::from_value(answer).map_err(|_| super::copy::other_version())?;
         self.watches.set(true);
-        Ok(())
+        Ok(true)
+    }
+
+    /// Ask Home, up to `deadline`. `None` when that came before the answer, and before an answer
+    /// was late: that says nothing against Home.
+    fn ask(&self, method: &str, deadline: Instant) -> Result<Option<Value>, Failure> {
+        let Some(left) = left_until(deadline) else {
+            return Ok(None);
+        };
+        let client = self.client.borrow();
+        match client.call_within(method, left.min(self.patience))? {
+            None if left > self.patience => {
+                Err(Failure::Unanswered("Home did not answer in time".into()))
+            }
+            answer => Ok(answer),
+        }
+    }
+
+    /// Why the link ended, if it did.
+    fn ended(&self) -> Option<String> {
+        let client = self.client.borrow();
+        client.connection().ended_within(Duration::ZERO)
+    }
+
+    /// Give up on the link. The next wait opens another.
+    fn hang_up(&self) {
+        self.watches.set(false);
+        let client = self.client.borrow();
+        let peer = client.connection().peer().clone();
+        // It gives the other side a moment for what was sent, which a deadline may not have.
+        std::thread::spawn(move || peer.close());
+        client.connection().ended_within(AGAIN);
     }
 }
 
@@ -357,14 +425,15 @@ fn left_until(deadline: Instant) -> Option<Duration> {
 /// Open a link, and give up on it after `patience`. Each way there has a patience of its own, and
 /// there may be several.
 fn open_within(
+    dial: OpenLink,
     credentials: HomeCredentials,
     bell: Bell,
     patience: Duration,
 ) -> Result<Client, Failure> {
     let (send, opened) = mpsc::channel();
-    std::thread::spawn(move || send.send(Client::open(&credentials, bell)));
+    std::thread::spawn(move || send.send(dial(&credentials, bell)));
     match opened.recv_timeout(patience) {
-        Ok(opened) => Ok(opened?),
+        Ok(opened) => opened,
         Err(_) => Err(Failure::Away("Home did not answer in time".into())),
     }
 }
@@ -400,4 +469,91 @@ fn here() -> Option<Here> {
 /// Who a command says makes its changes. Home adds which device it is on.
 pub(crate) fn agent(actor: &str) -> Option<String> {
     (actor != OWNER).then(|| actor.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::{temp_dir, TestHome};
+    use super::*;
+    use crate::domain::ProvenanceOrigin;
+    use crate::store::TaskStore;
+
+    const WAIT: Duration = Duration::from_secs(20);
+
+    struct Watching {
+        home: PathBuf,
+        device: PathBuf,
+        way: TestHome,
+        session: HomeSession,
+    }
+
+    impl Drop for Watching {
+        fn drop(&mut self) {
+            for dir in [&self.home, &self.device] {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    impl Watching {
+        /// A session that has a copy of the board, and gives each question `patience`.
+        fn new(patience: Duration) -> Self {
+            let (home, device) = (temp_dir("home"), temp_dir("laptop"));
+            let way = TestHome::open(&home);
+            let own = way.join(&home, "laptop", Role::Editor, &device);
+            let dial = {
+                let way = way.clone();
+                move |own: &HomeCredentials, bell: Bell| way.client(own, bell)
+            };
+            let session = HomeSession::open_by(Arc::new(dial), &own, device.clone());
+            let mut session = session.unwrap_or_else(|failure| panic!("{failure:?}"));
+            session.patience = patience;
+            Self {
+                home,
+                device,
+                way,
+                session,
+            }
+        }
+
+        fn change_the_board(&self) {
+            let added = TaskStore::new(&self.home).locked_transition(|state| {
+                let origin = ProvenanceOrigin::Manual;
+                let made = state.create("news", None, TaskScope::Global, origin, None);
+                made.map_err(|error| error.to_string())
+            });
+            added.expect("task");
+        }
+
+        fn wait(&self, up_to: Duration) -> Result<Waited, Failure> {
+            self.session.wait_for_change(Instant::now() + up_to)
+        }
+    }
+
+    /// The link still looks open, and nothing will ever come over it again.
+    #[test]
+    fn a_wait_leaves_a_link_that_went_dead_for_a_new_one() {
+        let watching = Watching::new(Duration::from_secs(1));
+        assert_eq!(watching.wait(Duration::from_secs(2)), Ok(Waited::Quiet));
+        watching.way.sleep_on_open_links();
+        watching.change_the_board();
+        let silent = watching.wait(WAIT);
+        assert!(matches!(silent, Err(Failure::Unanswered(_))), "{silent:?}");
+        assert_eq!(watching.wait(WAIT), Ok(Waited::Changed));
+        assert_eq!(watching.session.state().tasks().len(), 1);
+        assert_eq!(watching.way.dialled(), 2);
+    }
+
+    /// Too little time for an answer says nothing against Home.
+    #[test]
+    fn a_wait_that_is_cut_short_is_no_failure() {
+        let watching = Watching::new(WAIT);
+        watching.way.sleep_on_open_links();
+        let asked = Instant::now();
+        let waited = watching.wait(Duration::from_millis(200));
+        assert_eq!(waited, Ok(Waited::CutShort));
+        assert_eq!(watching.wait(Duration::ZERO), Ok(Waited::CutShort));
+        assert!(asked.elapsed() < WAIT / 2, "{:?}", asked.elapsed());
+        assert_eq!(watching.way.dialled(), 1);
+    }
 }

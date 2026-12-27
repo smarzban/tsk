@@ -95,9 +95,11 @@ pub(crate) fn translate(
     })
 }
 
-/// Whether `board` has all that was `made`, although not as a change of what it was made on: it
-/// was sent before, and its answer was lost. Who and when are Home's words by then.
-pub(crate) fn is_there(board: &DomainState, made: &Made, here: &EnvId) -> bool {
+/// Whether `board` has all that was `made`, although not as a change of what it was made on. Only
+/// for what was sent before and never answered: it may be there by then, in Home's words for when it
+/// was, and for who made it, which is `signs` for this device. The same words of anyone else are
+/// theirs.
+pub(crate) fn is_there(board: &DomainState, made: &Made, here: &EnvId, signs: &str) -> bool {
     let mut made = made.clone();
     made.changed.append(&mut made.new);
     for task in &mut made.changed {
@@ -108,23 +110,28 @@ pub(crate) fn is_there(board: &DomainState, made: &Made, here: &EnvId) -> bool {
         let closed = task.past_blocks.iter_mut().zip(&there.past_blocks);
         let open = task.block.as_mut().into_iter().zip(&there.block);
         for (record, there) in closed.chain(open) {
-            signed_as(record, there);
+            as_home_signed(record, there, signs);
         }
     }
     !made.changed.is_empty()
         && translate(board, &made, OWNER, here).is_ok_and(|left| left.changes.is_empty())
 }
 
-/// Have `record` say of who made and closed it and its replies, and when, what the record `there`
-/// in its place does. What else is different about them stays so.
-fn signed_as(record: &mut Block, there: &Block) {
-    record.by.clone_from(&there.by);
-    record.at = there.at;
-    record.edited_at = there.edited_at;
-    record.closed_at = there.closed_at;
-    record.closed_by.clone_from(&there.closed_by);
-    record.resolution.clone_from(&there.resolution);
-    for (reply, there) in record.replies.iter_mut().zip(&there.replies) {
+/// Have `record` say of what was done to it here, by whom and when it was, what the record `there`
+/// in its place does. That is only what `signs` did there. Anything of someone else stays different.
+fn as_home_signed(record: &mut Block, there: &Block, signs: &str) {
+    if there.by == signs {
+        record.by.clone_from(&there.by);
+        record.at = there.at;
+        record.edited_at = there.edited_at;
+    }
+    if there.closed_by.as_deref() == Some(signs) {
+        record.closed_by.clone_from(&there.closed_by);
+        record.closed_at = there.closed_at;
+        record.resolution.clone_from(&there.resolution);
+    }
+    let replies = record.replies.iter_mut().zip(&there.replies);
+    for (reply, there) in replies.filter(|(_, there)| there.by == signs) {
         reply.by.clone_from(&there.by);
         reply.at = there.at;
         reply.edited = there.edited;

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use crate::cli::context::InvocationContext;
-use crate::cli::home::{Failure, HomeSession};
+use crate::cli::home::{HomeSession, Waited};
 use crate::cli::list::{self, ListError, ListInput};
 use crate::cli::{args, common};
 use crate::domain::{DomainState, HumanStatus, Task, TaskScope};
@@ -324,8 +324,16 @@ impl Watcher {
         loop {
             let before = home.state();
             match home.wait_for_change(deadline) {
-                Ok(false) => return Ok(WatchEvent::Timeout),
-                Ok(true) => {
+                Ok(Waited::Quiet) => return Ok(WatchEvent::Timeout),
+                Ok(Waited::CutShort) => {
+                    return match away {
+                        // It went away before, and nobody knows that it is back.
+                        Some(away) => Err(ListError::Store(home.fail(away))),
+                        None => Ok(WatchEvent::Timeout),
+                    };
+                }
+                Ok(Waited::Changed) => {
+                    away = None;
                     let board = home.state();
                     self.find_project(&before, &board, context)?;
                     let seen = snapshot(&self.input, self.scope.as_ref(), &self.store, &board)?;
@@ -337,15 +345,6 @@ impl Watcher {
                 }
                 Err(failure) if !failure.may_pass() => {
                     return Err(ListError::Store(home.fail(failure)));
-                }
-                Err(failure) if Instant::now() >= deadline => {
-                    let cut_short = matches!(failure, Failure::Unanswered(_));
-                    return match away {
-                        Some(away) => Err(ListError::Store(home.fail(away))),
-                        // Home was there until then, and the time was up before its answer.
-                        None if cut_short => Ok(WatchEvent::Timeout),
-                        None => Err(ListError::Store(home.fail(failure))),
-                    };
                 }
                 Err(failure) => away = Some(failure),
             }

@@ -26,7 +26,7 @@ pub mod testing;
 pub(crate) mod translate;
 
 pub use copy::HomeBoard;
-pub(crate) use session::HomeSession;
+pub(crate) use session::{HomeSession, Waited};
 
 /// How long Home has for its hello once it let this device in.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
@@ -167,6 +167,14 @@ impl Client {
         timeout: Duration,
     ) -> Result<Value, Failure> {
         Ok(self.0.call(method, params, timeout)?)
+    }
+
+    /// [`Self::call`]. `None` when nobody had answered by the end of `timeout`.
+    fn call_within(&self, method: &str, timeout: Duration) -> Result<Option<Value>, Failure> {
+        match self.0.call(method, json!({}), timeout) {
+            Err(CallError::TimedOut) => Ok(None),
+            answer => Ok(Some(answer?)),
+        }
     }
 
     pub(crate) fn board(&self, timeout: Duration) -> Result<HomeBoard, Failure> {

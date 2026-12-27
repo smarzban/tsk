@@ -224,6 +224,7 @@ impl Board {
                 let beside = Beside {
                     version,
                     generation: caller.home.generation,
+                    signs: signs(&device, None, &settings),
                     owner: settings.owner,
                     agents: settings.profiles.map_or_else(Vec::new, |profiles| {
                         profiles.names().map(str::to_string).collect()
@@ -530,6 +531,7 @@ fn stays_readable(
         let beside = Beside {
             version: String::new(),
             generation: Uuid::nil(),
+            signs: String::new(),
             owner: None,
             agents: Vec::new(),
             device,

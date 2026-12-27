@@ -5,7 +5,7 @@
 //! copy, or asks over a link that is open and gives up soon. Nothing about the link or the copy is
 //! ever written to a file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,6 +17,7 @@ use super::place::{Known, Place};
 use super::translate::{is_there, translate, Untranslated};
 use super::{copy, Client, Failure, HomeBoard};
 use crate::cli::serve::rpc::change::{Change, Changes, NewCheckout, Undo};
+use crate::cli::serve::rpc::view::UndoView;
 use crate::cli::serve::rpc::{BoardState, Changed, BOARD_CHANGED};
 use crate::device::Role;
 use crate::devices::HomeCredentials;
@@ -35,6 +36,9 @@ const LOOK_TIMEOUT: Duration = Duration::from_secs(10);
 /// The waits between two tries to open the link: twice as long each time.
 const RETRY_FIRST: Duration = Duration::from_millis(500);
 const RETRY_MAX: Duration = Duration::from_secs(15);
+
+/// What Home refuses an undo with when something else is the last by then.
+const UNDO_CHANGED: &str = "undo-changed";
 
 /// Opens a link to Home. Tests bring their own.
 pub trait Dial: Send + Sync + 'static {
@@ -83,6 +87,9 @@ struct State {
     /// The changes of a project's title that were sent and never answered, each with the version
     /// of the board it was made on.
     titling: BTreeMap<Uuid, String>,
+    /// The tasks that were sent and never answered, each by the revision it has here: a change of it
+    /// made anew has another one.
+    unanswered: BTreeSet<Uuid>,
     /// Moves with every new copy, and whenever the link opens or ends.
     moves: u64,
     /// Someone waits for a board. Two at a time could leave the older one behind.
@@ -223,14 +230,18 @@ impl HomeLink {
     /// loop. After [`Failure::Unanswered`] the same may be sent again: it is made once.
     pub fn save(&self, made: &Made) -> Result<(Arc<HomeBoard>, Option<String>), Failure> {
         let mut copy = self.shared.copy()?;
-        if self.titles_before(made).next().is_some() {
+        let again = self.was_sent(made);
+        if again || self.titles_before(made).next().is_some() {
             // The copy may be from before the first try came through.
             copy = self.fresh()?;
         }
         self.titles_may_go(&copy, made)?;
         let changes = match translate(&copy.state, made, OWNER, copy.machine()) {
             // It came through before, and only its answer was lost.
-            Err(Untranslated::Overtaken) if is_there(&copy.state, made, copy.machine()) => {
+            Err(Untranslated::Overtaken)
+                if again && is_there(&copy.state, made, copy.machine(), &copy.signs) =>
+            {
+                self.answered(made);
                 return Ok((copy, None));
             }
             Err(Untranslated::Overtaken) => {
@@ -251,9 +262,17 @@ impl HomeLink {
         let saved = self.shared.change(&changes);
         let sent = made.projects.values().filter_map(|it| it.title_change);
         let mut state = self.shared.lock();
-        if saved.is_ok() {
-            // An undo from now on is of this.
-            state.undoing = None;
+        // Refused is refused also the next time, and what was sent before may still be there.
+        match &saved {
+            Ok(_) => {
+                // An undo from now on is of this.
+                state.undoing = None;
+                for revision in revisions(made) {
+                    state.unanswered.remove(&revision);
+                }
+            }
+            Err(Failure::Unanswered(_)) => state.unanswered.extend(revisions(made)),
+            Err(_) => {}
         }
         for change in sent {
             match &saved {
@@ -261,7 +280,6 @@ impl HomeLink {
                     let on = || copy.version.clone();
                     state.titling.entry(change).or_insert_with(on);
                 }
-                // Refused is refused also the next time: it may have been taken the first.
                 Err(_) => {}
                 Ok(_) => {
                     state.titling.remove(&change);
@@ -270,6 +288,20 @@ impl HomeLink {
         }
         drop(state);
         saved
+    }
+
+    /// Whether all the tasks of `made` were sent as they are, and nobody said what came of it.
+    fn was_sent(&self, made: &Made) -> bool {
+        let state = self.shared.lock();
+        let mut sent = revisions(made).peekable();
+        sent.peek().is_some() && sent.all(|revision| state.unanswered.contains(&revision))
+    }
+
+    fn answered(&self, made: &Made) {
+        let mut state = self.shared.lock();
+        for revision in revisions(made) {
+            state.unanswered.remove(&revision);
+        }
     }
 
     /// Whether the titles in `made` can be sent. One that was sent before may have been taken, and
@@ -368,7 +400,16 @@ impl HomeLink {
             Some(entry) => {
                 let board = self.fresh()?;
                 self.shared.lock().undoing = None;
-                if !board.undo.iter().any(|undo| undo.entry == *entry) {
+                let is_it = |undo: &UndoView| undo.entry == *entry;
+                let there = board.undo.iter().any(is_it);
+                if there && !board.undo.last().is_some_and(is_it) {
+                    return Err(Failure::Refused {
+                        code: UNDO_CHANGED.into(),
+                        message: "something else was done on the board meanwhile; look again"
+                            .into(),
+                    });
+                }
+                if !there {
                     // What it was for may also have changed since, which ends an undo too.
                     let note = format!(
                         "nothing more undone: {} did that undo, or its task changed since",
@@ -408,8 +449,15 @@ impl HomeLink {
             })],
         };
         let undone = self.shared.change(&undo);
-        if let Err(Failure::Unanswered(_)) = &undone {
-            self.shared.lock().undoing = Some(last.entry.clone());
+        match &undone {
+            Err(Failure::Unanswered(_)) => {
+                self.shared.lock().undoing = Some(last.entry.clone());
+            }
+            // Before the key is pressed again, what it would take back has to show.
+            Err(Failure::Refused { code, .. }) if code == UNDO_CHANGED => {
+                let _ = self.fresh();
+            }
+            _ => {}
         }
         undone.map(|(board, _)| (board, note))
     }
@@ -655,6 +703,12 @@ impl Shared {
         state.asking = true;
         Some(Turn(self))
     }
+}
+
+/// The revisions that the tasks of `made` have here.
+fn revisions(made: &Made) -> impl Iterator<Item = Uuid> + '_ {
+    let tasks = made.new.iter().chain(&made.changed);
+    tasks.map(|task| task.revision)
 }
 
 fn busy() -> Failure {

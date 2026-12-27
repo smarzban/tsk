@@ -877,12 +877,29 @@ fn an_undo_never_takes_back_what_was_done_at_home_meanwhile() {
     start(&mut state, 1);
     backend.merge_save(&mut state).expect("saved");
 
-    // The board with it is on its way when the key is pressed.
+    // The board with it is on its way when the key is pressed, and comes a moment after Home
+    // refused.
     home.way.hold_boards();
     home.change(|state| start(state, 2));
+    let sent = home.way.changes().len();
+    let way = home.way.clone();
+    let comes = std::thread::spawn(move || {
+        while way.changes().len() == sent {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        way.let_boards_go();
+    });
     let refused = backend
         .undo(&mut state)
         .expect_err("another one is the last");
+    let shown = backend.latest().expect("live");
+    assert_eq!(
+        shown.task_by_number(2).expect("T2").status,
+        HumanStatus::Started,
+        "what the next undo is for shows by then"
+    );
+    comes.join().expect("it comes");
     assert!(
         refused.to_string().contains("meanwhile; look again"),
         "{refused}"
@@ -892,22 +909,42 @@ fn an_undo_never_takes_back_what_was_done_at_home_meanwhile() {
         [HumanStatus::Started; 2]
     );
 
-    home.way.let_boards_go();
-    let asked = Instant::now();
-    while backend
-        .latest()
-        .expect("live")
-        .task_by_number(2)
-        .expect("T2")
-        .status
-        != HumanStatus::Started
-    {
-        assert!(asked.elapsed() < WAIT, "the board never came");
-        std::thread::sleep(Duration::from_millis(5));
-    }
     backend.undo(&mut state).expect("undone");
     assert_eq!(home.status(1), HumanStatus::Started);
     assert_eq!(home.status(2), HumanStatus::Open);
+}
+
+/// It never got there, and by the second try something newer is on top of what it was for.
+#[test]
+fn a_lost_undo_is_not_made_of_something_newer() {
+    let home = HomeMachine::new(&["the first", "the second"]);
+    let laptop = Laptop::new(&home);
+    let backend = laptop.backend(&home);
+    let started = |state: &mut DomainState, number: u64| {
+        let id = state.task_by_number(number).expect("task").id;
+        state.set_status(id, HumanStatus::Started).expect("start");
+        let undo = state.push_start_undo(id, HumanStatus::Open);
+        undo.expect("undoable");
+    };
+    home.change(|state| started(state, 1));
+    let mut state = caught_up(&home, &backend);
+    home.way.cut(Cut::BeforeTheSave);
+    let lost = backend.undo(&mut state).expect_err("no answer");
+    assert!(lost.to_string().contains("retry is safe"), "{lost}");
+    home.change(|state| started(state, 2));
+    caught_up(&home, &backend);
+
+    let sent = home.way.changes().len();
+    let refused = backend.undo(&mut state).expect_err("not that one");
+    let refused = refused.to_string();
+    assert!(refused.contains("meanwhile; look again"), "{refused}");
+    assert_eq!(home.way.changes().len(), sent, "nothing is asked for");
+    let statuses = || [1, 2].map(|number| home.status(number));
+    assert_eq!(statuses(), [HumanStatus::Started; 2]);
+
+    // It has been seen now, and the next one is for that.
+    backend.undo(&mut state).expect("undone");
+    assert_eq!(statuses(), [HumanStatus::Started, HumanStatus::Open]);
 }
 
 /// A project's title has no revision that tells whether it was changed since.
@@ -1049,4 +1086,86 @@ fn a_hand_back_whose_answer_is_lost_is_there_once() {
     backend.fresh().expect("a live board");
     let refused = backend.merge_save(&mut state).expect_err("overtaken");
     assert!(refused.to_string().contains("changed"), "{refused}");
+}
+
+/// Two people may well say the same. Each of them has to hear whether it was saved.
+#[test]
+fn the_same_words_of_someone_else_are_not_ones_own() {
+    let home = HomeMachine::new(&["the first"]);
+    let first = home.change(|state| {
+        let id = state.task_by_number(1).expect("T1").id;
+        let block = BlockDraft {
+            why: Some("shall I?".into()),
+            ..BlockDraft::default()
+        };
+        state.block(id, block, "claude").expect("block");
+        id
+    });
+    let laptop = |name, role| Laptop::named(&home, name, role);
+    let editors = [laptop("one", Role::Editor), laptop("two", Role::Editor)];
+    // Home signs both of these the same.
+    let owners = [laptop("three", Role::Owner), laptop("four", Role::Owner)];
+    let yes = |state: &mut DomainState| {
+        state.reply(first, "yes", OWNER).expect("reply");
+    };
+    let start = |state: &mut DomainState| {
+        let started = state.set_status_by(first, HumanStatus::Started, OWNER);
+        started.expect("start");
+    };
+    let block = |state: &mut DomainState| {
+        let block = BlockDraft {
+            why: Some("which one?".into()),
+            ..BlockDraft::default()
+        };
+        state.block(first, block, OWNER).expect("block");
+    };
+    let signed = || -> Vec<String> {
+        let task = home.task(1);
+        let record = task.block.as_ref().or(task.past_blocks.last());
+        let replies = record.expect("a block").replies.iter();
+        replies.map(|reply| reply.by.clone()).collect()
+    };
+    let overtaken = |backend: &RemoteBoardBackend, state: &mut DomainState| {
+        backend.fresh().expect("a live board");
+        let refused = backend.merge_save(state).expect_err("not saved");
+        assert!(refused.to_string().contains("changed"), "{refused}");
+    };
+
+    // The first try, made on what was there before the other one.
+    for ([fast, slow], says) in [(&editors, "one"), (&owners, OWNER)] {
+        let [fast, slow] = [fast, slow].map(|device| device.backend(&home));
+        let [mut quick, mut late] = [&fast, &slow].map(|it| caught_up(&home, it));
+        yes(&mut quick);
+        yes(&mut late);
+        fast.merge_save(&mut quick).expect("saved");
+        let before = signed();
+        assert_eq!(before.last().map(String::as_str), Some(says));
+        overtaken(&slow, &mut late);
+        assert_eq!(signed(), before, "and nobody is told that it was");
+    }
+
+    // A second try, of what never got there.
+    let [fast, slow] = [&editors[0], &editors[1]].map(|device| device.backend(&home));
+    for change in [&yes as &dyn Fn(&mut DomainState), &start, &block] {
+        let [mut quick, mut late] = [&fast, &slow].map(|it| caught_up(&home, it));
+        change(&mut quick);
+        change(&mut late);
+        home.way.cut(Cut::BeforeTheSave);
+        let lost = slow.merge_save(&mut late).expect_err("no answer");
+        assert!(lost.to_string().contains("retry is safe"), "{lost}");
+        fast.merge_save(&mut quick).expect("saved");
+        caught_up(&home, &slow);
+        let before = home.load();
+        overtaken(&slow, &mut late);
+        overtaken(&slow, &mut late);
+        assert_eq!(home.load().tasks(), before.tasks());
+    }
+    let task = home.task(1);
+    let [closed] = &task.past_blocks[..] else {
+        panic!("{:?}", task.past_blocks);
+    };
+    let replies = closed.replies.iter().map(|reply| &*reply.by);
+    assert_eq!(replies.collect::<Vec<_>>(), ["one", OWNER, "one"]);
+    assert_eq!(closed.closed_by.as_deref(), Some("one"));
+    assert_eq!(task.block.expect("a block").by, "one");
 }
