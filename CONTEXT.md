@@ -105,6 +105,12 @@ this file names things.
   **revision**, the order Home made them in.
 - **outbox**: the changes made on a device that Home has not confirmed, in order. One that Home does
   not take stays the first, and the others wait behind it.
+- **base**: a task as the device had it when a change was made on it. It goes to Home with the change,
+  which tells by it what each side changed.
+- **sync conflict**: a waiting change to something that was changed at Home as well. Home makes nothing
+  of it until a person keeps one of the two (`tsk sync resolve`, or the sync card).
+- **set-aside outbox**: changes made for a Home, or for a history of its board, that this device is not
+  paired with anymore. They are never sent, and `tsk sync status` shows them.
 - **refusal**: what a device notes when Home lets it in no more. The mirror stays closed until Home
   does again.
 - **Home**: the machine that has the board and offers it to paired devices with `tsk serve`.

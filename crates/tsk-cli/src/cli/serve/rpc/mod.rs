@@ -1,6 +1,6 @@
 //! What a paired device may ask of the board, however it got here. Everything goes through
-//! [`Board::answer`], and every change through [`Board::change`]; whatever is not named in
-//! [`Operation`] is refused.
+//! [`Board::answer`], and every change through [`Board::change`], or [`Board::replay`] for one that
+//! waited while Home was away; whatever is not named in [`Operation`] is refused.
 //!
 //! Who asks is a [`Caller`]: the device that proved itself, and the board it proved itself to. Its
 //! role is read from the registry each time, before anything is done and again under the locks of

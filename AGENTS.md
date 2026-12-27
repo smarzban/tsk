@@ -425,24 +425,46 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - `mirror.json` is the board exactly as Home sent it to this device, so the role filter of
   `rpc/view.rs` is what keeps a worker's file to its own tasks. Never write a board put together here.
 - A change made without Home goes through `rpc::rehearse`, Home's own rules, and into `outbox.jsonl`
-  under one hold of `spool.lock` (`Keeper::queue`). `can_wait` names every `Change` that may wait.
-- The oldest change goes first (`with_send_lock`). One that Home refuses stays first and stops the
-  others. It is told each time, never dropped, forced or sent past.
-- Nothing is applied twice: a new task is known by its id (`id-taken`), and an edit names the revision
-  it was made on. `settle` turns revisions from here into Home's for the tasks that the change named
-  in `expect` or added. For any other, such as a released one, and for all of them after a lost
-  answer, the task there has to be as it was made here (`offline::is_as_made`). Home does not count
-  changes yet (`DomainState::admit` has no caller).
-- A kept edit whose answer was lost comes back as `task-changed`. It is there when Home's task says
-  all that it made of it, record and step ids included, and has its events by the same hand and no
-  more (`offline::is_there`): what was changed and changed back was changed. That is only looked for after a try without an answer
-  (`Sending::Asked`), never once Home refused it (`Sending::Refused`).
+  under one hold of `spool.lock` (`Keeper::queue`). `Change::cannot_wait` names every one that may not
+  wait. It is kept with an `operation_id` and with its tasks as they were (`TaskBase`), and is measured
+  there: one that is too long to be sent would be stuck for good.
+- The oldest change goes first (`with_send_lock`), as `replay` and never as `change`. One that Home
+  does not take stays first and stops the others. It is never dropped, forced or sent past by itself.
+- Nothing is applied twice: `Board::replay` counts a change (`EnvRecord::applied_seq` and `last`) in the
+  very save that makes it, and knows it again by its `operation_id`. That is asked before the role is
+  looked at: what is there already must not be told as refused. One that left nothing to make is counted
+  too. A refusal or a conflict is not, or it could not come again.
+- `EnvRecord::last` holds one change alone. That is enough because a device goes on only once the one
+  before was answered. A number that was used by another change (`Admission::Behind`) says that the outbox
+  was lost: the device numbers what waits past it (`spool::number_past`).
+- `merge_environments` takes the disk's environments, so a count set on a copy of the state is only saved
+  through `DomainState::env_counts`.
+- `rpc/merge.rs` compares three ways, by what a field says and not by revisions or clocks: what only one
+  side changed is taken, what both changed is a `Conflict` and changes nothing. A new field of a task that
+  can be changed from elsewhere needs a `Field` there. It runs before `make_all` and the judge, which look
+  at the merged result like at any change.
+- Assignee, base, env and project are one thing in a merge, and with title, notes, steps, `after` and
+  status they are one for a task whose agent starts by itself (`SETTINGS`, `LAUNCH`): two halves would
+  launch what neither side chose.
+- A task that is not on the board, or not for this device, is a conflict in the same words
+  (`Field::Task`). Nothing makes it again, `--keep-mine` included.
+- `--keep-mine` (`home/sync.rs`) only puts what Home had in the conflict in the place of the base. Home
+  compares again, so what is changed there after that is another conflict. It refuses for ticks and replies
+  on a block or review that is another one by now: they go by their place.
+- Only a change that Home said no to can be settled. Any other may be there already. The card gives back
+  what it showed, and nothing is decided when that is another conflict by then.
+- `settle` puts what Home has of a change in the base of those that were made right on top of it, only for
+  the fields that the change said. For any other field a later change meets Home's as it is.
+- What Home said to a change is written once (`spool::change_waiting`): a file that changes at each try
+  looks like news to `HomeLink`, which would send it all again at every look.
+- A set-aside outbox is never written over (`free_name`), and `tsk sync status` reads all of them. It opens
+  no board, so it works for a device that Home let in no more.
 - The kept board has a numbered task only while Home's last copy has it (`lay_over`): one that is
   gone from there was deleted, or is another machine's by now. The change made on it still waits. An
   open board drops it too (`DomainState::is_copy`), as a worker is not told how far the numbers got.
-- A kept change takes whom its task waits for, its dispatch and whom its record waits on from Home's
-  last copy, unless it set them (`offline::follow`), and shows no more than the role in that copy may
-  see (`view::as_seen_by`): it may have been made in another role.
+- A kept change shows every field that it does not set as Home's last copy has it (`offline::follow`). The
+  task then has a revision made of both, or an open board would take the one for the other. It shows
+  no more than the role in that copy may see (`view::as_seen_by`): it may have been made in another role.
 - A copy without a number (`revision` 0) is shown and never kept. The names given here go on it too.
 - A damaged `aliases.json` holds nothing up: the names of tasks that wait are made again, never as
   one that another task in the mirror or the outbox may have. No error quotes a file of the spool.
@@ -503,8 +525,9 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - Making a code, listing and revoking devices have no RPC method, and `tsk serve` refuses on a joined machine.
   A running server learns of a revoke from the file, and each request asks it again.
 - `serve/rpc/` is the one place where a paired device's request is decided, over HTTPS, over ssh and
-  for a change that waited. `Operation` and `Change` name what there is, with `deny_unknown_fields`
-  on every part. `Change::needs` names the least role for each, so a new one is decided on there.
+  for a change that waited (`Board::replay`, by the role of today). `Operation` and `Change` name what
+  there is, with `deny_unknown_fields` on every part. `Change::needs` names the least role for each, so
+  a new one is decided on there.
 - It takes a `Caller`: the device that proved itself and the board it proved itself to. The role is
   read from `devices.json` before anything is done, and again under the locks of the save.
 - A change holds `devices.lock` and then the store's lock until it is saved (`Board::save`). A revoke

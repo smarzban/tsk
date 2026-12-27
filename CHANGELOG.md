@@ -30,6 +30,8 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - `tsk serve devices` lists the paired devices, and `tsk serve revoke` ends one at once.
 - A paired device that is not read-only is a machine of the board: `--env` and `e` name it.
 - A paired machine keeps working while its Home is out of reach: `tsk` shows the last board, takes changes, and sends them once Home is back.
+- `tsk sync` sends what a paired machine changed offline. Changes to different fields come together, and what both sides changed is never written over.
+- `tsk sync resolve`, or `settle sync conflict…` on the board, shows both versions of a conflict and keeps yours or Home's.
 - A task added without Home is called `L-a3f2` until Home numbers it. Every command takes that name, also afterwards.
 - `tsk` tries the addresses of a Home in order, then ssh. All addresses together have three seconds to connect.
 - `tsk help add` shows the shape of a JSON plan.
