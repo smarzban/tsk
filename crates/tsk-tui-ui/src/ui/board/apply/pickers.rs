@@ -390,13 +390,13 @@ pub(super) fn apply_list_pickers(
             let first = ids.first().and_then(|id| domain.get(*id));
             let (current, scope) = if edit_draft {
                 let form = model.form.as_ref().expect("edit draft has a form");
-                let current = AfterKey::all(&form.after, &form.after_ids);
+                let current = AfterKey::all(&form.after, &form.after_ids, domain);
                 (current, form.scope.clone())
             } else {
                 (
                     first
                         .filter(|_| ids.len() == 1)
-                        .map(|task| AfterKey::all(&task.after, &task.after_ids))
+                        .map(|task| AfterKey::all(&task.after, &task.after_ids, domain))
                         .unwrap_or_default(),
                     first.map_or(TaskScope::Global, |task| task.scope.clone()),
                 )
@@ -462,15 +462,15 @@ pub(super) fn apply_list_pickers(
             let after = match target.ids.as_slice() {
                 [id] if !target.edit_draft => domain
                     .get(*id)
-                    .map(|task| target.applied_to(&AfterKey::all(&task.after, &task.after_ids)))
+                    .map(|task| target.applied_to(&task.after, &task.after_ids, domain))
                     .unwrap_or_default(),
                 // Several tasks take one list, whatever each had.
-                [_, _, ..] => target.pinned.clone(),
+                [_, _, ..] => target.pinned_now(domain),
                 _ => model
                     .form
                     .as_ref()
-                    .map(|form| target.applied_to(&AfterKey::all(&form.after, &form.after_ids)))
-                    .unwrap_or_else(|| target.pinned.clone()),
+                    .map(|form| target.applied_to(&form.after, &form.after_ids, domain))
+                    .unwrap_or_else(|| target.pinned_now(domain)),
             };
             let (after, after_ids) = AfterKey::apart(&after);
             // A refusal (a loop, or a task done meanwhile) keeps the picker open.

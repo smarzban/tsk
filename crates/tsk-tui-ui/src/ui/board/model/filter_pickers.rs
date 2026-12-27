@@ -104,11 +104,34 @@ impl AfterKey {
         task.number.map_or(Self::Id(task.id), Self::Number)
     }
 
-    /// All of `after` and `after_ids`.
-    pub(in crate::ui::board) fn all(after: &[u64], after_ids: &[Uuid]) -> Vec<Self> {
+    /// All of `after` and `after_ids`, as `domain` has them now.
+    pub(in crate::ui::board) fn all(
+        after: &[u64],
+        after_ids: &[Uuid],
+        domain: &DomainState,
+    ) -> Vec<Self> {
         let numbers = after.iter().copied().map(Self::Number);
         let ids = after_ids.iter().copied().map(Self::Id);
-        numbers.chain(ids).collect()
+        Self::settled(numbers.chain(ids), domain)
+    }
+
+    /// `keys` with the number of each task that got one since it was named by its id, and each
+    /// task once. A deleted one stays an id, as it does on a task that runs after it.
+    fn settled(keys: impl IntoIterator<Item = Self>, domain: &DomainState) -> Vec<Self> {
+        let mut settled = Vec::new();
+        for key in keys {
+            let key = match key {
+                Self::Id(id) => domain
+                    .get(id)
+                    .filter(|task| !task.soft_deleted)
+                    .map_or(key, Self::of),
+                Self::Number(_) => key,
+            };
+            if !settled.contains(&key) {
+                settled.push(key);
+            }
+        }
+        settled
     }
 
     /// The numbers among `all`, and the ids.
@@ -231,17 +254,30 @@ pub(in crate::ui::board) struct AfterPickerTarget {
 }
 
 impl AfterPickerTarget {
-    /// `current` with what the user pinned added and what they unpinned left out. Another
-    /// writer may have changed the list under the open picker, which does not show it.
-    pub fn applied_to(&self, current: &[AfterKey]) -> Vec<AfterKey> {
+    /// `after` and `after_ids` with what the user pinned added and what they unpinned left out.
+    /// Another writer may have changed the list under the open picker, which does not show it.
+    /// Home may have numbered a task as well: all is compared as `domain` has it now.
+    pub fn applied_to(
+        &self,
+        after: &[u64],
+        after_ids: &[Uuid],
+        domain: &DomainState,
+    ) -> Vec<AfterKey> {
+        let current = AfterKey::all(after, after_ids, domain);
+        let opened_with = AfterKey::settled(self.opened_with.iter().copied(), domain);
+        let pinned = self.pinned_now(domain);
         let kept = current
             .iter()
-            .filter(|number| self.pinned.contains(number) || !self.opened_with.contains(number));
-        let added = self
-            .pinned
+            .filter(|key| pinned.contains(key) || !opened_with.contains(key));
+        let added = pinned
             .iter()
-            .filter(|number| !self.opened_with.contains(number) && !current.contains(number));
+            .filter(|key| !opened_with.contains(key) && !current.contains(key));
         kept.chain(added).copied().collect()
+    }
+
+    /// The chosen tasks, as `domain` has them now.
+    pub fn pinned_now(&self, domain: &DomainState) -> Vec<AfterKey> {
+        AfterKey::settled(self.pinned.iter().copied(), domain)
     }
 }
 
@@ -1306,5 +1342,25 @@ impl BoardModel {
 
     pub(in crate::ui::board) fn cancel_list_picker(&mut self) {
         let _ = self.ui.close_picker();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::ProvenanceOrigin;
+
+    #[test]
+    fn a_task_named_by_its_number_and_by_its_id_counts_once() {
+        let mut domain = DomainState::new();
+        let origin = ProvenanceOrigin::Manual;
+        let made = domain.create("dig", None, TaskScope::Global, origin, None);
+        let dig = made.expect("task");
+        domain.assign_numbers_for_persistence();
+        let elsewhere = Uuid::from_u128(7);
+        assert_eq!(
+            AfterKey::all(&[1], &[dig, elsewhere], &domain),
+            [AfterKey::Number(1), AfterKey::Id(elsewhere)]
+        );
     }
 }

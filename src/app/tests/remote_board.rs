@@ -1110,6 +1110,47 @@ fn the_picker_links_tasks_without_a_number() {
     assert_eq!(after, [1, 2]);
 }
 
+/// The picker was opened without Home, which numbers the task before it is confirmed.
+#[test]
+fn the_picker_takes_away_a_task_that_home_numbered_meanwhile() {
+    let home = HomeMachine::new(&["the first"]);
+    let laptop = Laptop::new(&home);
+    let mut here = laptop.open(&home);
+    here.shows("the first");
+    home.way.go_away();
+    here.shows(OFFLINE);
+    here.press(KeyCode::Char('+'));
+    here.write("dig");
+    here.press(KeyCode::Enter);
+    let dug = here.session.domain.tasks().last().expect("a task").clone();
+    let name = dug.name().expect("a name");
+    here.press(KeyCode::Char('+'));
+    here.write(&format!("plant !w {name}"));
+    here.press(KeyCode::Enter);
+    let plant = here.session.domain.tasks().last().expect("a task").clone();
+    assert_eq!(plant.after_ids, [dug.id], "{}", here.screen());
+    here.select(plant.id);
+    let route = || BoardDispatchRoute {
+        area: Rect::new(0, 0, 100, 30),
+        target: BoardIntentTarget::Outer,
+    };
+    here.intent(route(), BoardIntent::OpenAfterPicker);
+    here.shows(&format!("✓ {name} dig"));
+    here.intent(route(), BoardIntent::AfterPickerPin);
+
+    home.way.come_back();
+    here.until("it is live again", |screen| !screen.contains(OFFLINE));
+    here.shows("T3 plant");
+    assert_eq!(home.task(3).after, [2], "as it was made");
+    let task = here.session.domain.get(plant.id).expect("task");
+    assert_eq!(task.after, [2], "{}", here.screen());
+
+    here.intent(route(), BoardIntent::ConfirmListPicker);
+    here.shows("T3 runs after nothing");
+    let task = home.task(3);
+    assert_eq!((task.after, task.after_ids), (vec![], vec![]));
+}
+
 /// `!w` with a name from here, on a draft that goes on on its own page.
 #[test]
 fn a_name_from_here_survives_expanding_a_quick_add() {
