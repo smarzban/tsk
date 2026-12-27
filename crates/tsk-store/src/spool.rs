@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -353,6 +354,29 @@ pub fn read_spool(state_dir: &Path) -> io::Result<Option<Spool>> {
         return Ok(None);
     }
     with_spool_lock(state_dir, || Spool::read(state_dir))
+}
+
+/// Names what `state_dir` holds, cheap to read: while it stays the same there is nothing to read
+/// again.
+pub fn spool_stamp(state_dir: &Path) -> u64 {
+    let mut digest = DefaultHasher::new();
+    for name in [OUTBOX_FILE, MIRROR_FILE, ALIASES_FILE] {
+        let file = fs::metadata(state_dir.join(name)).ok();
+        let file = file.map(|file| (file.len(), file.modified().ok(), of_disk(&file)));
+        file.hash(&mut digest);
+    }
+    digest.finish()
+}
+
+/// Which file it is: each is written anew, and a clock may be coarse.
+#[cfg(unix)]
+fn of_disk(file: &fs::Metadata) -> u64 {
+    std::os::unix::fs::MetadataExt::ino(file)
+}
+
+#[cfg(not(unix))]
+fn of_disk(_: &fs::Metadata) -> u64 {
+    0
 }
 
 /// Make a change for the link `link` on what is kept here, and keep it with the next number,

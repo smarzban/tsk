@@ -2,10 +2,12 @@
 //! newest copy of the board that came over it.
 //!
 //! A thread of its own opens the link and waits for word of changes. The event loop only reads the
-//! copy, or asks over a link that is open and gives up soon. Nothing about the link or the copy is
-//! ever written to a file.
+//! copy, or asks over a link that is open and gives up soon. While there is none the board is the
+//! one that is kept here, and what is changed on it is sent by that thread later ([`Keeper`]). How
+//! the link itself is doing is never written to a file.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,6 +15,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use super::offline::{needs_home, Keeper, Kept};
 use super::place::{Known, Place};
 use super::translate::{is_there, translate, Untranslated};
 use super::{copy, Client, Failure, HomeBoard};
@@ -72,6 +75,8 @@ struct Shared {
     /// [`AT_ONCE`], but for tests.
     at_once: Duration,
     name: String,
+    /// Keeps the board for while there is no link. Without one it is only read then.
+    keeper: Option<Keeper>,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -80,6 +85,10 @@ struct Shared {
 struct State {
     open: Option<Arc<Client>>,
     copy: Option<Arc<HomeBoard>>,
+    /// The board that is kept here, with the [`Keeper::stamp`] it was read at.
+    kept: Option<(u64, Arc<HomeBoard>, usize)>,
+    /// How many changes Home was sent last and did not take, or not yet, and why.
+    stuck: Option<(usize, String)>,
     /// The machines that are connected to Home.
     present: Option<Present>,
     /// The undo that was asked for last and never answered, by its entry.
@@ -114,6 +123,11 @@ impl State {
         let away = || Failure::Away("no link".into());
         self.failed.clone().unwrap_or_else(away)
     }
+
+    /// Whether Home is out of reach, as far as anybody knows. One that said no is not.
+    fn is_offline(&self) -> bool {
+        self.open.is_none() && self.tried && self.away().may_pass()
+    }
 }
 
 /// Hears that the board changed, and gets it.
@@ -142,14 +156,27 @@ impl Handler for News {
 impl HomeLink {
     /// Start opening a link through `dial` to a Home people call `name`.
     pub fn through(dial: impl Dial, name: &str) -> Self {
-        Self::with(dial, name, AT_ONCE)
+        Self::with(dial, name, AT_ONCE, None)
     }
 
-    fn with(dial: impl Dial, name: &str, at_once: Duration) -> Self {
+    /// [`Self::through`], for a device that goes on working while there is no link: its state is in
+    /// `state_dir`, and `credentials` say which board that is.
+    pub fn keeping(
+        dial: impl Dial,
+        name: &str,
+        state_dir: &Path,
+        credentials: &HomeCredentials,
+    ) -> Self {
+        let keeper = Keeper::new(state_dir, credentials);
+        Self::with(dial, name, AT_ONCE, Some(keeper))
+    }
+
+    fn with(dial: impl Dial, name: &str, at_once: Duration, keeper: Option<Keeper>) -> Self {
         let shared = Arc::new(Shared {
             at_once,
             dial: Box::new(dial),
             name: name.to_string(),
+            keeper,
             state: Mutex::default(),
             changed: Condvar::new(),
         });
@@ -166,7 +193,7 @@ impl HomeLink {
     /// [`Self::through`], with an event loop that waits for an answer up to `at_once`.
     #[cfg(test)]
     fn hurried(dial: impl Dial, at_once: Duration) -> Self {
-        Self::with(dial, "box", at_once)
+        Self::with(dial, "box", at_once, None)
     }
 
     /// What people call Home.
@@ -194,18 +221,51 @@ impl HomeLink {
         self.shared.lock().tried
     }
 
-    /// Moves with every new copy, and whenever the link opens or ends.
-    pub fn moves(&self) -> u64 {
-        self.shared.lock().moves
+    /// Moves with every new copy, whenever the link opens or ends, and while there is none with
+    /// what is kept here: another command may add to that.
+    pub fn moves(&self) -> (u64, u64) {
+        let state = self.shared.lock();
+        let (moves, offline) = (state.moves, state.is_offline());
+        drop(state);
+        let keeper = self.shared.keeper.as_ref().filter(|_| offline);
+        (moves, keeper.map_or(0, Keeper::stamp))
     }
 
-    /// The newest copy that came, without asking for a newer one.
+    /// The newest copy that came, without asking for a newer one. While there is no link, the board
+    /// that is kept here.
     pub fn latest(&self) -> Result<Arc<HomeBoard>, Failure> {
         let state = self.shared.lock();
         match (&state.open, &state.copy) {
             (Some(_), Some(copy)) if state.failed.is_none() => Ok(Arc::clone(copy)),
-            _ => Err(state.away()),
+            _ => {
+                let (offline, away) = (state.is_offline(), state.away());
+                drop(state);
+                match offline {
+                    true => self.shared.kept(&away),
+                    false => Err(away),
+                }
+            }
         }
+    }
+
+    /// What is different from a board that is as it is at Home: that there is no link, or that
+    /// changes wait. For one line.
+    pub fn standing(&self) -> Option<String> {
+        let state = self.shared.lock();
+        let (name, offline) = (self.name(), state.is_offline());
+        let waiting = |count: usize| match count {
+            1 => "1 change to send".to_string(),
+            count => format!("{count} changes to send"),
+        };
+        if !offline {
+            let (count, why) = state.stuck.as_ref()?;
+            return Some(format!("{}: {name} says {why}", waiting(*count)));
+        }
+        let kept = state.kept.as_ref().map_or(0, |(_, _, waiting)| *waiting);
+        Some(match kept {
+            0 => format!("Home {name} offline"),
+            kept => format!("Home {name} offline · {}", waiting(kept)),
+        })
     }
 
     /// The machines that are connected to Home. `None` while nobody can say.
@@ -221,6 +281,9 @@ impl HomeLink {
 
     /// The board as it is at Home now. For the event loop: it gives up soon.
     pub fn fresh(&self) -> Result<Arc<HomeBoard>, Failure> {
+        if let Some(away) = self.offline() {
+            return self.shared.kept(&away);
+        }
         let client = self.shared.open()?;
         let now = self.shared.look(&client, self.shared.at_once)?;
         self.shared.fetch(Some(now), self.shared.at_once)
@@ -229,6 +292,9 @@ impl HomeLink {
     /// Save what was `made` on the copy. The board with it, and what it moved on. For the event
     /// loop. After [`Failure::Unanswered`] the same may be sent again: it is made once.
     pub fn save(&self, made: &Made) -> Result<(Arc<HomeBoard>, Option<String>), Failure> {
+        if let (Some(_), Some(keeper)) = (self.offline(), &self.shared.keeper) {
+            return self.save_here(keeper, made).map(|board| (board, None));
+        }
         let mut copy = self.shared.copy()?;
         let again = self.was_sent(made);
         let titles_again = self.titles_before(made).next().is_some();
@@ -252,18 +318,7 @@ impl HomeLink {
                 }
                 return Ok((copy, None));
             }
-            Err(Untranslated::Overtaken) => {
-                return Err(Failure::Refused {
-                    code: "task-changed".into(),
-                    message: "it changed on the board meanwhile".into(),
-                })
-            }
-            Err(Untranslated::Unsayable(what)) => {
-                return Err(Failure::Refused {
-                    code: "home-only".into(),
-                    message: format!("{what} is changed only on the board's own machine"),
-                })
-            }
+            Err(why) => return Err(not_said(why)),
             Ok(changes) => changes,
         };
         // Home looks again: the title may be changed, and changed back, until this gets there.
@@ -291,6 +346,30 @@ impl HomeLink {
             Err(_) => {}
         }
         saved
+    }
+
+    /// Why there is no link, unless there is one, or Home itself said no.
+    fn offline(&self) -> Option<Failure> {
+        let state = self.shared.lock();
+        state.is_offline().then(|| state.away())
+    }
+
+    /// Save what was `made` on the board that is kept here, for Home to hear of later.
+    fn save_here(&self, keeper: &Keeper, made: &Made) -> Result<Arc<HomeBoard>, Failure> {
+        let only_new = made.changed.is_empty() && made.projects.is_empty();
+        let sent = self.was_sent(made) || self.titles_before(made).next().is_some();
+        if sent && !only_new {
+            // It may be there, and only Home can say. A new task it knows again by its id.
+            return Err(Failure::Unanswered("Home never answered".into()));
+        }
+        let queued = keeper.queue(|board| {
+            let changes = translate(&board.state, made, OWNER, board.machine());
+            let changes = changes.map_err(not_said)?;
+            let something = !changes.changes.is_empty();
+            Ok::<_, Failure>(((), something.then(|| (changes, Default::default()))))
+        })?;
+        self.answered(made);
+        Ok(self.shared.keep(keeper.stamp(), queued.kept))
     }
 
     /// Whether all the tasks of `made` were sent as they are, and nobody said what came of it.
@@ -345,7 +424,11 @@ impl HomeLink {
     /// have Home know that this device has it. It finds the project by where it is, then by what it
     /// is a clone of, and makes one of it last. Only what is saved there makes it one.
     pub fn settle(&self, place: &Place, made: &mut Made) -> Result<(), Failure> {
-        let copy = self.shared.copy()?;
+        let offline = self.offline();
+        let copy = match &offline {
+            Some(away) => self.shared.kept(away)?,
+            None => self.shared.copy()?,
+        };
         let known = place.known(&copy.state, copy.machine());
         let of = |task: &Task, project: Option<&str>| match &task.scope {
             TaskScope::Project { path } => Some(path.as_str()) == project,
@@ -370,6 +453,15 @@ impl HomeLink {
         let project = match known {
             Known::Here(project) => project,
             _ if copy.you.role < Role::Editor => return Ok(()),
+            // Home hears where the clone is the next time something is added there.
+            Known::Clone(project) if offline.is_some() => project,
+            Known::No if offline.is_some() => {
+                let what = format!(
+                    "the first task of {}, which Home does not know,",
+                    place.path
+                );
+                return Err(needs_home(&what));
+            }
             _ => self.check_out(place)?,
         };
         for task in made.new.iter_mut().chain(&mut made.changed) {
@@ -403,6 +495,9 @@ impl HomeLink {
     /// Take back what was done last, as the board shows it here. Only for a device of the owner's.
     /// After [`Failure::Unanswered`] it can be asked for again: nothing else is taken back for it.
     pub fn undo(&self) -> Result<(Arc<HomeBoard>, String), Failure> {
+        if self.offline().is_some() && self.shared.keeper.is_some() {
+            return Err(needs_home("undo"));
+        }
         let asked = self.shared.lock().undoing.clone();
         let board = match &asked {
             None => self.shared.copy()?,
@@ -518,6 +613,8 @@ impl Shared {
                 return false;
             }
         };
+        // Before the board is asked for, which then has them.
+        self.send_waiting(&client);
         // Told of changes first: one between that and the board is then heard of. Open means that
         // the board came over it.
         let got = self.look(&client, FETCH).and_then(|_| {
@@ -540,7 +637,14 @@ impl Shared {
             state.moved(WorkerEvent::EnvLink);
         }
         self.changed.notify_all();
+        let mut sent = None;
         loop {
+            // What was made here while the link opened, and by commands that found none.
+            let kept = self.keeper.as_ref().map(Keeper::stamp);
+            if kept != sent {
+                self.send_waiting(&client);
+                sent = self.keeper.as_ref().map(Keeper::stamp);
+            }
             if let Ok(present) = client.present(LOOK_TIMEOUT) {
                 self.present(present);
             }
@@ -559,6 +663,43 @@ impl Shared {
         }
         self.let_go(&client);
         true
+    }
+
+    /// Send what was made here while there was no link. What Home does not take waits, and is told.
+    fn send_waiting(&self, client: &Client) {
+        let Some(keeper) = &self.keeper else {
+            return;
+        };
+        let stuck = match keeper.send_waiting(client, FETCH) {
+            Ok(sent) => sent.stuck,
+            Err(failure) => match keeper.waiting() {
+                0 => None,
+                waiting => Some((waiting, failure.message().to_string())),
+            },
+        };
+        let mut state = self.lock();
+        if state.stuck != stuck {
+            state.stuck = stuck;
+            state.moved(WorkerEvent::EnvLink);
+        }
+    }
+
+    /// The board that is kept here, for a Home that `away` says is out of reach.
+    fn kept(&self, away: &Failure) -> Result<Arc<HomeBoard>, Failure> {
+        let keeper = self.keeper.as_ref().ok_or_else(|| away.clone())?;
+        let stamp = keeper.stamp();
+        if let Some((read, board, _)) = &self.lock().kept {
+            if *read == stamp {
+                return Ok(Arc::clone(board));
+            }
+        }
+        Ok(self.keep(stamp, keeper.kept(away)?))
+    }
+
+    fn keep(&self, stamp: u64, kept: Kept) -> Arc<HomeBoard> {
+        let board = Arc::new(kept.board);
+        self.lock().kept = Some((stamp, Arc::clone(&board), kept.waiting));
+        board
     }
 
     fn present(&self, present: Present) {
@@ -657,7 +798,11 @@ impl Shared {
                 return Ok(copy);
             }
         }
-        let board = client.board(timeout)?;
+        let board = match &self.keeper {
+            // Whether it can be kept shows once there is no link.
+            Some(keeper) => keeper.board(client, timeout)?.0,
+            None => copy::read(client.call("board", json!({}), timeout)?)?,
+        };
         Ok(self.take(board))
     }
 
@@ -723,6 +868,21 @@ fn revisions(made: &Made) -> impl Iterator<Item = Uuid> + '_ {
 /// Which changes of a project's title are in `made`.
 fn title_changes(made: &Made) -> impl Iterator<Item = Uuid> + '_ {
     made.projects.values().filter_map(|it| it.title_change)
+}
+
+/// Why what was made cannot be said to Home.
+fn not_said(why: Untranslated) -> Failure {
+    let (code, message) = match why {
+        Untranslated::Overtaken => ("task-changed", "it changed on the board meanwhile".into()),
+        Untranslated::Unsayable(what) => {
+            let why = format!("{what} is changed only on the board's own machine");
+            ("home-only", why)
+        }
+    };
+    Failure::Refused {
+        code: code.into(),
+        message,
+    }
 }
 
 fn busy() -> Failure {

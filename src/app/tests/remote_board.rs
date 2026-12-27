@@ -252,7 +252,8 @@ impl Laptop {
     }
 
     fn backend_in(&self, home: &HomeMachine, directory: Option<&Path>) -> RemoteBoardBackend {
-        let link = HomeLink::through(home.way.way(self.own.clone()), "box");
+        let way = home.way.way(self.own.clone());
+        let link = HomeLink::keeping(way, "box", &self.dir, &self.own);
         link.opened_within(WAIT);
         RemoteBoardBackend::new(link, &self.dir, self.own.machine(), directory)
     }
@@ -273,7 +274,7 @@ impl Laptop {
     }
 }
 
-const OFFLINE: &str = "read-only · Home box offline";
+const OFFLINE: &str = "Home box offline";
 
 #[test]
 fn two_open_boards_follow_each_other_and_keep_their_drafts() {
@@ -307,7 +308,7 @@ fn two_open_boards_follow_each_other_and_keep_their_drafts() {
 }
 
 #[test]
-fn a_board_whose_home_goes_away_is_read_only_until_it_is_back() {
+fn a_board_goes_on_while_its_home_is_away_and_sends_it_once_it_is_back() {
     let home = HomeMachine::new(&["the first"]);
     let laptop = Laptop::new(&home);
     let mut here = laptop.open(&home);
@@ -318,15 +319,32 @@ fn a_board_whose_home_goes_away_is_read_only_until_it_is_back() {
     home.way.go_away();
     here.shows(OFFLINE);
     here.press(KeyCode::Enter);
-    here.shows(OFFLINE);
-    assert!(here.screen().contains("a draft"), "{}", here.screen());
+    let made = here.session.domain.tasks().last().expect("a task").clone();
+    let handle = made.name().expect("a name").to_string();
+    assert!(handle.starts_with("L-"), "{handle}");
+    here.shows(&format!("{handle} a draft"));
+    here.shows("1 change to send");
+    // What it has no word for is said, and the rest stays as it is.
+    here.ctrl('u');
+    here.shows("undo needs Home, which cannot be reached");
+    // On a task of Home's too, and on the new one by its name here.
+    here.select(home.task(1).id);
+    here.ctrl('s');
+    here.select(made.id);
+    here.ctrl('s');
+    assert_eq!(here.status(1), HumanStatus::Started);
     assert_eq!(home.titles(), ["the first"]);
+    assert_eq!(home.status(1), HumanStatus::Open);
     laptop.has_no_store();
 
     home.way.come_back();
     here.until("it is live again", |screen| !screen.contains(OFFLINE));
-    here.press(KeyCode::Enter);
+    here.shows("T2 a draft");
     assert_eq!(home.titles(), ["the first", "a draft"]);
+    assert_eq!(home.task(2).id, made.id);
+    let statuses = [1, 2].map(|number| home.status(number));
+    assert_eq!(statuses, [HumanStatus::Started; 2]);
+    assert!(!here.screen().contains(&handle), "{}", here.screen());
     laptop.has_no_store();
 }
 
@@ -349,13 +367,15 @@ fn a_save_whose_answer_is_lost_is_tried_again_and_applies_once() {
             std::thread::sleep(Duration::from_millis(50));
             here.press(KeyCode::Char('r'));
         }
+        // Kept here when the link was not back yet, and sent as it is.
+        here.until("it is live again", |screen| !screen.contains(OFFLINE));
+        here.shows("T2 only once");
         assert_eq!(home.titles(), ["the first", "only once"]);
         // The very same task, not another one like it, whether it was sent again or not.
         let id = home.task(2).id.to_string();
         let sent = home.way.changes();
         assert!(sent.iter().all(|change| change.contains(&id)), "{sent:?}");
-        let again = usize::from(cut == Cut::BeforeTheSave);
-        assert_eq!(sent.len(), 1 + again, "{cut:?}");
+        assert!(sent.len() <= 2, "{cut:?}: {sent:?}");
     }
 }
 
@@ -760,21 +780,30 @@ fn a_device_that_is_not_the_owners_takes_nothing_back() {
 
 /// Nothing is shown that nobody can vouch for: this machine keeps no copy.
 #[test]
-fn a_board_does_not_open_while_its_home_is_away() {
+fn a_board_opens_without_its_home_once_it_was_there() {
     let home = HomeMachine::new(&["the first"]);
     let laptop = Laptop::new(&home);
     home.way.go_away();
     let backend = laptop.backend(&home);
     let away = backend.latest().expect_err("away").to_string();
-    assert_eq!(away, OFFLINE);
+    assert!(away.ends_with(OFFLINE), "{away}");
     assert!(backend.present().is_none());
+    drop(backend);
+
+    home.way.come_back();
+    live_again(&laptop.backend(&home));
+    home.way.go_away();
+    let mut here = laptop.open(&home);
+    here.shows("the first");
+    here.shows(OFFLINE);
     laptop.has_no_store();
 }
 
 fn live_again(backend: &RemoteBoardBackend) -> DomainState {
     let asked = Instant::now();
     loop {
-        if let Ok(state) = backend.latest() {
+        // Without a link there is a board too, the one that is kept here.
+        if let (Some(_), Ok(state)) = (backend.present(), backend.latest()) {
             return state;
         }
         assert!(asked.elapsed() < WAIT, "it never came back");

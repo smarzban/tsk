@@ -1119,6 +1119,11 @@ impl DomainState {
         }
     }
 
+    /// The names that tasks were given here before they had a number.
+    pub fn handles(&self) -> &BTreeMap<Handle, Uuid> {
+        &self.handles
+    }
+
     /// Have the tasks that `handles` names go by those names.
     pub fn set_handles(&mut self, handles: BTreeMap<Handle, Uuid>) {
         self.handles = Arc::new(handles);
@@ -3950,11 +3955,11 @@ impl DomainState {
         let tasks = self.tasks_mut();
         for incoming in &other.tasks {
             match positions.get(&incoming.id) {
-                // Settling a prerequisite named by id takes no revision.
+                // Neither settling a prerequisite named by id nor numbering takes a revision.
                 Some(&position)
                     if tasks[position].revision != incoming.revision
                         || tasks[position].after_ids != incoming.after_ids
-                        || tasks[position].name() != incoming.name() =>
+                        || tasks[position].handle != incoming.handle =>
                 {
                     tasks[position] = Arc::clone(incoming);
                 }

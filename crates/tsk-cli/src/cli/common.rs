@@ -24,7 +24,9 @@ pub(crate) fn open_store(state_dir: Option<PathBuf>) -> TaskStore {
 pub(crate) fn find_task(state: &DomainState, target: TaskAddress) -> Option<&Task> {
     match target {
         TaskAddress::Id(id) => state.get(id).filter(|task| !task.is_notice()),
-        TaskAddress::Handle(handle) => state.task_by_handle(handle).filter(|task| !task.is_notice()),
+        TaskAddress::Handle(handle) => state
+            .task_by_handle(handle)
+            .filter(|task| !task.is_notice()),
         TaskAddress::Number(number) => state.task_by_number(number).or_else(|| {
             state
                 .tasks()

@@ -88,7 +88,10 @@ pub(super) fn many(
         for (task, target) in find_all(&state, targets)? {
             waits(&state, &task, flags).map_err(|error| (error, target))?;
             if would_launch(&task, &context.actor) && !flags.no_dispatch {
-                no_launch.push((task.name().expect("found tasks have a name"), LAUNCHES_ELSEWHERE));
+                no_launch.push((
+                    task.name().expect("found tasks have a name"),
+                    LAUNCHES_ELSEWHERE,
+                ));
             }
         }
     }

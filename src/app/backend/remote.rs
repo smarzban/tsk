@@ -1,6 +1,6 @@
-//! The board of Home, over the link [`HomeLink`] keeps. While that is gone the board shows what
-//! came last and takes no change: nothing is ever kept here to be saved later, and no store is
-//! made on this machine.
+//! The board of Home, over the link [`HomeLink`] keeps. While Home is out of reach it is the board
+//! that is kept here, and what is changed on that is sent later. A Home that says no leaves it to be
+//! read only. No store is ever made on this machine.
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -109,7 +109,8 @@ impl BoardBackend for RemoteBoardBackend {
     }
 
     fn stamp(&self) -> BoardStamp {
-        BoardStamp::Link(self.link.moves())
+        let (moves, kept) = self.link.moves();
+        BoardStamp::Link(moves, kept)
     }
 
     fn latest(&self) -> Result<DomainState, StoreError> {
@@ -165,6 +166,7 @@ impl BoardBackend for RemoteBoardBackend {
 
     fn adopt_settings(&self, model: &mut BoardModel) {
         model.set_home(self.link.name());
+        model.set_home_standing(self.link.standing());
         let Ok(copy) = self.link.latest() else {
             return;
         };
@@ -186,15 +188,15 @@ pub(in crate::app) struct BoardElsewhere {
     pub(in crate::app) domain: DomainState,
 }
 
-/// Open the board that `credentials` lead to. Refuses when it does not come: this machine keeps
-/// nothing of it that could be shown.
+/// Open the board that `credentials` lead to, or the one that is kept here when it is out of reach.
+/// Refuses when there is none.
 pub(in crate::app) fn open_elsewhere(
     credentials: HomeCredentials,
     state_dir: PathBuf,
 ) -> Result<BoardElsewhere, Box<dyn Error>> {
     let here = credentials.machine();
     let name = name_of(&credentials);
-    let link = HomeLink::through(credentials, &name);
+    let link = HomeLink::keeping(credentials.clone(), &name, &state_dir, &credentials);
     if !link.opened_within(QUIET) && !link.tried() {
         eprintln!("tsk: opening the board on {name}…");
         link.opened_within(OPEN_PATIENCE);

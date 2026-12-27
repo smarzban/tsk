@@ -4,10 +4,13 @@
 use std::cell::RefCell;
 use std::path::Path;
 
-use crate::domain::{acting_as, DomainState, StoreSignature};
+use uuid::Uuid;
+
+use crate::domain::{acting_as, DomainState, HumanStatus, StoreSignature};
 use crate::store::{StoreError, TaskStore};
 
 use super::released::plan_released;
+use super::route::{route_without_host, KnownRoute, StartRoute};
 use super::seam::{CreatedWorktree, DispatchHost, RootPaneError};
 use super::{HostKind, Released};
 
@@ -87,10 +90,28 @@ pub fn save_releasing_elsewhere<E: From<StoreError>>(
     })
 }
 
+/// Start on `state`, a copy of such a board, what the completions made on it release there in the
+/// name of `actor`, and say which tasks that was, each with the one that released it. As [`save_releasing_elsewhere`] will do it: what
+/// is done to them on the copy later is then done to the task the board has by then.
+pub fn release_on_a_copy(state: &mut DomainState, actor: &str) -> Vec<(Uuid, Uuid)> {
+    let done = state.take_completed();
+    let mut started = Vec::new();
+    for (id, by) in state.released_ids(&done) {
+        let route = state
+            .get(id)
+            .map(|task| route_without_host(state, task, actor, HostKind::Herdr));
+        let launches = matches!(route, Some(KnownRoute::Decided(StartRoute::Dispatch, _)));
+        if !launches && state.set_status(id, HumanStatus::Started).is_ok() {
+            started.push((id, by));
+        }
+    }
+    started
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Assignee, HumanStatus, ProvenanceOrigin, TaskScope};
+    use crate::domain::{Assignee, ProvenanceOrigin, TaskScope};
 
     #[test]
     fn a_release_starts_plain_tasks_and_leaves_agent_tasks_ready() {

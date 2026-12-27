@@ -26,7 +26,7 @@ pub use due::*;
 pub(crate) use env::{is_absolute_somewhere, is_windows_absolute};
 pub use env::{Admission, EnvId, EnvRecord, InvalidEnvId, OperationId, Present};
 pub use events::*;
-pub use handle::{find_by_handle, local_handle, Handle, HandleError, TaskName};
+pub use handle::{find_by_handle, local_handle, Handle, HandleError, HandleNames, TaskName};
 pub use index::DomainIndex;
 pub use made::{Made, ProjectChange};
 pub use origin::RepositoryOrigin;

@@ -90,6 +90,15 @@ fn refuse(verb: &str, code: &str, message: &str) -> CliOutput {
     )
 }
 
+/// `output`, with `notes` where nobody reads them as the answer.
+fn with_notes(mut output: CliOutput, notes: &[String]) -> CliOutput {
+    for note in notes {
+        let note = crate::text::terminal_text(note);
+        output.stderr.push_str(&format!("tsk: {note}\n"));
+    }
+    output
+}
+
 fn on_home(
     args: &[String],
     credentials: &HomeCredentials,
@@ -114,8 +123,12 @@ fn on_home(
             message: error.to_string(),
         })?;
     }
+    let verb = args.get(1).map_or("", String::as_str);
     let session = HomeSession::open(credentials, args::scan_state_dir(args))?;
     let session = Rc::new(session);
+    if session.is_offline() && verb == "watch" {
+        return Err(Failure::Away("nobody tells what changes there".into()));
+    }
     for _ in 0..TRIES {
         let context = InvocationContext::at_home(&actor_from_env(), Rc::clone(&session));
         // The same path is another directory on the board's machine.
@@ -129,8 +142,11 @@ fn on_home(
             )
         });
         match session.take_setback() {
-            None => return Ok(output),
-            Some(Setback::Failed(failure)) => return Err(failure),
+            None => return Ok(with_notes(output, &session.take_notes())),
+            Some(Setback::Failed(failure)) => {
+                let output = presenter::home_failed(verb, &failure);
+                return Ok(with_notes(output, &session.take_notes()));
+            }
             Some(Setback::Overtaken) => session.refresh()?,
         }
     }

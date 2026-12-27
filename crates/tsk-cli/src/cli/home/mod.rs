@@ -1,6 +1,6 @@
 //! A machine that was joined to a Home works on the board there. What it sees comes over a link,
-//! what it changes goes back as typed changes ([`translate`]), and nothing of it is ever written
-//! to a store here.
+//! and what it changes goes back as typed changes ([`translate`]). Nothing of it is ever a store
+//! here: what is kept for while Home is out of reach ([`offline`]) is a copy, and changes to send.
 
 use std::path::Path;
 use std::time::Duration;
@@ -18,6 +18,7 @@ use crate::transport::{connect, race, CallError, Connection, Handler, Hello, Lin
 
 mod copy;
 pub mod link;
+mod offline;
 pub mod place;
 pub(crate) mod run;
 mod session;
@@ -200,11 +201,6 @@ impl Client {
             Err(CallError::TimedOut) => Ok(None),
             answer => Ok(Some(answer?)),
         }
-    }
-
-    pub(crate) fn board(&self, timeout: Duration) -> Result<HomeBoard, Failure> {
-        let answer = self.call("board", json!({}), timeout)?;
-        Ok(copy::read(answer)?)
     }
 
     pub(crate) fn change(&self, changes: &Changes, timeout: Duration) -> Result<Changed, Failure> {

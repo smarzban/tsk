@@ -23,7 +23,7 @@ use crate::agents::{AgentProfiles, ConfigDocument};
 use crate::delivery::record_dismissed_notices;
 use crate::device::Role;
 use crate::devices::Device;
-use crate::dispatch::{save_releasing_elsewhere, SavedElsewhere};
+use crate::dispatch::{release_on_a_copy, save_releasing_elsewhere, SavedElsewhere};
 use crate::domain::{
     acting_as, normalize_thread, with_owner_name, DomainState, EnvId, StoreSignature, OWNER,
 };
@@ -112,7 +112,8 @@ pub(crate) struct Changed {
     pub(crate) board: BoardState,
     /// What each change was made to, in their order.
     pub(crate) targets: Vec<Target>,
-    /// Those of them that are tasks, each once, as they are now.
+    /// Those of them that are tasks, each once, as they are now, and the ones a completion moved
+    /// on when there is room for them.
     pub(crate) tasks: Vec<TaskView>,
     /// The tasks that a completion moved on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -350,12 +351,23 @@ impl Board {
         }
         let seen = viewer.sees(&saved.state);
         let (released, note) = view::released(saved.released.as_deref().unwrap_or_default());
+        let mut tasks = touched(&targets, &saved.state, &seen, &viewer);
+        // It is saved: what no longer fits is left out, and never makes a failure of it.
+        let moved_on = released.iter().filter_map(|released| {
+            let task = saved.state.task_by_number(released.number)?;
+            Some(Target::Task(task.id))
+        });
+        let with_them = [targets.clone(), moved_on.collect()].concat();
+        let with_them = touched(&with_them, &saved.state, &seen, &viewer);
+        if fits(&with_them).is_ok() {
+            tasks = with_them;
+        }
         Ok(Changed {
             board: BoardState {
                 version: self.version_of(saved.signature),
                 generation: caller.home.generation,
             },
-            tasks: touched(&targets, &saved.state, &seen, &viewer),
+            tasks,
             targets,
             released,
             note,
@@ -522,9 +534,18 @@ fn may_make(role: Role, changes: &Changes) -> Result<(), RpcError> {
     Ok(())
 }
 
-/// What `changes` make of `board`, a copy of it on the device `you` while Home is out of reach, and
-/// the tasks they touch as they are then. By the rules of Home: what it would refuse is refused
-/// here, when it can still be said to whoever asks. `signs` is who Home says they are.
+/// What came of [`rehearse`].
+pub(in crate::cli) struct Rehearsed {
+    pub(in crate::cli) state: DomainState,
+    /// The tasks that are different, as they are then.
+    pub(in crate::cli) tasks: Vec<TaskView>,
+    /// Those of them that a completion started, each with the one that was completed.
+    pub(in crate::cli) started: Vec<(Uuid, Uuid)>,
+}
+
+/// Make `changes` on `board`, a copy of it on the device `you` while Home is out of reach. By the
+/// rules of Home: what it would refuse is refused here, when it can still be said to whoever asks.
+/// `signs` is who Home says they are.
 pub(in crate::cli) fn rehearse(
     board: &DomainState,
     you: &DeviceView,
@@ -532,7 +553,7 @@ pub(in crate::cli) fn rehearse(
     agents: &[String],
     owner: Option<&str>,
     changes: &Changes,
-) -> Result<(DomainState, Vec<TaskView>), RpcError> {
+) -> Result<Rehearsed, RpcError> {
     may_make(you.role, changes)?;
     let viewer = Viewer {
         role: you.role,
@@ -556,12 +577,18 @@ pub(in crate::cli) fn rehearse(
     let made = acting_as(&actor, || {
         with_owner_name(owner, || make_all(&maker, &mut next, &changes.changes))
     });
-    let (targets, _) = made?;
+    let (mut targets, _) = made?;
     judge::judge(board, &next, &viewer)?;
+    let started = acting_as(&actor, || release_on_a_copy(&mut next, &actor));
+    targets.extend(started.iter().map(|(id, _)| Target::Task(*id)));
     next.as_one_change_since(board);
     let tasks = touched(&targets, &next, &viewer.sees(&next), &viewer);
     fits(&tasks)?;
-    Ok((next, tasks))
+    Ok(Rehearsed {
+        state: next,
+        tasks,
+        started,
+    })
 }
 
 /// The tasks among `targets`, each once, as they are in `state`.

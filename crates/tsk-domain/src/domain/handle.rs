@@ -3,7 +3,7 @@
 //! The letters are the start of the task's id, so every machine that has the task gives it the
 //! same name, and no shell reads anything into it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::ser::SerializeMap;
@@ -61,6 +61,9 @@ impl fmt::Display for Handle {
         write!(f, "{PREFIX}{}", &all[..usize::from(self.letters)])
     }
 }
+
+/// Which task each handle was given to on one machine.
+pub type HandleNames = BTreeMap<Handle, Uuid>;
 
 /// What people call a task: its number, or a handle until Home gave it one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

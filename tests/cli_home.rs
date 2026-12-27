@@ -91,7 +91,7 @@ impl Joined {
         noted.collect()
     }
 
-    /// Nothing of the board is kept on the laptop.
+    /// No store is kept on the laptop, and nothing else but what it needs without its Home.
     fn no_store_here(&self) {
         let state = self.homes.0.state("laptop");
         let files = std::fs::read_dir(state).expect("state");
@@ -104,8 +104,10 @@ impl Joined {
             })
             .filter(|name| !name.ends_with(".lock"))
             .collect();
-        files.sort();
-        assert_eq!(files, ["home.json"]);
+        files.retain(|name| {
+            !["home.json", "mirror.json", "outbox.jsonl", "aliases.json"].contains(&&**name)
+        });
+        assert_eq!(files, [""; 0]);
     }
 }
 
@@ -318,9 +320,9 @@ fn a_worker_changes_only_what_is_its_own() {
     assert_eq!(joined.home().tasks().len(), 3);
 }
 
-/// Nothing is kept for later, and nothing is made up from an older copy.
+/// A machine that never saw the board has nothing to show, and nothing to make a change on.
 #[test]
-fn a_home_out_of_reach_is_said_and_nothing_is_saved() {
+fn a_home_that_was_never_reached_is_said_and_nothing_is_saved() {
     let joined = Joined::new("editor");
     joined.homes.0.reachable(false);
     for args in [
@@ -563,9 +565,9 @@ fn a_command_given_again_succeeds_and_changes_nothing() {
     }
 }
 
-/// The popup keeps what was typed while Home is away, and saves it once.
+/// The popup takes what is typed while Home is away, and Home gets it once.
 #[test]
-fn a_capture_on_a_joined_machine_waits_for_its_home() {
+fn a_capture_on_a_joined_machine_does_not_wait_for_its_home() {
     let joined = Joined::new("editor");
     let titles = || -> Vec<String> {
         let home = joined.home();
@@ -591,19 +593,15 @@ fn a_capture_on_a_joined_machine_waits_for_its_home() {
     joined.homes.0.cut();
     capture.output_until("offline");
     capture.send(save);
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(capture.is_running(), "it stays open");
+    assert!(capture.wait_exit(WAIT).success());
     assert_eq!(titles().len(), 3);
+    let listed = joined.ok(&["list"]);
+    assert!(listed.contains("a long thought"), "{listed}");
     joined.no_store_here();
 
     joined.homes.0.reachable(true);
-    // It looks for Home by itself, and leaves the saving to whoever typed it.
-    capture.output_until("editing…");
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(capture.is_running(), "it stays open");
-    assert_eq!(titles().len(), 3, "nothing is saved by itself");
-    capture.send(save);
-    assert!(capture.wait_exit(WAIT).success());
+    joined.ok(&["list"]);
+    joined.ok(&["list"]);
     assert_eq!(titles().last().map(String::as_str), Some("a long thought"));
     assert_eq!(titles().len(), 4, "once");
     joined.no_store_here();

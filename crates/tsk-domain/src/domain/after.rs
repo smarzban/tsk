@@ -645,13 +645,20 @@ impl DomainState {
     /// The `ready` tasks whose last prerequisite is among `done` (and still done), each with the
     /// prerequisite that released it, in board order by number.
     pub fn released_by(&self, done: &[Uuid]) -> Vec<(Uuid, u64)> {
-        let done: Vec<(Uuid, u64)> = done
+        let released = self.released_ids(done).into_iter();
+        released
+            .filter_map(|(id, by)| Some((id, self.get(by)?.number?)))
+            .collect()
+    }
+
+    /// [`Self::released_by`], with the prerequisite by its id: it may have no number yet.
+    pub fn released_ids(&self, done: &[Uuid]) -> Vec<(Uuid, Uuid)> {
+        let done: Vec<&Task> = done
             .iter()
             .filter_map(|id| self.get(*id))
             .filter(|task| task.status == HumanStatus::Done && !task.soft_deleted)
-            .filter_map(|task| Some((task.id, task.number?)))
             .collect();
-        let mut released: Vec<(Uuid, u64, u64)> = self
+        let mut released: Vec<(Uuid, u64, Uuid)> = self
             .tasks()
             .iter()
             .filter(|task| {
@@ -663,10 +670,12 @@ impl DomainState {
                     && self.waiting_on_ids(task).is_empty()
             })
             .filter_map(|task| {
-                let (_, by) = done.iter().rev().copied().find(|(id, number)| {
-                    task.after.contains(number) || task.after_ids.contains(id)
+                let by = done.iter().rev().find(|done| {
+                    let number = done.number;
+                    number.is_some_and(|number| task.after.contains(&number))
+                        || task.after_ids.contains(&done.id)
                 })?;
-                Some((task.id, task.number.unwrap_or(u64::MAX), by))
+                Some((task.id, task.number.unwrap_or(u64::MAX), by.id))
             })
             .collect();
         released.sort_by_key(|(_, number, _)| *number);

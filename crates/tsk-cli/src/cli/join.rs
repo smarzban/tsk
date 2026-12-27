@@ -311,9 +311,7 @@ fn remember(credentials: &mut HomeCredentials, route: &Route) {
 }
 
 pub(super) fn open(route: &Route) -> Result<Opened, HomeError> {
-    open_with(route, |url, tls| {
-        upgrade(reach(url, CONNECT_TIMEOUT), tls)
-    })
+    open_with(route, |url, tls| upgrade(reach(url, CONNECT_TIMEOUT), tls))
 }
 
 /// What becomes of a connection to an address of a Home.

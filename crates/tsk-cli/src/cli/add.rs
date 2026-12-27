@@ -666,10 +666,7 @@ fn fail_ref_item(item: &ResolvedPlanItem, code: &'static str, error: impl Into<S
 }
 
 /// What a new task runs after, by number and by id. The error is the refusal message.
-fn new_after(
-    domain: &DomainState,
-    after: &[TaskAddress],
-) -> Result<(Vec<u64>, Vec<Uuid>), String> {
+fn new_after(domain: &DomainState, after: &[TaskAddress]) -> Result<(Vec<u64>, Vec<Uuid>), String> {
     let (numbers, ids) = common::find_after(domain, after)?;
     let checked = domain.check_new_after(&numbers);
     let checked = checked.and_then(|()| domain.check_after_ids(None, &ids));

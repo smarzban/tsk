@@ -300,7 +300,10 @@ fn apply(
         }
     }
     let after = fields.after.as_deref();
-    let after = match after.map(|after| Prerequisites::find(state, after)).transpose() {
+    let after = match after
+        .map(|after| Prerequisites::find(state, after))
+        .transpose()
+    {
         Ok(after) => after,
         Err(error) => return (Err(error), false),
     };
@@ -434,8 +437,7 @@ struct Prerequisites {
 
 impl Prerequisites {
     fn find(state: &DomainState, after: &[TaskAddress]) -> Result<Self, EditError> {
-        let (numbers, ids) =
-            common::find_after(state, after).map_err(EditError::InvalidAfter)?;
+        let (numbers, ids) = common::find_after(state, after).map_err(EditError::InvalidAfter)?;
         Ok(Self {
             numbers,
             ids: (!ids.is_empty()).then_some(ids),
@@ -607,7 +609,10 @@ fn apply_many(
     }
     let ids: Vec<Uuid> = found.iter().map(|(id, ..)| *id).collect();
     let after = fields.after.as_deref();
-    let after = match after.map(|after| Prerequisites::find(state, after)).transpose() {
+    let after = match after
+        .map(|after| Prerequisites::find(state, after))
+        .transpose()
+    {
         Ok(after) => after,
         Err(error) => return (Err((error, targets[0])), false),
     };
