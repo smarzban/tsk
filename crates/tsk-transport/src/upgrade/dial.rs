@@ -166,15 +166,19 @@ fn status(line: &str) -> Option<u16> {
 
 fn connect(url: &LinkUrl, deadline: Instant) -> io::Result<TcpStream> {
     let left = deadline.saturating_duration_since(Instant::now());
-    connect_first(resolve(url, left)?, deadline)
+    connect_first(resolve(url, left)?, deadline, |address, left| {
+        TcpStream::connect_timeout(address, left)
+    })
 }
 
 /// Connect to whichever of `addresses` answers first. They start in order, a moment apart, so one
-/// that nobody answers at costs that moment and not the whole time.
-pub(super) fn connect_first(
+/// that nobody answers at costs that moment and not the whole time. `connect` has the rest of the
+/// time for each.
+pub(super) fn connect_first<T: Send + 'static>(
     addresses: Vec<SocketAddr>,
     deadline: Instant,
-) -> io::Result<TcpStream> {
+    connect: fn(&SocketAddr, Duration) -> io::Result<T>,
+) -> io::Result<T> {
     let left = || match deadline.saturating_duration_since(Instant::now()) {
         Duration::ZERO => Err(io::Error::from(io::ErrorKind::TimedOut)),
         left => Ok(left),
@@ -192,7 +196,7 @@ pub(super) fn connect_first(
                 thread::Builder::new()
                     .name("tsk-link-connect".into())
                     .spawn(move || {
-                        let _ = send.send(TcpStream::connect_timeout(&address, left));
+                        let _ = send.send(connect(&address, left));
                     })?;
                 trying += 1;
                 left.min(NEXT_ADDRESS)

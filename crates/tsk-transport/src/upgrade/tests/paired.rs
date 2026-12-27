@@ -34,8 +34,8 @@ fn home_behind_a_front(door: OneDevice) -> (Front, Receiver<Result<Connection, A
     let send = Mutex::new(send);
     thread::spawn(move || {
         listener.run(move |arrival| {
-            let link = admit(arrival.streams, door.clone(), WAIT).map(|(streams, ..)| {
-                drop(arrival.slot);
+            let admitted = admit(arrival.streams, door.clone(), WAIT, arrival.slot);
+            let link = admitted.map(|(streams, ..)| {
                 connect(streams, &hello("board"), None, RefuseAll, WAIT).expect("hello")
             });
             let _ = send.lock().unwrap().send(link);
@@ -78,25 +78,78 @@ fn a_stopped_listener_takes_nobody_and_gives_its_port_back() {
     assert!(again.is_ok(), "{again:?}");
 }
 
-/// A name whose first address nobody answers at, as with a VPN that is off.
+/// One that asked for a link before the end, and got to the end of its request after it.
 #[test]
-fn a_dead_first_address_costs_a_moment() {
-    let alive = TcpListener::bind("127.0.0.1:0").expect("bind");
-    // Set aside for documentation (RFC 5737), so nothing is ever there.
-    let dead: SocketAddr = "192.0.2.1:443".parse().expect("address");
-    let alive = alive.local_addr().expect("address");
-    let started = Instant::now();
-    let socket = dial::connect_first(vec![dead, alive], started + WAIT).expect("connects");
-    assert_eq!(socket.peer_addr().expect("peer"), alive);
-    assert!(started.elapsed() < WAIT / 4, "{:?}", started.elapsed());
+fn a_caller_under_way_when_the_listener_stops_is_hung_up_on() {
+    let listener = Listener::bind(0, ["board.test".to_string()]).expect("bind");
+    let address = listener.local_addr().expect("address");
+    let stopper = listener.stopper().expect("stopper");
+    let (send, arrived) = channel();
+    let send = Mutex::new(send);
+    let running = thread::spawn(move || {
+        listener.run(move |arrival| {
+            let _ = send.lock().unwrap().send(arrival);
+        })
+    });
+    let ask = || {
+        let mut socket = TcpStream::connect(address).expect("connect");
+        socket.set_read_timeout(Some(WAIT)).expect("timeout");
+        let start = "GET /v1/link HTTP/1.1\r\nHost: board.test\r\nConnection: Upgrade\r\n";
+        socket.write_all(start.as_bytes()).expect("send");
+        socket
+    };
+    let end = |mut socket: TcpStream| {
+        let sent = socket.write_all(b"Upgrade: tsk-link\r\n\r\n");
+        sent.expect("send");
+        socket
+    };
+    // The one after it arrived, so the listener has this one already.
+    let mut early = ask();
+    let _next = end(ask());
+    drop(arrived.recv_timeout(WAIT).expect("the next one arrives"));
+    stopper.stop();
+    running.join().expect("ends");
+    early = end(early);
+    let mut told = Vec::new();
+    let _ = early.read_to_end(&mut told);
+    // The sender goes with the last thread of the listener, so this is the end and no timeout.
+    let nobody = arrived.recv_timeout(WAIT).map(|_| ());
+    assert_eq!(nobody, Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
+}
 
+/// What the attempts below wait for: the first for the second, which is only made because the
+/// first is taking its time.
+static SECOND_STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+/// A name whose first address nobody answers at, as with a VPN that is off. The addresses only
+/// tell the two apart: nothing here opens a socket.
+#[test]
+fn a_dead_first_address_does_not_keep_the_next_waiting() {
+    let [dead, alive]: [SocketAddr; 2] =
+        ["127.0.0.1:1", "127.0.0.1:2"].map(|address| address.parse().expect("address"));
+    let connected = dial::connect_first(vec![dead, alive], Instant::now() + WAIT, |address, _| {
+        if address.port() == 1 {
+            // Never on its own: without the second it would hold everything up for good.
+            SECOND_STARTED.wait();
+            thread::sleep(WAIT);
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        SECOND_STARTED.get_or_init(|| ());
+        Ok(*address)
+    });
+    assert_eq!(connected.expect("connects"), alive);
+}
+
+#[test]
+fn a_name_that_leads_nowhere_says_why() {
+    let connect = |address: &SocketAddr, left| TcpStream::connect_timeout(address, left);
     let nobody = TcpListener::bind("127.0.0.1:0").expect("bind");
     let closed = nobody.local_addr().expect("address");
     drop(nobody);
-    let refused = dial::connect_first(vec![closed, closed], Instant::now() + WAIT);
+    let refused = dial::connect_first(vec![closed, closed], Instant::now() + WAIT, connect);
     let refused = refused.expect_err("nobody there").kind();
     assert_eq!(refused, io::ErrorKind::ConnectionRefused);
-    let none = dial::connect_first(vec![], Instant::now() + WAIT);
+    let none = dial::connect_first(vec![], Instant::now() + WAIT, connect);
     assert_eq!(
         none.expect_err("no address").kind(),
         io::ErrorKind::NotFound

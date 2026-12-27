@@ -1246,8 +1246,9 @@ fn paired_devices_and_credentials_never_leave_the_machine() {
         assert!(opened.expect("open"));
     };
     open("laptop");
-    let pairing = devices.attempt_pairing(1).expect("read").expect("open");
-    let device = devices.complete_pairing(pairing.id, secret(0xa2), 1);
+    let pairing = devices.attempt_pairing(|| 1).expect("read").expect("open");
+    let device =
+        devices.complete_pairing(pairing.id, secret(0xa2), Uuid::from_u128(1), || 1, || true);
     let device = device.expect("write").expect("paired");
     open("phone");
     let home = HomeCredentials {

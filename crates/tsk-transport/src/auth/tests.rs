@@ -1,6 +1,7 @@
-use std::io::{pipe, BufRead};
+use std::io::{pipe, BufRead, Cursor};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use super::*;
 
@@ -48,7 +49,7 @@ impl Door for OneDevice {
         Ok(self.home.clone())
     }
 
-    fn digest(&mut self, claim: &Claim) -> Result<Secret, RpcError> {
+    fn digest(&mut self, claim: &Claim, _: &Home, _: Instant) -> Result<Secret, RpcError> {
         match claim {
             Claim::Device { id, .. } if *id != DEVICE => {
                 Err(RpcError::new("unknown-device", "not paired"))
@@ -57,7 +58,7 @@ impl Door for OneDevice {
         }
     }
 
-    fn admit(&mut self, _: &Claim) -> Result<Welcome, RpcError> {
+    fn admit(&mut self, _: &Claim, _: &Home, _: Instant) -> Result<Welcome, RpcError> {
         self.last_word.clone().map(|()| Welcome {
             device: DEVICE,
             name: "laptop".into(),
@@ -110,7 +111,7 @@ fn meet(
     secret: &Secret,
     door: OneDevice,
 ) -> (Proven, Admitted) {
-    let admitting = thread::spawn(move || admit(server, door, WAIT));
+    let admitting = thread::spawn(move || admit(server, door, WAIT, ()));
     let proven = prove(caller, claim, secret.clone(), WAIT);
     (proven, admitting.join().expect("home"))
 }
@@ -149,8 +150,8 @@ fn a_code_pairs_once_and_its_token_opens_every_link_after() {
         let letters = code.shown().replace('-', "");
         assert!(!said.contains(&letters) && !said.contains(&code.shown()));
         assert!(!shows(&said, &secret) && !shows(&said, &door.digest));
+        assert!(!shows(&said, &token), "not on its way to the device either");
     }
-    assert!(!shows(&text(&from_caller), &token));
 
     let door = OneDevice::new(digest.clone());
     let (ends, (from_caller, from_home)) = tapped();
@@ -253,7 +254,7 @@ fn only_the_secret_itself_gets_in() {
     for stolen in ["registry", "earlier proof"] {
         let ((caller, server), _) = tapped();
         let guard = door.clone();
-        let admitting = thread::spawn(move || admit(server, guard, WAIT));
+        let admitting = thread::spawn(move || admit(server, guard, WAIT, ()));
         let mut line = Line {
             reader: BufReader::new(caller.reader),
             writer: caller.writer,
@@ -342,14 +343,15 @@ fn a_device_goes_in_only_at_the_home_it_was_paired_with() {
     }
 }
 
-/// Feeds `bytes` and then waits, until it is closed.
+/// Feeds `bytes` and then waits, until it is closed. What the bytes come from has no room that
+/// could fill up, however long they are.
 fn sends(bytes: &[u8]) -> (Streams, impl Read) {
-    let (reads, mut feed) = pipe().expect("pipe");
+    let (reads, held) = pipe().expect("pipe");
     let (answer, writes) = pipe().expect("pipe");
-    feed.write_all(bytes).expect("feed");
-    let held = Mutex::new(Some(feed));
+    let held = Mutex::new(Some(held));
     let close = move || drop(held.lock().unwrap().take());
-    (Streams::new(reads, writes, close), answer)
+    let feed = Cursor::new(bytes.to_vec()).chain(reads);
+    (Streams::new(feed, writes, close), answer)
 }
 
 #[test]
@@ -360,14 +362,14 @@ fn a_stranger_has_little_room_and_little_time() {
     let nested = [vec![b'['; MAX_AUTH_FRAME], vec![b'\n']].concat();
     for bytes in [&long[..], &nested, b"{}\n", b"GET / HTTP/1.1\r\n\r\n"] {
         let (streams, mut answer) = sends(bytes);
-        let refused = admit(streams, door.clone(), WAIT).err();
+        let refused = admit(streams, door.clone(), WAIT, ()).err();
         assert_eq!(refused, Some(AuthError::NotTsk));
         let mut told = String::new();
         answer.read_to_string(&mut told).expect("the end");
         assert_eq!(told, "", "a stranger is told nothing");
     }
     let (streams, mut answer) = sends(b"{\"tsk_auth\":9,\"claim\":\"later\"}\n");
-    let refused = admit(streams, door.clone(), WAIT).err();
+    let refused = admit(streams, door.clone(), WAIT, ()).err();
     assert!(
         matches!(&refused, Some(AuthError::Refused(error)) if error.code == "protocol-mismatch"),
         "{refused:?}"
@@ -379,7 +381,7 @@ fn a_stranger_has_little_room_and_little_time() {
     let limit = Duration::from_millis(200);
     let started = Instant::now();
     let (streams, mut answer) = sends(b"{\"tsk_auth\":");
-    let refused = admit(streams, door, limit).err();
+    let refused = admit(streams, door, limit, ()).err();
     assert_eq!(refused, Some(AuthError::TimedOut(limit)));
     // Its end is closed too, so nothing keeps waiting for it.
     answer.read_to_string(&mut String::new()).expect("the end");
@@ -390,8 +392,23 @@ fn a_stranger_has_little_room_and_little_time() {
 fn a_code_has_140_random_bits_and_reads_back_as_typed() {
     let code = PairingCode::random().expect("code");
     let shown = code.shown();
-    assert_eq!(shown.len(), CODE_LENGTH + CODE_LENGTH / CODE_GROUP - 1);
-    assert_ne!(shown, PairingCode::random().expect("code").shown());
+    // In numbers of its own, not those of the code under test: 28 letters, each one of 32.
+    let letters: Vec<char> = shown.chars().filter(|letter| *letter != '-').collect();
+    assert_eq!((letters.len(), shown.len()), (28, 34));
+    let mut seen = std::collections::BTreeSet::new();
+    let mut codes = std::collections::BTreeSet::new();
+    for _ in 0..200 {
+        let code = PairingCode::random().expect("code").shown();
+        assert_eq!(code.replace('-', "").len(), 28);
+        seen.extend(code.chars().filter(|letter| *letter != '-'));
+        assert!(codes.insert(code), "twice the same");
+    }
+    // 5600 letters miss one of 32 about once in 10^75 runs.
+    let alphabet: std::collections::BTreeSet<char> =
+        "0123456789ABCDEFGHJKMNPQRSTVWXYZ".chars().collect();
+    assert_eq!((seen.len(), &seen), (32, &alphabet));
+    let bits = letters.len() as u32 * (seen.len() as u32).ilog2();
+    assert!(bits >= 128, "{bits}");
     for typed in [
         shown.clone(),
         shown.to_lowercase(),
@@ -411,4 +428,178 @@ fn a_code_has_140_random_bits_and_reads_back_as_typed() {
     }
     assert!(PairingCode::parse(&"é".repeat(28)).is_none());
     assert_eq!(format!("{code:?}"), "PairingCode(..)");
+}
+
+/// Passes every line on between the two ends, and keeps what it saw. `change` may alter one of
+/// Home's.
+fn relayed(
+    caller_side: (impl Read + Send + 'static, impl Write + Send + 'static),
+    home_side: (impl Read + Send + 'static, impl Write + Send + 'static),
+    change: impl Fn(String) -> String + Send + 'static,
+) -> Tap {
+    let seen = Tap::default();
+    let pass =
+        |from, mut to: Box<dyn Write + Send>, change: Box<dyn Fn(String) -> String + Send>| {
+            let seen = Arc::clone(&seen);
+            let from: Box<dyn Read + Send> = from;
+            thread::spawn(move || {
+                for line in BufReader::new(from).lines().map_while(Result::ok) {
+                    seen.lock().unwrap().extend_from_slice(line.as_bytes());
+                    seen.lock().unwrap().push(b'\n');
+                    if writeln!(to, "{}", change(line)).is_err() {
+                        return;
+                    }
+                }
+            });
+        };
+    let ((from_caller, to_caller), (from_home, to_home)) = (caller_side, home_side);
+    pass(
+        Box::new(from_caller),
+        Box::new(to_home),
+        Box::new(|line| line),
+    );
+    pass(Box::new(from_home), Box::new(to_caller), Box::new(change));
+    seen
+}
+
+/// Pair through someone in the middle.
+fn pair_relayed(
+    code: &PairingCode,
+    door: OneDevice,
+    change: impl Fn(String) -> String + Send + 'static,
+) -> (Proven, Admitted, String) {
+    let (caller_reads, to_caller) = pipe().expect("pipe");
+    let (from_caller, caller_writes) = pipe().expect("pipe");
+    let (home_reads, to_home) = pipe().expect("pipe");
+    let (from_home, home_writes) = pipe().expect("pipe");
+    let seen = relayed((from_caller, to_caller), (from_home, to_home), change);
+    let ends = (
+        Streams::new(caller_reads, caller_writes, || {}),
+        Streams::new(home_reads, home_writes, || {}),
+    );
+    let secret = code.secret().expect("secret");
+    let (proven, admitted) = meet(ends, Claim::Pairing, &secret, door);
+    let seen = text(&seen);
+    (proven, admitted, seen)
+}
+
+/// Someone who holds the port that the address leads to can pass every frame on to the real Home.
+/// The pairing succeeds, and they are left with nothing they could use.
+#[test]
+fn a_relay_in_the_middle_of_a_pairing_gets_no_token() {
+    let code = PairingCode::random().expect("code");
+    let (token, digest) = new_token().expect("token");
+    let mut door = OneDevice::new(code.digest().expect("digest"));
+    door.token = Some(token.clone());
+    let (proven, admitted, seen) = pair_relayed(&code, door.clone(), |line| line);
+    let (_, home, welcome) = proven.expect("paired");
+    assert_eq!((&home, welcome.token.as_ref()), (&door.home, Some(&token)));
+    admitted.expect("admitted");
+    assert_eq!(seen.lines().count(), 4, "all of it went by: {seen}");
+    assert!(!shows(&seen, &token) && !shows(&seen, &digest), "{seen}");
+    // Nothing that went by is a secret it could come in with.
+    let paired = OneDevice::new(digest);
+    let mut tried = 0;
+    let words = seen.split(|letter: char| !letter.is_ascii_hexdigit());
+    for word in words.filter_map(Secret::from_hex) {
+        tried += 1;
+        let (proven, _) = meet(tapped().0, paired.claim(), &word, paired.clone());
+        assert_eq!(proven.err(), Some(AuthError::HomeNotProven));
+    }
+    assert_eq!(
+        tried, 6,
+        "two nonces, two proofs, the token and the welcome's"
+    );
+
+    // And it can change nothing of what Home says.
+    let id = DEVICE.to_string();
+    type Change = fn(&str) -> String;
+    let changes: [(&str, Change); 5] = [
+        ("role", |line| line.replace("\"editor\"", "\"owner\"")),
+        ("runner", |line| {
+            line.replace("\"runner\":false", "\"runner\":true")
+        }),
+        ("name", |line| line.replace("laptop", "phone")),
+        ("device", |line| {
+            line.replace(&DEVICE.to_string(), &Uuid::from_u128(1).to_string())
+        }),
+        ("token", |line| {
+            let mut said: serde_json::Value = serde_json::from_str(line).expect("json");
+            let welcome = &mut said["welcome"]["welcome"];
+            let masked = welcome["token"].as_str().expect("token");
+            let first = if masked.starts_with('0') { "1" } else { "0" };
+            welcome["token"] = format!("{first}{}", &masked[1..]).into();
+            said.to_string()
+        }),
+    ];
+    for (what, change) in changes {
+        let (proven, ..) = pair_relayed(&code, door.clone(), {
+            let id = id.clone();
+            move |line| {
+                if !line.contains("welcome") {
+                    return line;
+                }
+                assert!(line.contains(&id));
+                let changed = change(&line);
+                assert_ne!(changed, line);
+                changed
+            }
+        });
+        assert_eq!(proven.err(), Some(AuthError::HomeNotProven), "{what}");
+    }
+}
+
+/// Says when it goes.
+struct Held(Arc<AtomicBool>);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// A door that waits for a word before it answers.
+struct Stuck(OneDevice, Mutex<std::sync::mpsc::Receiver<()>>);
+
+impl Door for Stuck {
+    fn home(&self) -> Result<Home, RpcError> {
+        self.0.home()
+    }
+
+    fn digest(&mut self, claim: &Claim, home: &Home, at: Instant) -> Result<Secret, RpcError> {
+        let _ = self.1.lock().unwrap().recv();
+        self.0.digest(claim, home, at)
+    }
+
+    fn admit(&mut self, claim: &Claim, home: &Home, at: Instant) -> Result<Welcome, RpcError> {
+        self.0.admit(claim, home, at)
+    }
+}
+
+/// Or a store that hangs would let in more and more callers who prove nothing.
+#[test]
+fn a_caller_keeps_its_place_until_nothing_works_for_it() {
+    let (_, digest) = new_token().expect("token");
+    let door = OneDevice::new(digest);
+    let opening = Opening {
+        tsk_auth: VERSION,
+        claim: door.claim(),
+        nonce: Secret::new([1; 32]),
+    };
+    let mut opening = serde_json::to_vec(&opening).expect("json");
+    opening.push(b'\n');
+    let (streams, _answer) = sends(&opening);
+    let (go_on, wait) = channel();
+    let gone = Arc::new(AtomicBool::new(false));
+    let limit = Duration::from_millis(100);
+    let stuck = Stuck(door, Mutex::new(wait));
+    let refused = admit(streams, stuck, limit, Held(Arc::clone(&gone))).err();
+    assert_eq!(refused, Some(AuthError::TimedOut(limit)));
+    assert!(!gone.load(Ordering::SeqCst), "the door is at work yet");
+    go_on.send(()).expect("it waits");
+    let asked = Instant::now();
+    while !gone.load(Ordering::SeqCst) {
+        assert!(asked.elapsed() < WAIT, "it never went");
+        thread::sleep(Duration::from_millis(5));
+    }
 }

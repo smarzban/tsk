@@ -1,14 +1,16 @@
 //! The server behind `tailscale serve`: a loopback listener, the one route that leads to it, and
 //! an eye on Funnel for as long as both are there.
 
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use super::link::{serve, Board, News};
-use super::tailscale::{own_name, Route, Served};
+use super::link::{receive, Board};
+use super::log::Log;
+use super::tailscale::{own_name, Route, Served, FUNNEL_ON};
 use super::HomeError;
 use crate::cli::env::stop;
 use crate::transport::{LinkUrl, Listener};
@@ -23,15 +25,23 @@ const FUNNEL_MISSES: u32 = 3;
 const LOOK_EVERY: Duration = Duration::from_millis(200);
 
 pub(super) fn run(state_dir: &Path, https: u16, port: u16) -> Result<(), HomeError> {
+    let log = Log::to_terminal();
     if let Err(error) = stop::listen() {
         // It works without: a signal then ends it as it ends any program.
-        eprintln!("tsk serve: could not listen for signals: {error}");
+        log.warn(&format!("could not listen for signals: {error}"));
     }
-    let board = Board::open(state_dir)?;
+    let board = Board::open(state_dir, log)?;
+    let result = run_board(&board, https, port);
+    board.log.finish();
+    result
+}
+
+fn run_board(board: &Arc<Board>, https: u16, port: u16) -> Result<(), HomeError> {
     let name = own_name()?;
     let url = LinkUrl::parse(&format!("https://{name}:{https}"));
     let url = url.map_err(|error| HomeError::refused("tailscale-failed", error.to_string()))?;
-    let served = check_funnel()?;
+    let served = Served::now()?;
+    served.check_funnel()?;
     if served.has(https) {
         return Err(HomeError::refused(
             "port-in-use",
@@ -48,37 +58,19 @@ pub(super) fn run(state_dir: &Path, https: u16, port: u16) -> Result<(), HomeErr
     let listener = Listener::bind(port, [url.authority()]).map_err(no_listener)?;
     let to = listener.local_addr().map_err(no_listener)?.port();
     let stopper = listener.stopper().map_err(no_listener)?;
+    let Some(route) = Route::open(&name, https, to, &stop::asked)? else {
+        return Ok(());
+    };
+    // Only now: whoever came while the route was made waits in the socket until Funnel was seen
+    // to be off with the route in place, and is hung up on when it was not.
     let accepting = {
-        let board = board.clone();
+        let board = Arc::clone(board);
         thread::spawn(move || {
-            listener.run(move |arrival| {
-                let came = serve(
-                    &board,
-                    arrival.streams,
-                    Some(arrival.slot),
-                    |news| match news {
-                        News::Paired(device) => {
-                            say(&format!("paired {} as {}", device.name, device.role.key()))
-                        }
-                        News::Connected(device) => say(&format!("connected {}", device.name)),
-                        News::Gone(device) => say(&format!("disconnected {}", device.name)),
-                    },
-                );
-                if let Err(HomeError::Refused { message, .. }) = came {
-                    // Its words may be a stranger's.
-                    let message = crate::text::terminal_text(&message);
-                    eprintln!("tsk serve: turned a caller away: {message}");
-                }
-            })
+            listener.run(move |arrival| receive(&board, arrival.streams, arrival.slot))
         })
     };
-    let result = Route::open(&name, https, to, &stop::asked).and_then(|route| match route {
-        Some(route) => {
-            say(&format!("serving {url}"));
-            keep(route)
-        }
-        None => Ok(()),
-    });
+    board.log.say(format!("serving {url}"));
+    let result = keep(route);
     stopper.stop();
     board.end();
     let _ = accepting.join();
@@ -89,7 +81,7 @@ pub(super) fn run(state_dir: &Path, https: u16, port: u16) -> Result<(), HomeErr
 fn keep(mut route: Route) -> Result<(), HomeError> {
     let (send, funnel) = channel();
     // On a thread of its own: tailscale may take long to answer.
-    thread::spawn(move || send.send(until_unsafe(FUNNEL_EVERY, check_funnel)));
+    thread::spawn(move || send.send(until_unsafe(FUNNEL_EVERY, || Served::now()?.check_funnel())));
     loop {
         match funnel.recv_timeout(LOOK_EVERY) {
             Ok(error) => return Err(error),
@@ -112,7 +104,7 @@ fn keep(mut route: Route) -> Result<(), HomeError> {
 
 /// Ask `check` again and again, and give back why it is no longer safe to serve: Funnel is on, or
 /// nobody has known for a while.
-fn until_unsafe(every: Duration, check: impl Fn() -> Result<Served, HomeError>) -> HomeError {
+fn until_unsafe(every: Duration, check: impl Fn() -> Result<(), HomeError>) -> HomeError {
     let mut missed = 0;
     loop {
         thread::sleep(every);
@@ -128,25 +120,6 @@ fn until_unsafe(every: Duration, check: impl Fn() -> Result<Served, HomeError>) 
     }
 }
 
-const FUNNEL_ON: &str = "funnel-on";
-
-/// What is served now, unless some of it is open to the internet.
-fn check_funnel() -> Result<Served, HomeError> {
-    let served = Served::now()?;
-    if served.funnel_is_on() {
-        return Err(HomeError::refused(
-            FUNNEL_ON,
-            "Tailscale Funnel is on, so this machine is open to the internet; tsk serve runs only without it (tailscale funnel status)",
-        ));
-    }
-    Ok(served)
-}
-
-/// A line for whoever runs it. Nobody may be there to read it.
-fn say(line: &str) {
-    let _ = writeln!(io::stdout(), "{line}");
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -157,7 +130,7 @@ mod tests {
     fn serving_ends_when_funnel_comes_on_or_nobody_knows() {
         let on = || HomeError::refused(FUNNEL_ON, "on");
         let unknown = || HomeError::refused("tailscale-failed", "no answer");
-        let off = || Ok(Served::off());
+        let off = || Ok(());
         // What each look finds, and how many are left when it ends.
         for (looks, left, why) in [
             (vec![off(), off(), Err(on()), off()], 1, on()),

@@ -7,14 +7,14 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::agents::write_secret_file;
-use crate::backup::with_lock_file;
+use crate::backup::{with_lock_file, with_lock_file_until};
 use crate::device::{Role, Secret};
 use crate::domain::EnvId;
 
@@ -65,6 +65,9 @@ pub struct Device {
     pub runner: bool,
     /// The SHA-256 digest of its token.
     pub digest: Secret,
+    /// The history of the board it was paired with. After a restore it is no device of the board
+    /// any more, whatever it says it knows.
+    pub generation: Uuid,
     pub created: u64,
     pub last_seen: Option<u64>,
     pub revoked: Option<u64>,
@@ -105,12 +108,23 @@ pub struct Revoked {
 #[derive(Debug, Clone)]
 pub struct Devices {
     state_dir: PathBuf,
+    deadline: Option<Instant>,
 }
 
 impl Devices {
     pub fn new(state_dir: impl Into<PathBuf>) -> Self {
         Self {
             state_dir: state_dir.into(),
+            deadline: None,
+        }
+    }
+
+    /// The same registry for someone who waits until `deadline` only. A change that is not made by
+    /// then fails with `TimedOut`, and is not made later either.
+    pub fn until(&self, deadline: Instant) -> Self {
+        Self {
+            deadline: Some(deadline),
+            ..self.clone()
         }
     }
 
@@ -156,10 +170,11 @@ impl Devices {
     }
 
     /// Take one of the attempts at the open pairing. `None` when there is none, or it is used up.
-    /// It counts before anything is proven, also when the caller goes away.
-    pub fn attempt_pairing(&self, now: u64) -> io::Result<Option<Pairing>> {
+    /// It counts before anything is proven, also when the caller goes away. `now` is asked once
+    /// the registry is this caller's, here and below: waiting for it takes time too.
+    pub fn attempt_pairing(&self, now: impl FnOnce() -> u64) -> io::Result<Option<Pairing>> {
         self.locked(|| {
-            let Some(mut pairing) = self.open_now(now)? else {
+            let Some(mut pairing) = self.open_now(now())? else {
                 return Ok(None);
             };
             if pairing.attempts >= PAIRING_ATTEMPTS {
@@ -171,15 +186,24 @@ impl Devices {
         })
     }
 
-    /// The code of the pairing `id` was proven: add its device, with the token behind `digest`,
-    /// and use the code up. `None` when it was used, replaced or revoked meanwhile, or is too old.
+    /// The code of the pairing `id` was proven to the board `generation`: add its device, with the
+    /// token behind `digest`, and use the code up. `None`, and nothing changes, when the code was
+    /// used, replaced or revoked meanwhile, when it is too old, or when `still` says no: whether
+    /// this is the same board yet, asked right before the change.
     pub fn complete_pairing(
         &self,
         id: Uuid,
         digest: Secret,
-        now: u64,
+        generation: Uuid,
+        now: impl FnOnce() -> u64,
+        still: impl FnOnce() -> bool,
     ) -> io::Result<Option<Device>> {
         self.locked(|| {
+            if !still() {
+                return Ok(None);
+            }
+            self.in_time()?;
+            let now = now();
             let Some(pairing) = self.open_now(now)?.filter(|open| open.id == id) else {
                 return Ok(None);
             };
@@ -189,6 +213,7 @@ impl Devices {
                 role: pairing.role,
                 runner: false,
                 digest,
+                generation,
                 created: now,
                 last_seen: Some(now),
                 revoked: None,
@@ -203,9 +228,18 @@ impl Devices {
     }
 
     /// Note that the device `id` came in at `now`, and give it back as it is stored then. `None`
-    /// when it is unknown or revoked.
-    pub fn seen(&self, id: Uuid, now: u64) -> io::Result<Option<Device>> {
+    /// when it is unknown or revoked, or when `still` says no ([`Self::complete_pairing`]).
+    pub fn seen(
+        &self,
+        id: Uuid,
+        now: impl FnOnce() -> u64,
+        still: impl FnOnce() -> bool,
+    ) -> io::Result<Option<Device>> {
         self.locked(|| {
+            if !still() {
+                return Ok(None);
+            }
+            self.in_time()?;
             let mut devices = self.all()?;
             let device = devices
                 .iter_mut()
@@ -213,7 +247,7 @@ impl Devices {
             let Some(device) = device else {
                 return Ok(None);
             };
-            device.last_seen = Some(now);
+            device.last_seen = Some(now());
             let device = device.clone();
             self.write_devices(devices)?;
             Ok(Some(device))
@@ -244,7 +278,18 @@ impl Devices {
     }
 
     fn locked<T>(&self, body: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-        with_lock_file(&self.state_dir, DEVICES_LOCK, true, body)
+        match self.deadline {
+            None => with_lock_file(&self.state_dir, DEVICES_LOCK, true, body),
+            Some(deadline) => with_lock_file_until(&self.state_dir, DEVICES_LOCK, deadline, body),
+        }
+    }
+
+    /// Nobody waits for a change after the deadline, so none may be made.
+    fn in_time(&self) -> io::Result<()> {
+        match self.deadline {
+            Some(deadline) if Instant::now() >= deadline => Err(io::ErrorKind::TimedOut.into()),
+            _ => Ok(()),
+        }
     }
 
     /// The pairing that is open at `now`.

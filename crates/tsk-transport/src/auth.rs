@@ -6,7 +6,10 @@
 //!
 //! 1. Home shows that it has the digest, by an HMAC of the transcript keyed with it;
 //! 2. the device, only once that fits, sends its secret under a mask that takes the digest to
-//!    make (another HMAC of the transcript), and Home compares the digest of what comes out.
+//!    make (another HMAC of the transcript), and Home compares the digest of what comes out;
+//! 3. Home welcomes it, with an HMAC of the welcome keyed with that secret, and a new token under
+//!    a mask made with it. Whoever only passes the frames on has neither the digest nor the
+//!    secret: it can read no token and change no word of the welcome.
 //!
 //! This is SCRAM (RFC 5802) without the password hashing that 256 random bits do not need. The
 //! secret never crosses in the clear, whoever has no digest learns nothing from any of it, and a
@@ -17,7 +20,7 @@
 use std::io::{self, BufReader, Read, Write};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use graviola::hashing::{hmac::Hmac, Hash, Sha256};
 use serde::de::DeserializeOwned;
@@ -72,12 +75,15 @@ pub struct Welcome {
 pub trait Door: Send + 'static {
     fn home(&self) -> Result<Home, RpcError>;
 
-    /// The digest of the secret that `claim` has to be proven with. For a pairing this uses up
-    /// one of the attempts, whatever comes of it.
-    fn digest(&mut self, claim: &Claim) -> Result<Secret, RpcError>;
+    /// The digest of the secret that `claim` has to be proven with, at `home`. For a pairing this
+    /// uses up one of the attempts, whatever comes of it. It may wait until `deadline`.
+    fn digest(&mut self, claim: &Claim, home: &Home, deadline: Instant)
+        -> Result<Secret, RpcError>;
 
-    /// `claim` was proven. The last word on it, asked again on what is stored now.
-    fn admit(&mut self, claim: &Claim) -> Result<Welcome, RpcError>;
+    /// `claim` was proven to `home`. The last word on it, asked again on what is stored now. After
+    /// `deadline` nobody waits for it any more, and nothing may come of it.
+    fn admit(&mut self, claim: &Claim, home: &Home, deadline: Instant)
+        -> Result<Welcome, RpcError>;
 }
 
 /// Why nobody was let in, or this side would not go in.
@@ -251,7 +257,11 @@ struct Proof {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Verdict {
-    Welcome(Welcome),
+    Welcome {
+        /// Its token is under a mask.
+        welcome: Welcome,
+        proof: Secret,
+    },
     Refused(RpcError),
 }
 
@@ -264,23 +274,24 @@ struct Transcript<'a> {
 }
 
 impl Transcript<'_> {
-    /// An HMAC of it with `digest`. `by` keeps the proof of one side from passing as the other's.
-    fn mac(&self, digest: &Secret, by: &str) -> Secret {
+    /// An HMAC of it and of `more`, with `key`. `what` keeps one from passing as another.
+    fn mac(&self, key: &Secret, what: &str, more: &[&[u8]]) -> Secret {
         let device = match self.claim {
             Claim::Pairing => Vec::new(),
             Claim::Device { id, .. } => id.as_bytes().to_vec(),
         };
-        let mut mac = Hmac::<Sha256>::new(digest.bytes());
-        for field in [
+        let mut mac = Hmac::<Sha256>::new(key.bytes());
+        let fields = [
             b"tsk-auth".as_slice(),
             &VERSION.to_be_bytes(),
-            by.as_bytes(),
+            what.as_bytes(),
             &device,
             self.home.id.as_str().as_bytes(),
             self.home.generation.as_bytes(),
             self.caller.bytes(),
             self.server.bytes(),
-        ] {
+        ];
+        for field in fields.iter().chain(more) {
             // With its length, so that no two sets of fields run together to the same bytes.
             mac.update((field.len() as u64).to_be_bytes());
             mac.update(field);
@@ -290,16 +301,36 @@ impl Transcript<'_> {
     }
 
     fn home_proof(&self, digest: &Secret) -> Secret {
-        self.mac(digest, "home")
+        self.mac(digest, "home", &[])
     }
 
     /// Puts the mask on the caller's secret, and takes it off again.
     fn masked(&self, digest: &Secret, secret: &Secret) -> Secret {
-        let mask = self.mac(digest, "device");
-        Secret::new(std::array::from_fn(|at| {
-            mask.bytes()[at] ^ secret.bytes()[at]
-        }))
+        xor(&self.mac(digest, "device", &[]), secret)
     }
+
+    /// Puts the mask on the token of a welcome, and takes it off again. `secret` is the caller's.
+    fn masked_token(&self, secret: &Secret, token: &Secret) -> Secret {
+        xor(&self.mac(secret, "welcome token", &[]), token)
+    }
+
+    /// Of a welcome as it is sent. `secret` is the caller's.
+    fn welcome_proof(&self, secret: &Secret, welcome: &Welcome) -> Secret {
+        let token = welcome.token.as_ref();
+        let fields: [&[u8]; 6] = [
+            welcome.device.as_bytes(),
+            welcome.name.as_bytes(),
+            welcome.role.key().as_bytes(),
+            &[u8::from(welcome.runner)],
+            &[u8::from(token.is_some())],
+            token.map_or(&[], |token| token.bytes()),
+        ];
+        self.mac(secret, "welcome", &fields)
+    }
+}
+
+fn xor(a: &Secret, b: &Secret) -> Secret {
+    Secret::new(std::array::from_fn(|at| a.bytes()[at] ^ b.bytes()[at]))
 }
 
 /// Go in as `claim`, which `secret` proves, over a new stream. Nothing but the claim is sent
@@ -311,7 +342,7 @@ pub fn prove(
     timeout: Duration,
 ) -> Result<(Streams, Home, Welcome), AuthError> {
     let nonce = Secret::new(random()?);
-    let (streams, (home, welcome)) = within(streams, timeout, move |line| {
+    let (streams, (home, welcome)) = within(streams, timeout, (), move |line, _| {
         line.send(&Opening {
             tsk_auth: VERSION,
             claim: claim.clone(),
@@ -340,7 +371,14 @@ pub fn prove(
             proof: transcript.masked(&digest, &secret),
         })?;
         match line.receive()? {
-            Verdict::Welcome(welcome) => Ok((home, welcome)),
+            Verdict::Welcome { mut welcome, proof } => {
+                if transcript.welcome_proof(&secret, &welcome) != proof {
+                    return Err(AuthError::HomeNotProven);
+                }
+                let token = welcome.token.take();
+                welcome.token = token.map(|token| transcript.masked_token(&secret, &token));
+                Ok((home, welcome))
+            }
             Verdict::Refused(error) => Err(AuthError::Refused(error)),
         }
     })?;
@@ -349,13 +387,17 @@ pub fn prove(
 
 /// Let in whoever is at the other end of a new stream, if `door` knows it. There is no other
 /// way in: being on this machine, or logged in to it, proves nothing here.
+///
+/// `held` is what the caller takes up until it has proven who it is. It goes only once nothing
+/// works for that caller any more, which may be after this gave up on it.
 pub fn admit(
     streams: Streams,
     mut door: impl Door,
     timeout: Duration,
+    held: impl Send + 'static,
 ) -> Result<(Streams, Claim, Welcome), AuthError> {
     let nonce = Secret::new(random()?);
-    let (streams, (claim, welcome)) = within(streams, timeout, move |line| {
+    let (streams, (claim, welcome)) = within(streams, timeout, held, move |line, deadline| {
         let opening = line.frame()?;
         let any: AnyOpening = decode(&opening)?;
         if any.tsk_auth != VERSION {
@@ -377,7 +419,7 @@ pub fn admit(
             if let Claim::Device { home: theirs, .. } = &claim {
                 check_home(&home, theirs)?;
             }
-            Ok((door.digest(&claim)?, home))
+            Ok((door.digest(&claim, &home, deadline)?, home))
         });
         let (digest, home) = match asked {
             Ok(asked) => asked,
@@ -395,18 +437,25 @@ pub fn admit(
             home: (claim == Claim::Pairing).then(|| home.clone()),
         })?;
         let Proof { proof } = line.receive()?;
-        if digest_of(&transcript.masked(&digest, &proof)) != digest {
+        let secret = transcript.masked(&digest, &proof);
+        if digest_of(&secret) != digest {
             let error = RpcError::new("not-proven", "that is not the secret");
             let _ = line.send(&Verdict::Refused(error));
             return Err(AuthError::CallerNotProven);
         }
-        let mut welcome = match door.admit(&claim) {
+        let mut welcome = match door.admit(&claim, &home, deadline) {
             Ok(welcome) => welcome,
             Err(error) => return line.refuse(Verdict::Refused, error),
         };
-        line.send(&Verdict::Welcome(welcome.clone()))?;
-        // The device alone has it from here.
-        welcome.token = None;
+        let token = welcome.token.take();
+        let sent = Welcome {
+            token: token.map(|token| transcript.masked_token(&secret, &token)),
+            ..welcome.clone()
+        };
+        line.send(&Verdict::Welcome {
+            proof: transcript.welcome_proof(&secret, &sent),
+            welcome: sent,
+        })?;
         Ok((claim, welcome))
     })?;
     Ok((streams, claim, welcome))
@@ -478,17 +527,20 @@ fn closed(error: io::Error) -> AuthError {
 }
 
 /// Run `exchange` on `streams` and give them back, or end them when it fails or takes longer than
-/// `timeout`. However slowly the other side sends, all of it together may take no longer.
+/// `timeout`. However slowly the other side sends, all of it together may take no longer. `held`
+/// is let go of when `exchange` is over, also when that is after the timeout.
 fn within<T: Send + 'static>(
     streams: Streams,
     timeout: Duration,
-    exchange: impl FnOnce(&mut Line) -> Result<T, AuthError> + Send + 'static,
+    held: impl Send + 'static,
+    exchange: impl FnOnce(&mut Line, Instant) -> Result<T, AuthError> + Send + 'static,
 ) -> Result<(Streams, T), AuthError> {
     let Streams {
         reader,
         writer,
         close,
     } = streams;
+    let deadline = Instant::now() + timeout;
     let (send, done) = sync_channel(1);
     let started = thread::Builder::new()
         .name("tsk-link-auth".into())
@@ -497,7 +549,8 @@ fn within<T: Send + 'static>(
                 reader: BufReader::new(reader),
                 writer,
             };
-            let result = exchange(&mut line);
+            let result = exchange(&mut line, deadline);
+            drop(held);
             // Without the streams a failure ends them, and what was said last still goes out.
             let _ = send.send(result.map(|value| (line, value)));
         });
@@ -505,7 +558,7 @@ fn within<T: Send + 'static>(
         Err(error) => Err(AuthError::System(format!(
             "could not start a thread: {error}"
         ))),
-        Ok(_) => match done.recv_timeout(timeout) {
+        Ok(_) => match done.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(result) => result,
             Err(RecvTimeoutError::Timeout) => Err(AuthError::TimedOut(timeout)),
             Err(RecvTimeoutError::Disconnected) => {

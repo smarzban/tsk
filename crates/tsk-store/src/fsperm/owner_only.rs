@@ -1,10 +1,10 @@
 //! A new file on Windows that only the user who makes it can open. The usual ones take over what
 //! the directory grants, which may be more people than that.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 
@@ -16,7 +16,8 @@ use windows_sys::Win32::Security::{
     SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, CREATE_NEW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL,
+    CreateFileW, GetVolumeInformationByHandleW, CREATE_NEW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL,
+    FILE_READ_ATTRIBUTES,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -65,8 +66,44 @@ impl User {
 
 /// Create `path`, which must not exist, for writing. Its access list has this user alone and takes
 /// nothing over from the directory, from the first moment on: there is none in which another
-/// could open it.
+/// could open it. The volume has to keep that list, or the file goes again before anything is in it.
 pub(super) fn create_new(path: &Path) -> io::Result<File> {
+    create_new_on(path, volume_flags)
+}
+
+/// [`create_new`], which asks `flags` what the volume of the new file can do.
+fn create_new_on(path: &Path, flags: fn(&File) -> io::Result<u32>) -> io::Result<File> {
+    let file = create_listed(path)?;
+    match flags(&file).and_then(super::check_volume_flags) {
+        Ok(()) => Ok(file),
+        Err(error) => {
+            drop(file);
+            let _ = fs::remove_file(path);
+            Err(error)
+        }
+    }
+}
+
+fn volume_flags(file: &File) -> io::Result<u32> {
+    let mut flags = 0;
+    // SAFETY: the handle is open while `file` is borrowed, `flags` is writable, and a null
+    // pointer leaves out each of the others.
+    check(unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle() as HANDLE,
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            &mut flags,
+            null_mut(),
+            0,
+        )
+    })?;
+    Ok(flags)
+}
+
+fn create_listed(path: &Path) -> io::Result<File> {
     let user = User::current()?;
     // SAFETY: the SID is valid while `user` is.
     let sid_length = unsafe { GetLengthSid(user.sid()) } as usize;
@@ -110,7 +147,7 @@ pub(super) fn create_new(path: &Path) -> io::Result<File> {
     let file = unsafe {
         CreateFileW(
             name.as_ptr(),
-            GENERIC_WRITE,
+            GENERIC_WRITE | FILE_READ_ATTRIBUTES,
             0,
             &attributes,
             CREATE_NEW,
@@ -177,5 +214,25 @@ pub(crate) fn who_may_open(path: &Path) -> io::Result<(bool, bool, Vec<bool>)> {
         }
         let ours = EqualSid(owner, user.sid()) != 0;
         Ok((control & SE_DACL_PROTECTED != 0, ours, entries))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_volume_without_access_lists_is_left_without_the_file() {
+        let path = std::env::temp_dir().join(format!("tsk-owner-only-{}", std::process::id()));
+        let _ = fs::remove_file(&path);
+        for flags in [
+            (|_: &File| Ok(0)) as fn(&File) -> io::Result<u32>,
+            |_: &File| Err(io::Error::other("no answer")),
+        ] {
+            create_new_on(&path, flags).expect_err("refused");
+            assert!(!path.exists());
+        }
+        drop(create_new(&path).expect("the real volume keeps them"));
+        fs::remove_file(&path).expect("cleanup");
     }
 }

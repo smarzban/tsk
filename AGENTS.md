@@ -362,7 +362,8 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   key. Reading the environment id (`backup::known_env_id`) never creates one; only a backup and
   the `tsk env` verbs that connect or serve do.
 - `ssh` gets one of two fixed command lines (`tsk_transport::ssh_command` for a linked machine,
-  `ssh_home_command` for Home): the destination after `--`, and a checked, quoted path of `tsk`. Task text and every other value travel in messages.
+  `ssh_home_command` for Home): the destination after `--`, and a checked, quoted path of `tsk`.
+  Task text and every other value travel in messages.
 - A connection sends and serves nothing before the other side's hello passed the version and
   machine-id check. An unlinked machine's id stays on its tasks and checkouts: clearing it
   would run them here.
@@ -430,7 +431,7 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   compiler for each target and break the lint of all three from Linux.
 - `upgrade/listen.rs` binds 127.0.0.1 only. It refuses Tailscale Funnel, an `Origin` header and an
   unknown `Host` before it looks at what is asked for. A caller keeps its `Slot` until it proved
-  who it is.
+  who it is, or until the thread that works for it has ended: `admit` gives up on it earlier.
 - `upgrade/tls.rs` holds the TLS state only for bytes in memory, never while it waits for the
   socket, and only its writer sends.
 - A socket of `upgrade/` ends through `Socket::end`. Winsock's `shutdown` leaves a call that
@@ -441,8 +442,16 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - In that exchange Home proves first that it has the digest of the secret, and only then the device
   sends the secret, under a mask that takes the digest to make. The other way round, whoever got
   the port of a stopped server would learn something.
+- Home's welcome is proven with the secret, and a new token crosses under a mask made with it.
+  Someone in the middle who passes every frame on has neither, and gets nothing to use or change.
+- What a device proved holds for the board it proved it to. Its `generation` in `devices.json` is
+  Home's word, never the caller's, and is compared at every step. A restore in between is noticed
+  under `devices.lock`, in the save that takes the device in.
+- Whoever is on the way in waits for `devices.lock` until the deadline of the exchange, and the time
+  is read once the lock is there. After it nothing is written: no one waits for the answer.
 - `devices.json` has the digest of a token and never the token. It is written, like `pairing.json`
-  and `home.json`, through `write_secret_file`, which gives it an access list of its own on Windows.
+  and `home.json`, through `write_secret_file`, which gives it an access list of its own on Windows
+  and refuses a volume that keeps none.
   A secret is a `device::Secret`, and no error quotes one of these files.
 - A pairing attempt counts when it starts, not when it fails, or many at once would get past the
   limit. A code is used up before its device is written.
@@ -450,9 +459,13 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   A running server learns of a revoke from the file, and each request asks it again.
 - `tsk serve` holds its route by a `tailscale serve` in the foreground: tailscaled keeps that apart
   from every other route and drops it with the command. Never `--bg`, `off` or `reset`. The route
-  goes before the loopback port does.
+  goes before the loopback port does. A `process::Leash` ends the command when tsk is killed.
+- The listener takes its first caller only after the route is there and Funnel was seen to be off
+  with it. Whoever came earlier waits in the socket.
+- No link of `tsk serve` prints: it leaves a line in `serve/log.rs`, which drops what does not fit.
+  A terminal that is held would otherwise keep a revoked device connected.
 - Raw TCP Funnel puts no header on what it passes on, so only `AllowFunnel` in the serve status
-  tells of it, at the start and every 15 seconds.
+  tells of it, at each look for the new route and every 15 seconds.
 - An open board stays with the machine it was opened on (`Master::Linked`), also when this one is
   linked to another board: what was written for the first is none of the second's.
 - A board on another machine takes no change while its master is away, and never writes a

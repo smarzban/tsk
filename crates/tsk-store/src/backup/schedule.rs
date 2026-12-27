@@ -430,6 +430,34 @@ pub(crate) fn with_run_lock<T>(
     with_lock_file(state_dir, RUN_LOCK_FILE, wait, body)
 }
 
+/// How often a lock that is waited for until a moment is tried.
+const LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// [`with_lock_file`], waiting until `deadline` at most: then it fails with `TimedOut`, and `body`
+/// did not run.
+pub(crate) fn with_lock_file_until<T>(
+    state_dir: &Path,
+    name: &str,
+    deadline: std::time::Instant,
+    body: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    fsperm::ensure_private_dir(state_dir)?;
+    let file = open_lock(state_dir, name)?;
+    loop {
+        // Before the lock is tried: one that comes free too late is not taken.
+        if std::time::Instant::now() >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) => std::thread::sleep(LOCK_RETRY),
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+        }
+    }
+    let _guard = LockGuard(file);
+    body()
+}
+
 /// Run `body` holding the lock file `name` in `state_dir`, or fail when it is taken and `wait`
 /// is false.
 pub(crate) fn with_lock_file<T>(

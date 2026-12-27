@@ -17,6 +17,7 @@ use crate::transport::{AuthError, PairingCode};
 
 mod https;
 mod link;
+mod log;
 mod tailscale;
 
 /// The port of this machine's tailnet name when none is asked for. Not 443: another service is

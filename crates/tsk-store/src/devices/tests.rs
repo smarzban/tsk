@@ -33,11 +33,17 @@ fn secret(byte: u8) -> Secret {
 
 const NOW: u64 = 1_800_000_000;
 
+/// The history of the board that everyone pairs with here.
+const BOARD: Uuid = Uuid::from_u128(1);
+
 fn paired(devices: &Devices, name: &str) -> Device {
     let opened = devices.open_pairing(name, Role::Editor, secret(1), NOW);
     assert!(opened.expect("open"), "{name}");
-    let pairing = devices.attempt_pairing(NOW).expect("read").expect("open");
-    let device = devices.complete_pairing(pairing.id, secret(2), NOW);
+    let pairing = devices
+        .attempt_pairing(|| NOW)
+        .expect("read")
+        .expect("open");
+    let device = devices.complete_pairing(pairing.id, secret(2), BOARD, || NOW, || true);
     device.expect("write").expect("paired")
 }
 
@@ -59,17 +65,18 @@ fn a_code_lets_in_one_device_with_what_home_decided() {
     let dir = Dir::new();
     let devices = dir.devices();
     assert_eq!(devices.all().expect("none yet"), []);
-    assert_eq!(devices.attempt_pairing(NOW).expect("read"), None);
+    assert_eq!(devices.attempt_pairing(|| NOW).expect("read"), None);
     let device = paired(&devices, "laptop");
     assert_eq!(
         (device.name.as_str(), device.role),
         ("laptop", Role::Editor)
     );
     assert_eq!((device.runner, device.revoked), (false, None));
+    assert_eq!(device.generation, BOARD);
     assert_eq!(devices.all().expect("read"), std::slice::from_ref(&device));
 
     // Used, whatever is tried with it.
-    assert_eq!(devices.attempt_pairing(NOW).expect("read"), None);
+    assert_eq!(devices.attempt_pairing(|| NOW).expect("read"), None);
     assert!(!dir.0.join(PAIRING_FILE).exists());
     // The name is taken for as long as the device is in.
     let again = |role| devices.open_pairing("laptop", role, secret(4), NOW);
@@ -86,12 +93,21 @@ fn two_that_prove_one_code_make_one_device() {
     let opened = devices.open_pairing("laptop", Role::Worker, secret(1), NOW);
     assert!(opened.expect("open"));
     let attempts: Vec<Pairing> = (0..2)
-        .map(|_| devices.attempt_pairing(NOW).expect("read").expect("open"))
+        .map(|_| {
+            devices
+                .attempt_pairing(|| NOW)
+                .expect("read")
+                .expect("open")
+        })
         .collect();
     let completed: Vec<Option<Device>> = std::thread::scope(|scope| {
         let running: Vec<_> = attempts
             .iter()
-            .map(|pairing| scope.spawn(|| devices.complete_pairing(pairing.id, secret(2), NOW)))
+            .map(|pairing| {
+                scope.spawn(|| {
+                    devices.complete_pairing(pairing.id, secret(2), BOARD, || NOW, || true)
+                })
+            })
             .collect();
         let done = running.into_iter().map(|one| one.join().expect("thread"));
         done.map(|one| one.expect("written")).collect()
@@ -107,12 +123,12 @@ fn a_code_ends_after_ten_minutes_also_for_an_attempt_under_way() {
     let end = NOW + 600;
     let open = || devices.open_pairing("laptop", Role::Editor, secret(1), NOW);
     assert!(open().expect("open"));
-    let pairing = devices.attempt_pairing(end - 1).expect("read");
+    let pairing = devices.attempt_pairing(|| end - 1).expect("read");
     let pairing = pairing.expect("still open");
-    let late = devices.complete_pairing(pairing.id, secret(2), end);
+    let late = devices.complete_pairing(pairing.id, secret(2), BOARD, || end, || true);
     assert_eq!(late.expect("read"), None);
     assert!(open().expect("open"));
-    assert_eq!(devices.attempt_pairing(end).expect("read"), None);
+    assert_eq!(devices.attempt_pairing(|| end).expect("read"), None);
     assert!(!dir.0.join(PAIRING_FILE).exists(), "gone from the disk");
     assert_eq!(devices.all().expect("read"), []);
 }
@@ -126,7 +142,7 @@ fn a_code_takes_five_attempts_from_everyone_together() {
     // All at once, as someone would who counts on being counted late.
     let attempts = std::thread::scope(|scope| {
         let guesses: Vec<_> = (0..20)
-            .map(|_| scope.spawn(|| devices.attempt_pairing(NOW).expect("read")))
+            .map(|_| scope.spawn(|| devices.attempt_pairing(|| NOW).expect("read")))
             .collect();
         let made = guesses
             .into_iter()
@@ -134,17 +150,100 @@ fn a_code_takes_five_attempts_from_everyone_together() {
         made.flatten().collect::<Vec<_>>()
     });
     assert_eq!(attempts.len(), PAIRING_ATTEMPTS as usize);
-    assert_eq!(devices.attempt_pairing(NOW).expect("read"), None, "void");
+    assert_eq!(devices.attempt_pairing(|| NOW).expect("read"), None, "void");
     // The next code starts anew, and an attempt at the old one does nothing to it.
     assert!(open().expect("open"));
-    let old = devices.complete_pairing(attempts[0].id, secret(2), NOW);
+    let old = devices.complete_pairing(attempts[0].id, secret(2), BOARD, || NOW, || true);
     assert_eq!(old.expect("read"), None);
     for _ in 1..PAIRING_ATTEMPTS {
-        assert!(devices.attempt_pairing(NOW).expect("read").is_some());
+        assert!(devices.attempt_pairing(|| NOW).expect("read").is_some());
     }
-    let fifth = devices.attempt_pairing(NOW).expect("read").expect("fifth");
-    let device = devices.complete_pairing(fifth.id, secret(2), NOW);
+    let fifth = devices
+        .attempt_pairing(|| NOW)
+        .expect("read")
+        .expect("fifth");
+    let device = devices.complete_pairing(fifth.id, secret(2), BOARD, || NOW, || true);
     assert!(device.expect("write").is_some(), "the fifth may be right");
+}
+
+/// Whoever waited for that long has gone, and must not have become a device.
+#[test]
+fn a_change_that_comes_too_late_is_not_made() {
+    let dir = Dir::new();
+    let devices = dir.devices();
+    let known = paired(&devices, "phone");
+    let opened = devices.open_pairing("laptop", Role::Editor, secret(1), NOW);
+    assert!(opened.expect("open"));
+    let pairing = devices.attempt_pairing(|| NOW).expect("read");
+    let pairing = pairing.expect("open");
+    let before = || [DEVICES_FILE, PAIRING_FILE].map(|name| fs::read(dir.0.join(name)).ok());
+    let files = before();
+    let late = |result: io::Result<bool>, what: &str| {
+        let error = result.expect_err(what);
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{what}");
+        assert_eq!(before(), files, "{what}");
+    };
+    let soon = || devices.until(Instant::now() + Duration::from_millis(50));
+
+    // Another process has the registry, and does not let go.
+    let lock = crate::fsperm::open_lock_file(&dir.0.join(DEVICES_LOCK)).expect("lock file");
+    lock.lock().expect("lock");
+    let started = Instant::now();
+    late(
+        soon().attempt_pairing(|| NOW).map(|x| x.is_some()),
+        "attempt",
+    );
+    let complete = |devices: Devices, still: fn() -> bool| {
+        let made = devices.complete_pairing(pairing.id, secret(2), BOARD, || NOW, still);
+        made.map(|device| device.is_some())
+    };
+    late(complete(soon(), || true), "complete");
+    let seen = |devices: Devices, still: fn() -> bool| {
+        let seen = devices.seen(known.id, || NOW + 9, still);
+        seen.map(|device| device.is_some())
+    };
+    late(seen(soon(), || true), "seen");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    lock.unlock().expect("unlock");
+
+    // It let go in time, and then something else took the rest.
+    let slow = || {
+        std::thread::sleep(Duration::from_millis(100));
+        true
+    };
+    late(complete(soon(), slow), "complete, slowly");
+    late(seen(soon(), slow), "seen, slowly");
+    // Too late from the start, with the lock free.
+    late(complete(devices.until(started), || true), "complete, late");
+
+    let in_time = || devices.until(Instant::now() + Duration::from_secs(20));
+    assert!(
+        !complete(in_time(), || false).expect("read"),
+        "another board"
+    );
+    assert!(!seen(in_time(), || false).expect("read"), "another board");
+    assert_eq!(before(), files);
+    let made = complete(in_time(), || true);
+    assert!(made.expect("write"), "the code is good yet");
+}
+
+/// Waiting for the registry takes time as well, and the code goes on ageing.
+#[test]
+fn a_codes_age_is_that_when_the_registry_is_free() {
+    let dir = Dir::new();
+    let devices = dir.devices();
+    let opened = devices.open_pairing("laptop", Role::Editor, secret(1), NOW);
+    assert!(opened.expect("open"));
+    let pairing = devices.attempt_pairing(|| NOW).expect("read");
+    let clock = AtomicUsize::new(NOW as usize);
+    let now = || clock.load(Ordering::SeqCst) as u64;
+    let expires = || {
+        clock.store(NOW as usize + 600, Ordering::SeqCst);
+        true
+    };
+    let id = pairing.expect("open").id;
+    let late = devices.complete_pairing(id, secret(2), BOARD, now, expires);
+    assert_eq!(late.expect("read"), None);
 }
 
 #[test]
@@ -153,10 +252,13 @@ fn a_revoked_device_is_never_seen_again() {
     let devices = dir.devices();
     let device = paired(&devices, "laptop");
     let other = paired(&devices, "phone");
-    let seen = devices.seen(device.id, NOW + 9).expect("write");
+    let seen = devices.seen(device.id, || NOW + 9, || true).expect("write");
     assert_eq!(seen.and_then(|device| device.last_seen), Some(NOW + 9));
     assert!(!devices.revoke("laptop", NOW + 10).expect("revoke").code);
-    assert_eq!(devices.seen(device.id, NOW + 11).expect("read"), None);
+    assert_eq!(
+        devices.seen(device.id, || NOW + 11, || true).expect("read"),
+        None
+    );
     let kept = devices.get(device.id).expect("read").expect("kept");
     assert_eq!(
         (kept.last_seen, kept.revoked),
@@ -164,14 +266,20 @@ fn a_revoked_device_is_never_seen_again() {
     );
     let again = devices.revoke("laptop", NOW + 12).expect("read");
     assert_eq!(again, Revoked::default());
-    assert!(devices.seen(other.id, NOW).expect("write").is_some());
+    assert!(devices
+        .seen(other.id, || NOW, || true)
+        .expect("write")
+        .is_some());
 
     // A code that is still open goes too, and so does an attempt at it.
     let opened = devices.open_pairing("laptop", Role::Editor, secret(1), NOW);
     assert!(opened.expect("open"));
-    let pairing = devices.attempt_pairing(NOW).expect("read").expect("open");
+    let pairing = devices
+        .attempt_pairing(|| NOW)
+        .expect("read")
+        .expect("open");
     assert!(devices.revoke("laptop", NOW).expect("revoke").code);
-    let late = devices.complete_pairing(pairing.id, secret(2), NOW);
+    let late = devices.complete_pairing(pairing.id, secret(2), BOARD, || NOW, || true);
     assert_eq!(late.expect("read"), None);
 }
 
@@ -195,7 +303,7 @@ fn no_error_and_no_debug_text_holds_a_secret() {
     let open = devices.open_pairing("phone", Role::Editor, secret(1), NOW);
     assert!(open.expect("open"));
     write_home(&dir.0, &credentials()).expect("write");
-    let pairing = devices.attempt_pairing(NOW).expect("read");
+    let pairing = devices.attempt_pairing(|| NOW).expect("read");
     let shown = format!("{device:?} {pairing:?} {:?}", credentials());
     let mut said = vec![shown];
     for name in [DEVICES_FILE, PAIRING_FILE, HOME_FILE] {
@@ -216,7 +324,7 @@ fn no_error_and_no_debug_text_holds_a_secret() {
             fs::write(&path, bad).expect("write");
             let error = match name {
                 DEVICES_FILE => devices.all().err(),
-                PAIRING_FILE => devices.attempt_pairing(NOW).err(),
+                PAIRING_FILE => devices.attempt_pairing(|| NOW).err(),
                 _ => read_home(&dir.0).err(),
             };
             let error = error.unwrap_or_else(|| panic!("{name}"));

@@ -277,12 +277,28 @@ pub fn create_new_private_file(path: &Path) -> io::Result<File> {
 }
 
 /// [`create_new_private_file`] for a file that holds a secret: on Windows, too, nobody but this
-/// user can open it, whatever its directory grants. It keeps that when it is renamed.
+/// user can open it, whatever its directory grants. It keeps that when it is renamed. Fails, and
+/// leaves no file, on a Windows volume that keeps no access lists (FAT, exFAT).
 pub fn create_owner_only_file(path: &Path) -> io::Result<File> {
     #[cfg(windows)]
     return owner_only::create_new(path);
     #[cfg(not(windows))]
     create_new_private_file(path)
+}
+
+/// Whether a volume with these `GetVolumeInformationByHandleW` flags keeps the access list of a
+/// file. One that does not takes the list without a word, and lets everyone in.
+#[cfg(any(windows, test))]
+fn check_volume_flags(flags: u32) -> io::Result<()> {
+    /// Of `Win32_System_SystemServices`, a feature with nothing else for us.
+    const FILE_PERSISTENT_ACLS: u32 = 0x8;
+    if flags & FILE_PERSISTENT_ACLS != 0 {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "this volume cannot keep a file from other users, so no secret is stored on it; use a state directory on an NTFS volume",
+    ))
 }
 
 fn private_file_options() -> OpenOptions {
@@ -582,6 +598,16 @@ mod tests {
             0o500,
             "rejecting the symlink must not grant permissions on its target"
         );
+    }
+
+    #[test]
+    fn only_a_volume_that_keeps_access_lists_takes_a_secret() {
+        // As NTFS and exFAT report themselves.
+        check_volume_flags(0x03e7_2eff).expect("NTFS");
+        for flags in [0, 0x0202_0006, !0x8] {
+            let refused = check_volume_flags(flags).expect_err("no access lists");
+            assert_eq!(refused.kind(), io::ErrorKind::Unsupported, "{flags:#x}");
+        }
     }
 
     #[test]

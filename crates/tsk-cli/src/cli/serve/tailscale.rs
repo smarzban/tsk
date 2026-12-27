@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::HomeError;
-use crate::process;
+use crate::process::{self, Leash};
 
 const TAILSCALE: &str = "tailscale";
 
@@ -28,6 +28,8 @@ const END_GRACE: Duration = Duration::from_secs(3);
 
 /// How many of the last lines of that command are kept.
 const LINES_KEPT: usize = 20;
+
+pub(super) const FUNNEL_ON: &str = "funnel-on";
 
 fn ask(arguments: &[&str]) -> Result<Value, HomeError> {
     let failed = |reason: String| HomeError::refused("tailscale-failed", reason);
@@ -75,11 +77,6 @@ impl Served {
         })
     }
 
-    #[cfg(test)]
-    pub(super) fn off() -> Self {
-        Self(Value::Null)
-    }
-
     /// Nothing at all is `null` or `{}`.
     fn read(config: Value) -> Option<Self> {
         (config.is_object() || config.is_null()).then_some(Self(config))
@@ -93,13 +90,24 @@ impl Served {
 
     /// Whether anything of this machine is open to the internet through Tailscale Funnel, HTTP or
     /// raw TCP. The latter puts no header on what it passes on, so only this tells.
-    pub(super) fn funnel_is_on(&self) -> bool {
+    fn funnel_is_on(&self) -> bool {
         self.configs().any(|config| match &config["AllowFunnel"] {
             Value::Null => false,
             Value::Object(ports) => ports.values().any(|on| on != &Value::Bool(false)),
             // Not a form that is known, so not one that is known to be off.
             _ => true,
         })
+    }
+
+    /// Refuses while some of it is open to the internet.
+    pub(super) fn check_funnel(&self) -> Result<(), HomeError> {
+        match self.funnel_is_on() {
+            false => Ok(()),
+            true => Err(HomeError::refused(
+                FUNNEL_ON,
+                "Tailscale Funnel is on, so this machine is open to the internet; tsk serve runs only without it (tailscale funnel status)",
+            )),
+        }
     }
 
     /// Whether `port` of this machine's name leads anywhere yet.
@@ -123,14 +131,16 @@ impl Served {
 ///
 /// It belongs to a `tailscale serve` that runs in the foreground. tailscaled keeps such a route
 /// apart from the others and forgets it when that command ends, however it does, so nothing that
-/// was served before is ever written.
+/// was served before is ever written. A leash ends the command when this process is killed.
 pub(super) struct Route {
     holder: Child,
+    /// After the command in [`Drop`], too: until then it may still be needed.
+    leash: Option<Leash>,
     said: Arc<Mutex<Vec<String>>>,
 }
 
 impl Route {
-    /// `port` must be free. Give up early once `stop` says so.
+    /// `port` must be free. Give up early once `stop` says so, and at once when Funnel comes on.
     pub(super) fn open(
         name: &str,
         port: u16,
@@ -159,7 +169,17 @@ impl Route {
         let said = Arc::default();
         keep_lines(holder.stdout.take(), &said);
         keep_lines(holder.stderr.take(), &said);
-        let mut route = Self { holder, said };
+        let mut route = Self {
+            holder,
+            leash: None,
+            said,
+        };
+        let leash = Leash::on(&route.holder);
+        route.leash = Some(leash.map_err(|error| {
+            failed(format!(
+                "could not tie tailscale serve to this process: {error}"
+            ))
+        })?);
         let asked = Instant::now();
         loop {
             if stop() {
@@ -168,7 +188,9 @@ impl Route {
             if let Some(reason) = route.ended() {
                 return Err(failed(reason));
             }
-            if Served::now()?.leads(name, port, &target) {
+            let served = Served::now()?;
+            served.check_funnel()?;
+            if served.leads(name, port, &target) {
                 return Ok(Some(route));
             }
             if asked.elapsed() > ROUTE_TIMEOUT {
@@ -205,6 +227,7 @@ impl Route {
 }
 
 impl Drop for Route {
+    /// The leash goes last, as the fields do after this.
     fn drop(&mut self) {
         if !matches!(self.holder.try_wait(), Ok(None)) {
             return;

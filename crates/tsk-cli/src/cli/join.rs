@@ -257,6 +257,14 @@ fn remember(credentials: &mut HomeCredentials, route: &Route) {
 }
 
 pub(super) fn open(route: &Route) -> Result<Opened, HomeError> {
+    open_with(route, dial)
+}
+
+/// [`open`], by `dial` when it is an address.
+pub(super) fn open_with(
+    route: &Route,
+    dial: impl FnOnce(&LinkUrl, &Tls, Duration) -> Result<Streams, DialError>,
+) -> Result<Opened, HomeError> {
     let unreachable = |reason: String| HomeError::refused("unreachable", reason);
     match route {
         Route::Https(url) => {
@@ -281,7 +289,7 @@ pub(super) fn open(route: &Route) -> Result<Opened, HomeError> {
     }
 }
 
-pub(super) fn undialled(error: &DialError) -> HomeError {
+fn undialled(error: &DialError) -> HomeError {
     let code = match error {
         DialError::UnsupportedCpu => "unsupported",
         DialError::Redirected(_) => "redirected",
