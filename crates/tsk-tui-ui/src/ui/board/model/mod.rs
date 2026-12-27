@@ -117,6 +117,8 @@ pub enum BoardInputMode {
     /// The launch card owns input: a two-choice modal raised at most once per session
     /// when the invocation default resolved to an archived project.
     LaunchCard,
+    /// The sync card owns input: a change that Home did not take awaits a choice.
+    SyncCard,
     /// A cursor-pinned clean worktree is awaiting y/n/Esc cleanup choice.
     CleanupConfirm,
     /// A dirty worktree can only be kept and completed, or cancelled.

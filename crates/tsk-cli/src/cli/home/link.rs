@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use super::offline::{needs_home, Keeper, Kept};
 use super::place::{Known, Place};
+use super::sync::{Choice, Waiting};
 use super::translate::{is_there, translate, Untranslated};
 use super::{copy, Client, Failure, HomeBoard};
 use crate::cli::serve::rpc::change::{Change, Changes, NewCheckout, Undo};
@@ -120,6 +121,10 @@ struct State {
     kept: Option<(u64, Arc<HomeBoard>, usize)>,
     /// How many changes Home was sent last and did not take, or not yet, and why.
     stuck: Option<(usize, String)>,
+    /// The first of them, when it is for a person to settle.
+    to_settle: Option<Waiting>,
+    /// What came of the choice that somebody made last, until it is told.
+    settled: Option<String>,
     /// The machines that are connected to Home.
     present: Option<Present>,
     /// The undo that was asked for last and never answered, by its entry.
@@ -302,13 +307,57 @@ impl HomeLink {
         };
         if !offline {
             let (count, why) = state.stuck.as_ref()?;
-            return Some(format!("{}: {name} says {why}", waiting(*count)));
+            let settle = match state.to_settle {
+                Some(_) => " · : settles it",
+                None => "",
+            };
+            return Some(format!("{}: {name} says {why}{settle}", waiting(*count)));
         }
         let kept = state.kept.as_ref().map_or(0, |(_, _, waiting)| *waiting);
         Some(match kept {
             0 => format!("Home {name} offline"),
-            kept => format!("Home {name} offline · {}", waiting(kept)),
+            kept => match state.to_settle {
+                Some(_) => format!("Home {name} offline · {} · : settles one", waiting(kept)),
+                None => format!("Home {name} offline · {}", waiting(kept)),
+            },
         })
+    }
+
+    /// The change that Home did not take and that a person has to settle, with how many wait behind
+    /// it.
+    pub fn to_settle(&self) -> Option<(Waiting, usize)> {
+        let first = self.shared.lock().to_settle.clone()?;
+        let waiting = self.waiting();
+        Some((first, waiting.saturating_sub(1)))
+    }
+
+    /// How many changes wait here to be sent.
+    pub fn waiting(&self) -> usize {
+        self.shared.keeper.as_ref().map_or(0, Keeper::waiting)
+    }
+
+    /// Have the change that [`Self::to_settle`] gave as `shown` go by `choice`, and send what waits.
+    /// That may take as long as Home does, so it is done beside the event loop, and
+    /// [`Self::take_settled`] says what came of it.
+    pub fn settle_change(&self, shown: Waiting, choice: Choice) {
+        let shared = Arc::clone(&self.shared);
+        let started = thread::Builder::new()
+            .name("tsk-home-settle".into())
+            .spawn(move || shared.settle_change(&shown, choice));
+        if started.is_err() {
+            self.shared
+                .told("nothing was settled: no thread for it".into());
+        }
+    }
+
+    /// Have the board say `note`, as what came of a choice.
+    pub fn say(&self, note: &str) {
+        self.shared.told(note.to_string());
+    }
+
+    /// What came of the last choice, once.
+    pub fn take_settled(&self) -> Option<String> {
+        self.shared.lock().settled.take()
     }
 
     /// The machines that are connected to Home. `None` while nobody can say.
@@ -749,11 +798,56 @@ impl Shared {
                 waiting => Some((waiting, failure.message().to_string())),
             },
         };
+        let to_settle = keeper.to_settle();
         let mut state = self.lock();
-        if state.stuck != stuck {
+        if (&state.stuck, &state.to_settle) != (&stuck, &to_settle) {
             state.stuck = stuck;
+            state.to_settle = to_settle;
             state.moved(WorkerEvent::EnvLink);
         }
+    }
+
+    /// [`HomeLink::settle_change`], on a thread of its own.
+    fn settle_change(&self, shown: &Waiting, choice: Choice) {
+        let Some(keeper) = &self.keeper else {
+            return;
+        };
+        let seq = shown.seq;
+        let told = match keeper.resolve(seq, choice, Some(shown)) {
+            Err(failure) => failure.message().to_string(),
+            Ok(_) => {
+                let open = self.lock().open.clone();
+                match (choice, &open) {
+                    (Choice::KeepHome | Choice::Drop, _) => format!("change #{seq} dropped"),
+                    (Choice::KeepMine, Some(_)) => format!("change #{seq} goes to {}", self.name),
+                    (Choice::KeepMine, None) => {
+                        format!("change #{seq} goes once {} is back", self.name)
+                    }
+                }
+            }
+        };
+        let open = self.lock().open.clone();
+        match open {
+            Some(client) => self.send_waiting(&client),
+            None => self.lock().to_settle = keeper.to_settle(),
+        }
+        let again = {
+            let state = self.lock();
+            let first = state.to_settle.as_ref().map(|first| first.seq);
+            let why = state.stuck.as_ref().map(|(_, why)| why.clone());
+            why.filter(|_| choice == Choice::KeepMine && first == Some(seq))
+        };
+        // Someone may have changed it once more since the card was opened.
+        self.told(match again {
+            Some(why) => format!("{} still says {why} · : settles it", self.name),
+            None => told,
+        });
+    }
+
+    fn told(&self, settled: String) {
+        let mut state = self.lock();
+        state.settled = Some(settled);
+        state.moved(WorkerEvent::EnvLink);
     }
 
     /// The board that is kept here, for a Home that `away` says is out of reach.
@@ -770,7 +864,11 @@ impl Shared {
 
     fn keep(&self, stamp: u64, kept: Kept) -> Arc<HomeBoard> {
         let board = Arc::new(kept.board);
-        self.lock().kept = Some((stamp, Arc::clone(&board), kept.waiting));
+        let to_settle = self.keeper.as_ref().and_then(Keeper::to_settle);
+        let mut state = self.lock();
+        state.kept = Some((stamp, Arc::clone(&board), kept.waiting));
+        state.to_settle = to_settle;
+        drop(state);
         board
     }
 
@@ -980,7 +1078,7 @@ mod tests {
 
     use super::super::testing::{temp_dir, TestHome};
     use super::*;
-    use crate::domain::{DomainState, ProvenanceOrigin};
+    use crate::domain::{DomainState, ProvenanceOrigin, TaskEdit};
     use crate::store::TaskStore;
 
     const WAIT: Duration = Duration::from_secs(20);
@@ -1181,5 +1279,98 @@ mod tests {
         eventually("it is sent", || laptop.at_home().len() == 2);
         eventually("nothing is told", || link.standing().is_none());
         assert_eq!(laptop.way.dialled(), 1);
+    }
+
+    impl Laptop {
+        fn retitle(&self, title: &str) {
+            let edit = TaskEdit {
+                title: Some(title.into()),
+                ..TaskEdit::default()
+            };
+            let changed = TaskStore::new(&self.home).locked_transition(|state| {
+                let id = state.tasks()[0].id;
+                let edited = state.edit_task(id, &edit);
+                edited.map_err(|error| error.to_string())
+            });
+            changed.map(drop).expect("save");
+        }
+
+        /// Both sides gave the first task another title while there was no link.
+        fn both_retitled() -> Self {
+            let laptop = Self::new();
+            drop(laptop.link());
+            let kept = laptop.keeper().queue(|board| {
+                let mut state = board.state.clone();
+                let id = state.tasks()[0].id;
+                let edit = TaskEdit {
+                    title: Some("mine".into()),
+                    ..TaskEdit::default()
+                };
+                state.edit_task(id, &edit).expect("edit");
+                let made = translate(&board.state, &state.made(), OWNER, board.machine());
+                let made = made.map_err(not_said)?;
+                Ok::<_, Failure>(((), Some((made, Default::default()))))
+            });
+            kept.map(drop).expect("kept");
+            laptop.retitle("theirs");
+            laptop
+        }
+    }
+
+    /// Home does not take the first change, and never will as it is. It is asked again now and then,
+    /// and not each time the link looks around: what it said is written once, so nothing here looks
+    /// like news.
+    #[test]
+    fn a_change_that_stays_refused_is_not_sent_at_every_look() {
+        let laptop = Laptop::both_retitled();
+        let keeper = laptop.keeper();
+        let link = laptop.link();
+        eventually("it is told", || link.to_settle().is_some());
+        let standing = link.standing().expect("told");
+        assert!(
+            standing.contains("T1 was changed on both sides: title"),
+            "{standing}"
+        );
+        // The first look after it was noted sends it once more, as the files are other ones.
+        let sent = || laptop.way.changed_at().len();
+        let first = sent();
+        eventually("it settles", || sent() > first);
+        let (from, stamp) = (sent(), keeper.stamp());
+        eventually("it is asked again", || sent() >= from + 4);
+        // As the requests themselves tell it: this thread may have slept meanwhile.
+        for pair in laptop.way.changed_at()[from..].windows(2) {
+            let between = pair[1] - pair[0];
+            assert!(between >= HURRY.send_again, "{between:?}");
+        }
+        assert_eq!(keeper.stamp(), stamp, "nothing is written");
+    }
+
+    /// An open board asks Home again by itself. A person who read of the conflict before that, in
+    /// another terminal, is told of what is newer before anything is written over it.
+    #[test]
+    fn an_open_board_moves_no_conflict_under_whoever_settles_it() {
+        let laptop = Laptop::both_retitled();
+        let keeper = laptop.keeper();
+        let link = laptop.link();
+        eventually("it is told", || link.to_settle().is_some());
+        let (read, _) = link.to_settle().expect("told");
+        let home_has = |shown: &Waiting| shown.about[0].said[0].home_told.clone();
+        assert_eq!(home_has(&read).as_deref(), Some("theirs"));
+        laptop.retitle("newer");
+        let sent = || laptop.way.changed_at().len();
+        let before = sent();
+        eventually("Home is asked again", || sent() >= before + 2);
+
+        // `tsk sync resolve 1 --keep-mine`, which was shown nothing since.
+        let settled = keeper.resolve(read.seq, Choice::KeepMine, None);
+        assert_eq!(settled, Ok(None));
+        eventually("what is newer is told", || {
+            let now = link.to_settle();
+            now.is_some_and(|(now, _)| home_has(&now).as_deref() == Some("newer"))
+        });
+        assert_eq!(laptop.at_home(), ["newer"]);
+        let settled = keeper.resolve(read.seq, Choice::KeepMine, None);
+        assert_eq!(settled, Ok(None));
+        eventually("it is there", || laptop.at_home() == ["mine"]);
     }
 }

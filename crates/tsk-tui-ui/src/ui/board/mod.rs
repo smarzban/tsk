@@ -14,6 +14,7 @@ mod paint_oracle;
 mod project_title;
 mod selector;
 mod snapshot;
+mod sync_card;
 mod view_cache;
 
 pub use apply::{
@@ -42,3 +43,4 @@ pub use model::{
     CLEANUP_BUSY, FINISHING_CLEANUP, REFRESHING_BRANCHES,
 };
 pub use selector::{CardChoice, CardOption, OptionCard, OptionSelector, CARD_ENTER_GUARD};
+pub use sync_card::{SyncChoice, SyncPart, SyncPrompt, SyncTask, SyncTrouble};

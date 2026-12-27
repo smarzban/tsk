@@ -1,7 +1,7 @@
 //! Environments: the machines a board's tasks can run on, their stable ids, and the paths a
 //! project has on each.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -107,6 +107,22 @@ pub struct EnvRecord {
     /// link made before the board kept it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<Uuid>,
+    /// The change that `applied_seq` counts, for a machine that never got the answer to it. A
+    /// machine sends its oldest change first and goes on only once that was answered, so nobody
+    /// asks after an earlier one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<AppliedChange>,
+}
+
+/// A change of another environment that the board has, and what came of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppliedChange {
+    /// The name that machine gave it.
+    pub id: Uuid,
+    /// The numbers its new tasks got. They may be gone from the board by the time someone asks.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub numbers: BTreeMap<Uuid, u64>,
 }
 
 /// One change another environment made, by its place in that machine's outbox.
@@ -116,15 +132,20 @@ pub struct OperationId {
     /// The link it was made under. A change from an earlier link never applies.
     pub link: Uuid,
     pub seq: u64,
+    /// Names it for good: a machine that lost its outbox may give the same `seq` twice.
+    pub id: Uuid,
 }
 
 /// Whether the board takes a change from another environment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Admission {
-    /// Not seen before. It counts as applied from now on.
+    /// Not seen before.
     New,
-    /// This one, or a later one, was applied already.
-    Applied,
+    /// The board has it, and this is what came of it.
+    Applied(AppliedChange),
+    /// Another change has this number, or a later one: the last that was applied. Nothing says
+    /// that the board has this one.
+    Behind(u64),
     /// Made under a link that is not the current one.
     OtherLink,
 }

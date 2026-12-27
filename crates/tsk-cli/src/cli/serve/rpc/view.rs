@@ -574,6 +574,7 @@ pub(super) fn board(state: &DomainState, viewer: &Viewer, beside: Beside<'_>) ->
                     name,
                     applied_seq: _,
                     link: _,
+                    last: _,
                 } = record;
                 MachineView {
                     id: id.clone(),

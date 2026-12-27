@@ -11,6 +11,7 @@ mod list_json;
 mod project;
 mod serve;
 mod setup;
+mod sync;
 
 #[cfg(test)]
 mod tests;
@@ -56,3 +57,4 @@ pub use setup::{
     setup, setup_agent_batch, setup_agent_detected_ids, setup_agent_exists, setup_agent_listed,
     setup_agent_written, setup_probe, setup_rex,
 };
+pub use sync::{sync_help, sync_usage, synced};

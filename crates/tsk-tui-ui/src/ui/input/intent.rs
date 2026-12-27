@@ -469,6 +469,14 @@ pub enum BoardIntent {
     /// Picker bare `s`: step both project lists to the next order (name A–Z, name Z–A, newest
     /// first, oldest first).
     ProjectPickerCycleSort,
+    /// Palette: open the sync card on the change that Home did not take.
+    OpenSyncCard,
+    /// Sync card: make the change on what Home has now.
+    SyncKeepMine,
+    /// Sync card: leave it as Home has it, and drop the change.
+    SyncKeepHome,
+    /// Sync card: decide later.
+    CloseSyncCard,
     /// Launch card: unarchive the archived project the default pointed at.
     LaunchUnarchive,
     /// Launch card: keep the project archived; quick-add goes to the desk this session.

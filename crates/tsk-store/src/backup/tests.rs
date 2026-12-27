@@ -1155,6 +1155,7 @@ fn paired_devices_and_credentials_never_leave_the_machine() {
     assert!(crate::spool::set_mirror(&state, &mirror).expect("mirror"));
     let waits = crate::spool::NewChange {
         change: "made on the train".into(),
+        base: Vec::new(),
         tasks: Vec::new(),
         names: vec![("L-a3f2".into(), Uuid::from_u128(7))],
     };

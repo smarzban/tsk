@@ -1,5 +1,6 @@
 //! Status-row, delete-notice, undo-hint, and armed-delete chrome state.
 
+use super::super::sync_card::SyncTrouble;
 use super::BoardModel;
 use crate::ui::terminal_text;
 use crate::worker_hub::WorkerWaker;
@@ -45,6 +46,8 @@ pub(in crate::ui::board) struct StatusChrome {
     /// How the board of another machine is doing here, when it is not as it is there: that machine
     /// is out of reach, or changes wait to be sent. Kept like [`Self::store_trouble`].
     pub(in crate::ui::board) home_standing: Option<String>,
+    /// The change that Home did not take, while there is one for a person to settle.
+    pub(in crate::ui::board) sync_trouble: Option<SyncTrouble>,
     /// Visible delete recovery notice, if armed.
     pub(in crate::ui::board) delete: Option<DeleteNotice>,
     /// When the delete recovery notice leaves the status row on its own.
@@ -133,6 +136,18 @@ impl BoardModel {
             self.chrome.home_standing = standing;
             self.request_repaint();
         }
+    }
+
+    /// The change that Home did not take and that waits for a person, if there is one.
+    pub fn set_sync_trouble(&mut self, trouble: Option<SyncTrouble>) {
+        if let Some(right) = self.right_seat.as_deref_mut() {
+            right.chrome.sync_trouble.clone_from(&trouble);
+        }
+        self.chrome.sync_trouble = trouble;
+    }
+
+    pub fn sync_trouble(&self) -> Option<&SyncTrouble> {
+        self.chrome.sync_trouble.as_ref()
     }
 
     pub fn update_notice(&self) -> Option<&str> {

@@ -431,6 +431,339 @@ fn a_change_that_home_does_not_take_is_told_on_the_board() {
     assert_eq!(home.status(1), HumanStatus::Ready);
 }
 
+impl HomeMachine {
+    /// Someone at Home gives T1 this title.
+    fn retitle(&self, title: &str) {
+        self.change(|state| {
+            let id = state.task_by_number(1).expect("T1").id;
+            let edit = crate::domain::TaskEdit {
+                title: Some(title.into()),
+                ..Default::default()
+            };
+            state.edit_task(id, &edit).expect("edit");
+        });
+    }
+}
+
+/// Give T1 a title here while Home is away, have `there` happen at Home, and wait for the word that
+/// both changed it.
+fn in_conflict(home: &HomeMachine, here: &mut Seat<RemoteBoardBackend>, there: impl FnOnce()) {
+    here.shows("the first");
+    home.way.go_away();
+    here.shows(OFFLINE);
+    here.select(home.task(1).id);
+    here.ctrl('e');
+    here.write(", mine");
+    here.key(KeyCode::Enter, KeyModifiers::SHIFT);
+    here.press(KeyCode::Esc);
+    here.shows("1 change to send");
+    there();
+    home.way.come_back();
+    here.shows("settles it");
+}
+
+impl Laptop {
+    /// Whether Home had an answer to each change from here, or it was dropped. The board says less:
+    /// it tells of no change any more as soon as one is on its way.
+    fn is_settled(&self) -> bool {
+        // It may be replaced right now.
+        let Ok(outbox) = std::fs::read_to_string(self.dir.join("outbox.jsonl")) else {
+            return false;
+        };
+        let mut lines = outbox.lines().map(|line| {
+            let line: serde_json::Value = serde_json::from_str(line).expect("json");
+            line
+        });
+        let header = lines.next().expect("a header");
+        let answered = header["delivered"].as_u64().expect("a number");
+        lines.all(|entry| entry["seq"].as_u64().expect("a number") <= answered)
+    }
+}
+
+/// Wait until nothing from `laptop` waits any more, neither by its board nor by what it keeps.
+fn until_settled(laptop: &Laptop, here: &mut Seat<RemoteBoardBackend>) {
+    here.until("nothing waits", |screen| {
+        laptop.is_settled() && !screen.contains("to send")
+    });
+}
+
+fn open_card(here: &mut Seat<RemoteBoardBackend>) {
+    here.press(KeyCode::Char(':'));
+    here.write("settle sync");
+    here.shows("settle sync conflict");
+    here.press(KeyCode::Enter);
+    here.shows("esc decide later");
+}
+
+/// Both titles are on the card. Closed, nothing is decided. What is chosen then is what Home has.
+#[test]
+fn a_conflict_is_settled_on_the_board() {
+    for (key, title) in [('m', "the first, mine"), ('h', "theirs")] {
+        let home = HomeMachine::new(&["the first"]);
+        let laptop = Laptop::new(&home);
+        let mut here = laptop.open(&home);
+        in_conflict(&home, &mut here, || home.retitle("theirs"));
+        open_card(&mut here);
+        let card = here.screen();
+        for told in [
+            "Changed on both sides",
+            "title mine",
+            "the first, mine",
+            "title box",
+            "theirs",
+        ] {
+            assert!(card.contains(told), "{told}: {card}");
+        }
+        here.press(KeyCode::Esc);
+        here.shows("settles it");
+        assert_eq!(home.titles(), ["theirs"]);
+        open_card(&mut here);
+        here.press(KeyCode::Char(key));
+        until_settled(&laptop, &mut here);
+        here.shows(title);
+        assert_eq!(home.titles(), [title]);
+        // With nothing to settle there is no command for it.
+        let labels = here.session.model.available_commands();
+        assert!(labels.iter().all(|it| !it.label.contains("sync")));
+        laptop.has_no_store();
+    }
+}
+
+/// The card has no way to bring a deleted task back, whichever key is pressed. The text is on it.
+#[test]
+fn a_deleted_task_cannot_be_kept_on_the_board() {
+    let home = HomeMachine::new(&["the first", "the second"]);
+    let laptop = Laptop::new(&home);
+    let mut here = laptop.open(&home);
+    in_conflict(&home, &mut here, || {
+        home.change(|state| {
+            let id = state.task_by_number(1).expect("T1").id;
+            state.soft_delete(id).expect("delete");
+        });
+    });
+    open_card(&mut here);
+    let card = here.screen();
+    assert!(
+        card.contains("the first, mine") && card.contains("not brought back"),
+        "{card}"
+    );
+    assert!(
+        !card.contains("keep mine") && !card.contains("try again"),
+        "{card}"
+    );
+    here.press(KeyCode::Char('m'));
+    here.shows("esc decide later");
+    here.press(KeyCode::Char('h'));
+    until_settled(&laptop, &mut here);
+    let state = home.load();
+    let shown = state.tasks().iter().filter(|task| !task.soft_deleted);
+    let shown: Vec<_> = shown.map(|task| &*task.title).collect();
+    assert_eq!(shown, ["the second"]);
+}
+
+/// Someone changes the task once more while the card is up. What is chosen is about the old card, so
+/// it writes nothing over: the newer one is told, on a card of its own.
+#[test]
+fn a_choice_on_an_old_card_decides_nothing() {
+    let home = HomeMachine::new(&["the first"]);
+    let laptop = Laptop::new(&home);
+    let mut here = laptop.open(&home);
+    in_conflict(&home, &mut here, || home.retitle("theirs"));
+    open_card(&mut here);
+    home.retitle("theirs again");
+    here.press(KeyCode::Char('m'));
+    let outbox = || std::fs::read_to_string(laptop.dir.join("outbox.jsonl")).expect("read");
+    here.until("Home was asked again", |_| {
+        outbox().contains("theirs again")
+    });
+    assert_eq!(home.titles(), ["theirs again"]);
+    // The row for the old one says "settles it" as well.
+    here.shows("box still says");
+    open_card(&mut here);
+    here.until("the newer one is on the card", |screen| {
+        let mut lines = screen.lines();
+        lines.any(|line| line.contains("title box") && line.contains("theirs again"))
+    });
+    here.press(KeyCode::Char('m'));
+    until_settled(&laptop, &mut here);
+    assert_eq!(home.titles(), ["the first, mine"]);
+}
+
+impl<S: BoardBackend> Seat<S> {
+    /// Click on `text`, wherever it is on the screen.
+    fn click(&mut self, text: &str) {
+        let screen = self.screen();
+        let found = screen.lines().enumerate().find_map(|(row, line)| {
+            let at = line.find(text)?;
+            Some((row, line[..at].chars().count()))
+        });
+        let (row, column) = found.unwrap_or_else(|| panic!("no {text}: {screen}"));
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            self.events.0.push_back(Event::Mouse(MouseEvent {
+                kind,
+                column: column as u16,
+                row: row as u16,
+                modifiers: KeyModifiers::NONE,
+            }));
+            self.step();
+        }
+        self.step();
+    }
+}
+
+/// The arrows with `Enter`, and a double click, do what the letters do. `Enter` right as the card
+/// opens, and one click, do nothing yet.
+#[test]
+fn the_sync_card_goes_by_arrows_and_by_mouse() {
+    let guard = Duration::from_millis(350);
+    let mine = "keep mine";
+    let theirs = "keep box";
+    for (by_mouse, option, title) in [
+        (false, mine, "the first, mine"),
+        (false, theirs, "theirs"),
+        (true, mine, "the first, mine"),
+        (true, theirs, "theirs"),
+    ] {
+        let home = HomeMachine::new(&["the first"]);
+        let laptop = Laptop::new(&home);
+        let mut here = laptop.open(&home);
+        in_conflict(&home, &mut here, || home.retitle("theirs"));
+        open_card(&mut here);
+        let marked = |screen: &str, option: &str| {
+            let mut lines = screen.lines();
+            lines.any(|line| line.contains('▸') && line.contains(option))
+        };
+        assert!(marked(&here.screen(), "decide later"), "{}", here.screen());
+        if by_mouse {
+            here.click(option);
+            assert!(marked(&here.screen(), option), "{}", here.screen());
+            // Another option is another click, and one click runs nothing.
+            here.click("decide later");
+            here.click(option);
+            assert!(marked(&here.screen(), option), "{}", here.screen());
+            assert_eq!(home.titles(), ["theirs"]);
+            here.click(option);
+        } else {
+            here.press(KeyCode::Up);
+            assert!(marked(&here.screen(), theirs), "{}", here.screen());
+            if option == mine {
+                here.press(KeyCode::Up);
+            }
+            assert!(marked(&here.screen(), option), "{}", here.screen());
+            std::thread::sleep(guard);
+            here.press(KeyCode::Enter);
+        }
+        until_settled(&laptop, &mut here);
+        assert_eq!(home.titles(), [title], "{option}, mouse {by_mouse}");
+    }
+
+    // The option for later is one too, by both.
+    let home = HomeMachine::new(&["the first"]);
+    let laptop = Laptop::new(&home);
+    let mut here = laptop.open(&home);
+    in_conflict(&home, &mut here, || home.retitle("theirs"));
+    open_card(&mut here);
+    std::thread::sleep(guard);
+    here.press(KeyCode::Enter);
+    here.until("it is closed", |screen| !screen.contains("decide later"));
+    open_card(&mut here);
+    here.click("esc decide later");
+    here.until("it is closed", |screen| !screen.contains("decide later"));
+    assert_eq!(home.titles(), ["theirs"]);
+}
+
+/// A new task that waits for one that is done by now cannot be made as it is. The card says so, and
+/// has no way to try.
+#[test]
+fn a_new_task_that_cannot_be_kept_is_not_offered_to_be() {
+    let home = HomeMachine::new(&["the first", "the second"]);
+    let laptop = Laptop::new(&home);
+    let mut here = laptop.open(&home);
+    here.shows("the first");
+    home.way.go_away();
+    here.shows(OFFLINE);
+    let mut state = here.session.domain.clone();
+    let origin = ProvenanceOrigin::Manual;
+    let new = state.create("then this", None, TaskScope::Global, origin, None);
+    state.set_after(new.expect("new"), &[2]).expect("after");
+    here.session.store.merge_save(&mut state).expect("kept");
+    here.shows("1 change to send");
+    home.change(|state| {
+        let id = state.task_by_number(2).expect("T2").id;
+        state.set_status(id, HumanStatus::Done).expect("done");
+    });
+    home.way.come_back();
+    here.shows("settles it");
+    open_card(&mut here);
+    let card = here.screen();
+    for told in ["then this", "after", "cannot be made", "drop the change"] {
+        assert!(card.contains(told), "{told}: {card}");
+    }
+    assert!(!card.contains("keep mine"), "{card}");
+    here.press(KeyCode::Char('m'));
+    here.shows("esc decide later");
+    here.press(KeyCode::Char('h'));
+    until_settled(&laptop, &mut here);
+    assert_eq!(home.titles().len(), 2);
+}
+
+/// Home let this machine in no more while something waited here. The board that is open says where
+/// it is, and so does one that is opened then.
+#[test]
+fn what_waits_on_a_revoked_device_is_still_told() {
+    let home = HomeMachine::new(&["the first"]);
+    let laptop = Laptop::new(&home);
+    let mut here = laptop.open(&home);
+    here.shows("the first");
+    home.way.go_away();
+    here.shows(OFFLINE);
+    here.select(home.task(1).id);
+    here.ctrl('s');
+    here.shows("1 change to send");
+    crate::cli::serve::revoke(&home.dir, "laptop").expect("revoked");
+    home.way.come_back();
+    let told = "1 change waits: tsk sync status";
+    here.until("it is read-only, and says what waits", |screen| {
+        screen.contains("read-only") && screen.contains(told)
+    });
+    drop(here);
+
+    let way = home.way.way(laptop.own.clone());
+    let link = HomeLink::keeping(way, "box", &laptop.dir, &laptop.own);
+    let opened = open_over(link, laptop.own.machine(), laptop.dir.clone(), WAIT);
+    let why = opened.map(drop).expect_err("no board").to_string();
+    assert!(why.contains("no longer lets this machine in"), "{why}");
+    assert!(why.contains(told), "{why}");
+}
+
+/// What a device may no longer do is refused by name, and stays here until somebody drops it.
+#[test]
+fn a_change_past_its_role_is_told_on_the_board() {
+    let home = HomeMachine::new(&["the first"]);
+    let laptop = Laptop::named(&home, "laptop", Role::Editor);
+    let mut here = laptop.open(&home);
+    in_conflict(&home, &mut here, || {
+        let path = home.dir.join("devices.json");
+        let devices = std::fs::read_to_string(&path).expect("read");
+        std::fs::write(&path, devices.replace("\"editor\"", "\"read-only\"")).expect("write");
+    });
+    here.shows("read-only device may not");
+    open_card(&mut here);
+    let card = here.screen();
+    for told in [
+        "Not taken",
+        "the first, mine",
+        "try again",
+        "drop the change",
+    ] {
+        assert!(card.contains(told), "{told}: {card}");
+    }
+    assert_eq!(home.titles(), ["the first"]);
+}
+
 /// Whether the board took the save before the link ended or not, nobody here can tell.
 #[test]
 fn a_save_whose_answer_is_lost_is_tried_again_and_applies_once() {

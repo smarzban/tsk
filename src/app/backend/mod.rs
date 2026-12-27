@@ -9,7 +9,7 @@ use crate::app::bootstrap::load_snapshot;
 use crate::context::InvocationSnapshot;
 use crate::domain::{DomainState, EnvId, Present};
 use crate::store::{StoreError, StoreSignature};
-use crate::ui::board::BoardModel;
+use crate::ui::board::{BoardModel, SyncTrouble};
 use crate::worker_hub::WorkerWaker;
 
 /// The board of this machine is its store.
@@ -61,6 +61,11 @@ pub trait BoardBackend {
     fn undo(&self, _state: &mut DomainState) -> Result<String, StoreError> {
         Err(StoreError::NotTaken("nothing to undo".into()))
     }
+
+    /// Have the change that Home did not take go by a person's choice, as `trouble` showed it: made
+    /// on what Home has now with `keep_mine`, or dropped. It takes its time beside the session, and
+    /// what came of it is said through [`Self::adopt_settings`].
+    fn settle_sync(&self, _trouble: SyncTrouble, _keep_mine: bool) {}
 
     /// The machines that are connected to the board's own, without asking anyone. `None` while
     /// nobody can say.

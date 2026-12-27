@@ -7,7 +7,8 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::super::link::Point;
-use super::super::rpc::{Caller, Watch};
+use super::super::rpc::change::Replay;
+use super::super::rpc::{Caller, Replayed, Watch};
 use super::*;
 use crate::dispatch::take_launches;
 use crate::domain::{
@@ -1511,6 +1512,140 @@ fn a_change_is_judged_again_under_the_locks() {
         &edit,
         "revoked",
     );
+}
+
+impl World {
+    /// A change of `client` to T1 that waited on it, as `operation`.
+    fn waited(&self, client: &Client, operation: Uuid, base: &str, changes: Value) -> Replay {
+        let own = self.caller(&client.device);
+        let mut state = self.state();
+        state.set_board_generation(own.home.generation);
+        let id = state.task_by_number(T1).expect("T1").id;
+        let base = json!({
+            "id": id, "title": base, "notes": null, "project": "/w/app", "thread": null,
+            "assignee": null, "assignee_kind": "person", "base": null, "machine": null,
+            "due": null, "after": [], "after_ids": [], "status": "open", "block": null,
+            "steps": [], "archived": false,
+        });
+        let replay = json!({
+            "operation_id": operation,
+            "seq": 1,
+            "home_id": own.home.id,
+            "board_generation": own.home.generation,
+            "device_id": client.device.id,
+            "base": [base],
+            "changes": { "changes": changes },
+        });
+        serde_json::from_value(replay).expect("a replay")
+    }
+
+    /// What `replay` comes to right here: no link is there to end first.
+    fn replays(&self, client: &Client, replay: &Replay) -> Result<Replayed, String> {
+        let done = self.board.replay(&self.caller(&client.device), replay);
+        done.map_err(|error| error.code)
+    }
+}
+
+/// The same for a change that waited, which is also counted under the locks: one that was refused
+/// there is not, and one that came through by another link meanwhile is made once.
+#[test]
+fn a_change_that_waited_is_judged_and_counted_under_the_locks() {
+    let four = Four::new();
+    let editor = four.client(Role::Editor);
+    let (home, id) = (four.world.home.0.clone(), editor.device.id);
+    // Made twice, it would show.
+    let edit = json!([{"edit": {"task": T1, "append_notes": "once"}}]);
+    let operation = Uuid::new_v4();
+    let replay = four.world.waited(editor, operation, "own", edit);
+    let machine = editor.device.machine();
+    let counted = || {
+        let state = four.world.state();
+        let environment = state.environments().get(&machine).expect("known").clone();
+        environment.applied_seq
+    };
+    let before = four.world.document();
+    let started = counted();
+    let refuses = |then: Box<dyn FnOnce() + Send>, code: &str| {
+        four.world.meanwhile(Point::Change, then);
+        assert_eq!(four.world.replays(editor, &replay), Err(code.into()));
+        assert!(four.world.was_there(), "it got that far");
+        assert!(four.world.document() == before, "{code}: it was saved");
+        assert_eq!(counted(), started, "{code}");
+    };
+    for role in [Role::ReadOnly, Role::Worker] {
+        World::set_role(&home, id, Role::Editor);
+        let at = home.clone();
+        refuses(
+            Box::new(move || World::set_role(&at, id, role)),
+            "role-refused",
+        );
+    }
+    World::set_role(&home, id, Role::Editor);
+
+    let edited = |task: &Task| {
+        let kinds = task.history.iter().map(|event| json!(event));
+        kinds.filter(|event| event["kind"] == "edited").count()
+    };
+    let was = edited(&four.world.task(T1));
+    // The same change over another link, right before this one gets the locks.
+    let board = Arc::clone(&four.world.board);
+    let (caller, same) = (four.world.caller(&editor.device), replay.clone());
+    four.world.meanwhile(Point::Change, move || {
+        let first = board.replay(&caller, &same).map_err(|error| error.code);
+        assert!(matches!(first, Ok(Replayed::Applied(_))), "{first:?}");
+    });
+    let again = four.world.replays(editor, &replay);
+    assert!(matches!(again, Ok(Replayed::Applied(_))), "{again:?}");
+    assert!(four.world.was_there());
+    let task = four.world.task(T1);
+    assert_eq!(task.notes.as_deref(), Some("once"));
+    assert_eq!(edited(&task), was + 1, "{:?}", task.history);
+    assert_eq!(counted(), 1);
+
+    // A revoke takes its machine off the board too, so only the registry says so here.
+    four.world.put_back(&before);
+    let at = home.clone();
+    refuses(
+        Box::new(move || {
+            let revoked = Devices::new(&at).revoke("editor", unix_now());
+            assert!(revoked.expect("revoked").device.is_some());
+        }),
+        "revoked",
+    );
+}
+
+/// What Home has of a task goes into the conflict about it, as long as that is. One that could not
+/// be received is refused instead, or the device would never learn why it is stuck.
+#[test]
+fn a_conflict_that_is_too_long_to_be_told_is_refused() {
+    let mut world = World::new();
+    let owner = world.client("laptop", Role::Owner);
+    let ids = world.at_home(|state| {
+        for _ in 0..3 {
+            with_notes(state, half_a_board());
+        }
+        let tasks = state.tasks().iter();
+        tasks.map(|task| task.id).collect::<Vec<_>>()
+    });
+    let titled = |id: &Uuid| json!({"edit": {"task": id, "title": "mine"}});
+    let on = |ids: &[Uuid]| {
+        let changes = ids.iter().map(titled).collect();
+        let mut replay = world.waited(&owner, Uuid::new_v4(), "before", changes);
+        let base = replay.base.remove(0);
+        let bases = ids.iter().map(|id| {
+            let mut base = base.clone();
+            base.id = *id;
+            base
+        });
+        replay.base = bases.collect();
+        replay
+    };
+    let before = world.document();
+    let refused = world.replays(&owner, &on(&ids));
+    assert_eq!(refused, Err("answer-too-long".into()));
+    let told = world.replays(&owner, &on(&ids[..1]));
+    assert!(matches!(told, Ok(Replayed::Conflict(_))), "{told:?}");
+    assert!(world.document() == before);
 }
 
 #[test]

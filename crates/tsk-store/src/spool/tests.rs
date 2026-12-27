@@ -51,6 +51,7 @@ impl Dir {
         let made = enqueue(&self.0, link, |_| {
             let change = NewChange {
                 change: json!({ "reply": text }),
+                base: Vec::new(),
                 tasks: Vec::new(),
                 names,
             };
@@ -271,18 +272,141 @@ fn a_copy_without_a_number_is_never_kept() {
     assert_eq!((kept.revision, &*kept.document), (7, "numbered"));
 }
 
-/// Whoever sends it again has to know that Home may have it.
+/// A change is sent again under the name that it got here, whoever reads it.
 #[test]
-fn a_change_that_was_sent_says_so() {
+fn a_change_keeps_its_name() {
     let dir = Dir::new();
     let link = dir.link();
     for text in ["one", "two"] {
         dir.add(&link, text);
     }
-    note_sending(&dir.0, &link, 1, Sending::Asked).expect("write");
+    let names = || -> Vec<Uuid> {
+        let spool = dir.spool();
+        spool
+            .outbox
+            .undelivered()
+            .map(|it| it.operation_id)
+            .collect()
+    };
+    let before = names();
+    assert!(before[0] != before[1] && !before.iter().any(Uuid::is_nil));
+    dir.deliver(&link, 1);
+    assert_eq!(names(), before[1..]);
+
+    // One that an earlier tsk kept has none, and gets the same one each time.
+    let path = dir.0.join(OUTBOX_FILE);
+    let kept = fs::read_to_string(&path).expect("read");
+    let without: Vec<String> = kept
+        .lines()
+        .map(|line| {
+            let mut line: Value = serde_json::from_str(line).expect("json");
+            line.as_object_mut().expect("fields").remove("operation_id");
+            line.to_string()
+        })
+        .collect();
+    fs::write(&path, without.join("\n")).expect("write");
+    let given = names();
+    assert!(!given[0].is_nil());
+    assert_eq!(names(), given);
+}
+
+/// A refusal that stays the same is no news: whoever watches the files would send it all again.
+#[test]
+fn the_same_refusal_is_written_once() {
+    let dir = Dir::new();
+    let link = dir.link();
+    dir.add(&link, "one");
+    let stopped = |message: &str| Stopped {
+        code: "sync-conflict".into(),
+        message: message.into(),
+        conflict: Some(json!({ "why": message })),
+    };
+    let note = |message: &str| {
+        note_stopped(&dir.0, &link, 1, stopped(message)).expect("write");
+        spool_stamp(&dir.0)
+    };
+    let before = spool_stamp(&dir.0);
+    let first = note("both sides");
+    assert_ne!(first, before);
+    assert_eq!(note("both sides"), first);
+    assert_ne!(note("another one"), first);
     let spool = dir.spool();
-    let sent: Vec<_> = spool.outbox.undelivered().map(|it| it.sent).collect();
-    assert_eq!(sent, [Sending::Asked, Sending::Never]);
+    let entry = spool.outbox.undelivered().next().expect("it waits");
+    assert_eq!(entry.stopped, Some(stopped("another one")));
+}
+
+/// The outbox was lost, and Home counted on: what waits gets numbers that Home takes.
+#[test]
+fn changes_are_numbered_past_what_home_counted() {
+    let dir = Dir::new();
+    let link = dir.link();
+    for text in ["one", "two", "three"] {
+        dir.add(&link, text);
+    }
+    dir.deliver(&link, 1);
+    number_past(&dir.0, &link, 57).expect("write");
+    assert_eq!(dir.waiting(), [58, 59]);
+    let spool = dir.spool();
+    let texts: Vec<_> = spool.outbox.undelivered().map(|it| &it.change).collect();
+    assert_eq!(
+        texts,
+        [&json!({"reply": "two"}), &json!({"reply": "three"})]
+    );
+    assert_eq!(dir.add(&link, "four"), Some(60));
+}
+
+/// The same device may leave changes behind more than once, when an earlier `home.json` was put
+/// back. None of them takes the place of others, and all can be looked at.
+#[test]
+fn what_was_set_aside_is_never_written_over() {
+    let dir = Dir::new();
+    let first = dir.link();
+    dir.add(&first, "one");
+    let other = link_to("box-22222222", Uuid::nil());
+    dir.join(&other);
+    let aside = || {
+        let (_, aside) = read_all_waiting(&dir.0).expect("read").expect("joined");
+        let texts = |changes: Vec<QueuedChange>| -> Vec<Value> {
+            changes
+                .into_iter()
+                .map(|it| it.change["reply"].clone())
+                .collect()
+        };
+        let aside = aside.into_iter().map(|it| {
+            let (link, changes) = it.changes.expect("readable");
+            (it.file, link, texts(changes))
+        });
+        aside.collect::<Vec<_>>()
+    };
+    // Before anything is added here, it is where it was.
+    let expected = (OUTBOX_FILE.to_string(), first.clone(), vec![json!("one")]);
+    assert_eq!(aside(), [expected]);
+    dir.add(&other, "two");
+    dir.join(&first);
+    dir.add(&first, "three");
+    dir.join(&other);
+    dir.add(&other, "four");
+
+    let all = aside();
+    let mut texts: Vec<_> = all
+        .iter()
+        .map(|(_, link, texts)| (link, texts.clone()))
+        .collect();
+    texts.sort_by_key(|(_, texts)| texts[0].to_string());
+    let expected = [(&first, "one"), (&first, "three"), (&other, "two")];
+    assert_eq!(
+        texts,
+        expected.map(|(link, text)| (link, vec![json!(text)]))
+    );
+    assert!(
+        all.iter().all(|(file, ..)| is_private_state_name(file)),
+        "{all:?}"
+    );
+
+    fs::write(dir.0.join(&all[0].0), "{").expect("write");
+    let (_, aside) = read_all_waiting(&dir.0).expect("read").expect("joined");
+    let broken = aside[0].changes.as_ref().expect_err("broken");
+    assert!(broken.contains(&aside[0].file), "{broken}");
 }
 
 /// What Home called a task and which revision it has is known only once it answered.
@@ -505,6 +629,7 @@ fn names_made_again_never_take_the_one_of_another_task() {
         let made = enqueue(&dir.0, &link, |_| {
             let change = NewChange {
                 change: json!("a new one"),
+                base: Vec::new(),
                 tasks: [in_outbox, vec![json!({"id": later, "number": null})]].concat(),
                 names: vec![("L-a3f2c".into(), later)],
             };

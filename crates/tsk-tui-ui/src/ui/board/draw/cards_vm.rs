@@ -10,6 +10,8 @@ use super::super::model::{
     BoardInputMode, BoardModel, CleanupPrompt, CleanupRow, CleanupRowState, CleanupRun,
     DispatchPrompt, RelaunchPrompt, StartAnywayPrompt,
 };
+use super::super::selector::OptionCard;
+use super::super::sync_card::SyncPrompt;
 
 pub(super) fn home_dir() -> Option<String> {
     std::env::var("HOME").ok().filter(|home| !home.is_empty())
@@ -459,6 +461,75 @@ pub(super) fn launch_overlay<'a>(prompt: &LaunchPrompt) -> QueueOverlay<'a> {
             short: String::new(),
             bare: String::new(),
             question: String::new(),
+        },
+        lines,
+        scroll: prompt.scroll,
+        follow: prompt.follow,
+    }
+}
+
+/// The sync card: what was made here and what Home has, for each part that both changed, then the
+/// options. All of the text is there, however long: the card scrolls.
+pub(super) fn sync_overlay<'a>(prompt: &SyncPrompt) -> QueueOverlay<'a> {
+    let trouble = &prompt.trouble;
+    let question = match trouble.is_conflict {
+        true => "Changed on both sides",
+        false => "Not taken",
+    };
+    let mut lines = vec![
+        CleanupCardLine::Text(crate::ui::terminal_text(&trouble.why)),
+        CleanupCardLine::Blank,
+    ];
+    // Each line of a text on its own, and only the first says whose it is.
+    let mut field = |label: &str, text: &str| {
+        for (at, line) in text.split('\n').enumerate() {
+            lines.push(CleanupCardLine::Field {
+                label: if at == 0 { label.into() } else { String::new() },
+                value: crate::ui::terminal_text(line),
+            });
+        }
+    };
+    for task in &trouble.tasks {
+        field(&task.name, &task.title);
+        for part in &task.parts {
+            match &part.home {
+                None => field(&part.field, &part.mine),
+                Some(home) => {
+                    field(&format!("{} mine", part.field), &part.mine);
+                    field(&format!("{} {}", part.field, trouble.home), home);
+                }
+            }
+        }
+    }
+    if trouble.gone {
+        lines.push(CleanupCardLine::Blank);
+        lines.push(CleanupCardLine::Text(
+            "The task is not brought back. Copy what you need from here first.".into(),
+        ));
+    } else if !trouble.can_keep_mine {
+        lines.push(CleanupCardLine::Blank);
+        lines.push(CleanupCardLine::Text(crate::ui::terminal_text(&format!(
+            "It cannot be made on what {} has now. Copy what you need from here first.",
+            trouble.home
+        ))));
+    }
+    if trouble.behind > 0 {
+        lines.push(CleanupCardLine::Blank);
+        lines.push(CleanupCardLine::Text(match trouble.behind {
+            1 => "1 more change waits behind it.".into(),
+            more => format!("{more} more changes wait behind it."),
+        }));
+    }
+    lines.push(CleanupCardLine::Blank);
+    lines.extend(prompt.selector.lines(&prompt.options()));
+    lines.push(CleanupCardLine::Blank);
+    lines.push(CleanupCardLine::Esc("esc decide later".into()));
+    QueueOverlay::CleanupConfirm {
+        title: CleanupTitle {
+            full: format!("Change #{} · {question}", trouble.seq),
+            short: question.into(),
+            bare: format!("#{}", trouble.seq),
+            question: question.into(),
         },
         lines,
         scroll: prompt.scroll,

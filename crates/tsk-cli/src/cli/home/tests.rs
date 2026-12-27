@@ -17,9 +17,8 @@ use crate::cli::serve::rpc::change::{
 use crate::device::Role;
 use crate::domain::{
     AgentHost, BlockDraft, BlockOn, Dispatch, DomainError, DomainState, Handle, HumanStatus,
-    ProvenanceOrigin, TaskEdit, TaskScope, OWNER,
+    ProvenanceOrigin, Task, TaskEdit, TaskScope, OWNER,
 };
-use crate::spool::Sending;
 use crate::store::TaskStore;
 use crate::transport::{trusting_fronts, HttpsFront};
 
@@ -434,9 +433,9 @@ fn title(id: Uuid, title: &str) -> Change {
 }
 
 /// It came through, its answer did not, and someone at Home changed it before this device was back.
-/// What was made here on the task as it was does not go over that, whatever they changed.
+/// What was made here on top of it says something else, so both are there in the end.
 #[test]
-fn what_was_changed_at_home_since_is_not_written_over() {
+fn what_was_changed_at_home_since_stands_beside_what_was_made_here() {
     let id = Uuid::from_u128(7);
     let [first, second] = [71, 72].map(Uuid::from_u128);
     type AtHome = fn(&mut DomainState, Uuid, [Uuid; 2]) -> Result<bool, DomainError>;
@@ -471,13 +470,16 @@ fn what_was_changed_at_home_since_is_not_written_over() {
         keeper.send_waiting(&world.client(), WAIT).expect_err("cut");
         landed(&world, |home| home.get(id).is_some());
         at(&world, |state| at_home(state, id, [first, second]));
+        let theirs = world.at_home().get(id).expect("task").clone();
 
         let sent = keeper.send_waiting(&world.client(), WAIT);
         let sent = sent.expect("answered");
-        assert_eq!(sent.count, 1, "{what}: the task is there");
-        let waiting = sent.stuck.map(|(waiting, _)| waiting);
-        assert_eq!(waiting, Some(1), "{what}");
-        assert_eq!(world.at_home().get(id).expect("task").title, "from here");
+        assert_eq!((sent.count, sent.stuck), (2, None), "{what}");
+        let home = world.at_home();
+        let task = home.get(id).expect("task");
+        assert_eq!(task.title, "edited here", "{what}");
+        let but_title = |task: &Task| (task.status, task.steps.clone(), task.after.clone());
+        assert_eq!(but_title(task), but_title(&theirs), "{what}");
     }
 }
 
@@ -606,9 +608,10 @@ fn archive(id: Uuid) -> Change {
     })
 }
 
-/// Home signs two devices of the owner's the same. One that Home took nothing of knows that.
+/// Someone else did the very same meanwhile, and Home signs them the same. There is nothing left to
+/// do and nothing to settle, and Home notes no second event of it.
 #[test]
-fn a_change_that_home_refused_is_never_found_there_later() {
+fn the_same_edit_of_both_sides_is_no_conflict() {
     let world = World::new(&["one"]);
     world.keep_the_board();
     let keeper = world.keeper();
@@ -616,24 +619,17 @@ fn a_change_that_home_refused_is_never_found_there_later() {
     let away = Failure::Away(String::new());
     let board = keeper.kept(&away).expect("kept").board;
     make(&keeper, on(&board, id, title(id, "edited")));
-    at(&world, |state| {
-        let edit = TaskEdit {
-            title: Some("edited".into()),
-            ..TaskEdit::default()
-        };
-        state.edit_task(id, &edit).map(|_| true)
-    });
-    for _ in 0..3 {
-        let sent = keeper.send_waiting(&world.client(), WAIT);
-        let sent = sent.expect("answered");
-        assert_eq!((sent.count, sent.stuck.is_some()), (0, true));
-    }
+    retitle(&world, id, "edited");
+    let before = world.at_home().get(id).expect("task").clone();
+    let sent = keeper.send_waiting(&world.client(), WAIT).expect("sent");
+    assert_eq!((sent.count, sent.stuck), (1, None));
+    assert_eq!(world.at_home().get(id).expect("task"), &before);
 }
 
-/// A Home whose store is busy took nothing. What someone else then does there is theirs, also when
-/// it is the very same change, and what waits behind this one never goes over it.
+/// A Home whose store is busy took nothing, and says nothing against the change: nobody has to
+/// settle it. What someone else does there meanwhile is seen once it is asked again.
 #[test]
-fn a_change_that_a_busy_home_refused_is_not_there() {
+fn a_change_that_a_busy_home_refused_is_judged_when_it_is_taken() {
     let world = World::new(&["A"]);
     world.keep_the_board();
     let keeper = world.keeper();
@@ -645,26 +641,20 @@ fn a_change_that_a_busy_home_refused_is_not_there() {
     let send = || {
         let sent = keeper.send_waiting(&world.client(), WAIT);
         let sent = sent.expect("answered");
-        (sent.count, sent.stuck.map(|(waiting, _)| waiting))
+        (
+            sent.count,
+            sent.stuck.map(|(waiting, _)| waiting),
+            sent.stopped,
+        )
     };
     world.way.refuse_changes(2);
     for _ in 0..2 {
-        assert_eq!(send(), (0, Some(2)));
+        assert_eq!(send(), (0, Some(2), false));
     }
-    at(&world, |state| {
-        let edit = TaskEdit {
-            title: Some("B".into()),
-            ..TaskEdit::default()
-        };
-        state.edit_task(id, &edit).map(|_| true)
-    });
+    retitle(&world, id, "theirs");
     for _ in 0..2 {
-        let sent = send();
-        assert_eq!(world.at_home().get(id).expect("task").title, "B");
-        assert_eq!(sent, (0, Some(2)));
-        let spool = keeper.spool().expect("kept");
-        let first = spool.outbox.undelivered().next().expect("it waits");
-        assert_eq!(first.sent, Sending::Refused);
+        assert_eq!(send(), (0, Some(2), true));
+        assert_eq!(world.at_home().get(id).expect("task").title, "theirs");
     }
 }
 
@@ -691,10 +681,10 @@ fn a_busy_home_does_not_hide_that_an_answer_was_lost() {
     assert_eq!(world.at_home().get(id).expect("task").title, "C");
 }
 
-/// It never got to Home, and someone else did the very same there. Theirs is not taken for it, nor
-/// is one of another device that Home signs the same.
+/// It never got to Home, and someone else blocked the task there with the very same words. Theirs is
+/// not taken for it, also when Home signs both the same.
 #[test]
-fn the_same_change_of_someone_else_is_theirs() {
+fn the_same_block_of_someone_else_is_theirs() {
     let blocked = |id| {
         Change::Status(SetStatus {
             task: TaskRef::Id(id),
@@ -710,44 +700,32 @@ fn the_same_change_of_someone_else_is_theirs() {
             merge: false,
         })
     };
-    type Make = fn(Uuid) -> Change;
-    let cases: [(Role, Make); 2] = [
-        (Role::Editor, |id| title(id, "edited")),
-        (Role::Owner, blocked),
-    ];
-    for (role, change) in cases {
+    for role in [Role::Editor, Role::Owner] {
         let world = World::of(&["one"], role);
         world.keep_the_board();
         let keeper = world.keeper();
         let id = world.at_home().tasks()[0].id;
         let away = Failure::Away(String::new());
         let board = keeper.kept(&away).expect("kept").board;
-        make(&keeper, on(&board, id, change(id)));
+        make(&keeper, on(&board, id, blocked(id)));
         make(&keeper, add(7, "behind it"));
         world.way.cut(Cut::BeforeTheSave);
         keeper.send_waiting(&world.client(), WAIT).expect_err("cut");
-        at(&world, |state| match role {
-            Role::Owner => {
-                let draft = BlockDraft {
-                    why: Some("no spade".into()),
-                    ..BlockDraft::default()
-                };
-                state.block(id, draft, OWNER).map(|_| true)
-            }
-            _ => {
-                let edit = TaskEdit {
-                    title: Some("edited".into()),
-                    ..TaskEdit::default()
-                };
-                state.edit_task(id, &edit).map(|_| true)
-            }
+        at(&world, |state| {
+            let draft = BlockDraft {
+                why: Some("no spade".into()),
+                ..BlockDraft::default()
+            };
+            state.block(id, draft, OWNER).map(|_| true)
         });
+        let theirs = world.at_home().get(id).expect("task").clone();
         for _ in 0..2 {
             let sent = keeper.send_waiting(&world.client(), WAIT);
             let sent = sent.expect("answered");
             let waiting = sent.stuck.map(|(waiting, _)| waiting);
             assert_eq!((sent.count, waiting), (0, Some(2)), "{role:?}");
         }
+        assert_eq!(world.at_home().get(id).expect("task"), &theirs);
     }
 }
 
@@ -1102,10 +1080,10 @@ fn a_wrong_hello_is_no_home_that_is_away() {
     assert_eq!(of(ConnectError::TimedOut(WAIT)), "away");
 }
 
-/// It came through, and at Home the title went from there to another one and back again. That is
-/// not the task that the next change was made on.
+/// It came through, and at Home the title went on from there. That is not the one that the next
+/// change was made on. Once it is that one again, there is nothing between them.
 #[test]
-fn a_task_that_was_changed_and_changed_back_was_changed() {
+fn a_title_that_went_on_at_home_is_in_the_way_until_it_is_back() {
     let world = World::new(&["A"]);
     world.keep_the_board();
     let keeper = world.keeper();
@@ -1117,15 +1095,17 @@ fn a_task_that_was_changed_and_changed_back_was_changed() {
     world.way.cut(Cut::BeforeTheAnswer);
     keeper.send_waiting(&world.client(), WAIT).expect_err("cut");
     landed(&world, |home| home.get(id).expect("task").title == "B");
-    for title in ["D", "B"] {
-        retitle(&world, id, title);
-    }
-    for _ in 0..2 {
+    retitle(&world, id, "D");
+    for taken in [1, 0] {
         let sent = keeper.send_waiting(&world.client(), WAIT);
         let sent = sent.expect("answered");
-        assert_eq!((sent.count, sent.stuck.is_some()), (0, true));
-        assert_eq!(world.at_home().get(id).expect("task").title, "B");
+        assert_eq!((sent.count, sent.stuck.is_some()), (taken, true));
+        assert_eq!(world.at_home().get(id).expect("task").title, "D");
     }
+    retitle(&world, id, "B");
+    let sent = keeper.send_waiting(&world.client(), WAIT).expect("sent");
+    assert_eq!((sent.count, sent.stuck), (1, None));
+    assert_eq!(world.at_home().get(id).expect("task").title, "C");
 }
 
 fn retitle(world: &World, id: Uuid, title: &str) {
@@ -1363,3 +1343,6 @@ fn broken_names_hold_nothing_up() {
     let session = opened_by_way(&world).unwrap_or_else(|failure| panic!("{failure:?}"));
     assert_eq!(session.take_notes(), [""; 0], "it is whole again");
 }
+
+mod replay;
+mod settle;

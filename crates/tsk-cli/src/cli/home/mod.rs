@@ -8,9 +8,9 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::cli::join::{enter, open, open_with, upgrade, Opened, Route, CONNECT_TIMEOUT};
-use crate::cli::serve::rpc::change::Changes;
+use crate::cli::serve::rpc::change::{Changes, Replay};
 use crate::cli::serve::rpc::view::PresentView;
-use crate::cli::serve::rpc::Changed;
+use crate::cli::serve::rpc::{Changed, Replayed};
 pub use crate::cli::serve::HomeError;
 use crate::devices::{read_home, HomeCredentials};
 use crate::domain::Present;
@@ -24,6 +24,7 @@ mod offline;
 pub mod place;
 pub(crate) mod run;
 mod session;
+pub mod sync;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub(crate) mod translate;
@@ -207,6 +208,14 @@ impl Client {
     pub(crate) fn change(&self, changes: &Changes, timeout: Duration) -> Result<Changed, Failure> {
         let answer = self.call("change", json!(changes), timeout)?;
         // It is saved, whatever this tsk makes of the answer.
+        serde_json::from_value(answer)
+            .map_err(|_| Failure::Unanswered(copy::other_version().message().to_string()))
+    }
+
+    /// Send a change that waited.
+    fn replay(&self, replay: &Replay, timeout: Duration) -> Result<Replayed, Failure> {
+        let answer = self.call("replay", json!(replay), timeout)?;
+        // It may be saved, whatever this tsk makes of the answer. Asked again, Home says the same.
         serde_json::from_value(answer)
             .map_err(|_| Failure::Unanswered(copy::other_version().message().to_string()))
     }

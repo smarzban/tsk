@@ -11,6 +11,7 @@ use crate::ui::input::BoardIntent;
 use super::super::cleanup_card::CleanupChoice;
 use super::super::dispatch_card::DispatchChoice;
 use super::super::selector::{CardCursor, OptionCard, OptionSelector};
+use super::super::sync_card::{SyncChoice, SyncPrompt, SyncTrouble};
 use super::*;
 
 /// One dispatched task on a cleanup card, captured before the modal opens.
@@ -659,6 +660,7 @@ impl BoardModel {
             Some(ActiveModal::Cleanup(prompt)) => Some(prompt),
             Some(ActiveModal::Dispatch(prompt)) => Some(prompt),
             Some(ActiveModal::LaunchCard(prompt)) => Some(prompt),
+            Some(ActiveModal::Sync(prompt)) => Some(prompt),
             _ => None,
         }
     }
@@ -700,6 +702,7 @@ impl BoardModel {
             Some(ActiveModal::Cleanup(prompt)) => (&mut prompt.scroll, &mut prompt.follow),
             Some(ActiveModal::Dispatch(prompt)) => (&mut prompt.scroll, &mut prompt.follow),
             Some(ActiveModal::LaunchCard(prompt)) => (&mut prompt.scroll, &mut prompt.follow),
+            Some(ActiveModal::Sync(prompt)) => (&mut prompt.scroll, &mut prompt.follow),
             _ => return,
         };
         // A page key takes over from the painter's scroll to the `▸` option.
@@ -748,6 +751,7 @@ impl BoardModel {
             Some(ActiveModal::Cleanup(prompt)) => prompt.follow = true,
             Some(ActiveModal::Dispatch(prompt)) => prompt.follow = true,
             Some(ActiveModal::LaunchCard(prompt)) => prompt.follow = true,
+            Some(ActiveModal::Sync(prompt)) => prompt.follow = true,
             _ => {}
         }
         if let Some(seat) = self.right_seat.as_deref_mut() {
@@ -778,6 +782,14 @@ impl BoardModel {
             intent,
             BoardIntent::CleanupRunSelected | BoardIntent::CleanupClickOption(_)
         );
+        let sync_key = match intent {
+            BoardIntent::SyncKeepMine => Some(SyncChoice::KeepMine),
+            BoardIntent::SyncKeepHome => Some(SyncChoice::KeepHome),
+            _ => None,
+        };
+        if let (Some(_), Some(ActiveModal::Sync(prompt))) = (sync_key, self.ui.modal.as_mut()) {
+            return prompt.resolve(intent, sync_key, now);
+        }
         if !selector && cleanup_key.is_none() && dispatch_key.is_none() {
             return Some(intent);
         }
@@ -801,6 +813,7 @@ impl BoardModel {
                 prompt.resolve(intent, dispatch_key, now)
             }
             Some(ActiveModal::LaunchCard(prompt)) if selector => prompt.resolve(intent, None, now),
+            Some(ActiveModal::Sync(prompt)) if selector => prompt.resolve(intent, None, now),
             _ => None,
         }
     }
@@ -817,7 +830,43 @@ impl BoardModel {
             Some(ActiveModal::LaunchCard(prompt)) => {
                 prompt.selector.enter(&prompt.options(), now).is_some()
             }
+            Some(ActiveModal::Sync(prompt)) => {
+                prompt.selector.enter(&prompt.options(), now).is_some()
+            }
             _ => false,
+        }
+    }
+
+    /// Open the sync card on the change that Home did not take. False when there is none.
+    pub fn open_sync_card(&mut self) -> bool {
+        let Some(trouble) = self.chrome.sync_trouble.clone() else {
+            return false;
+        };
+        self.cleanup_max_scroll.set(usize::MAX);
+        self.cleanup_layout.take();
+        self.close_help();
+        self.close_command_surface();
+        self.ui.modal = Some(ActiveModal::Sync(SyncPrompt::new(trouble)));
+        self.clear_message();
+        true
+    }
+
+    /// The sync card while it is up.
+    pub fn sync_card(&self) -> Option<&SyncPrompt> {
+        match self.ui.modal.as_ref() {
+            Some(ActiveModal::Sync(prompt)) => Some(prompt),
+            _ => None,
+        }
+    }
+
+    /// Close the sync card, and give back what it showed.
+    pub fn take_sync_card(&mut self) -> Option<SyncTrouble> {
+        match self.ui.modal.take() {
+            Some(ActiveModal::Sync(prompt)) => Some(prompt.trouble),
+            other => {
+                self.ui.modal = other;
+                None
+            }
         }
     }
 

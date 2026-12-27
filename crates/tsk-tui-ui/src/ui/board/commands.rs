@@ -65,6 +65,10 @@ impl BoardModel {
             ];
         }
         let mut commands = Vec::new();
+        // Only while there is something to settle.
+        if self.chrome.sync_trouble.is_some() {
+            commands.push(command("settle sync conflict…", BoardIntent::OpenSyncCard));
+        }
         if self.selected_id().is_some() {
             // the tail: set status x4, edit notes, change scope, assignment and optional
             // relaunch, then shared tail. No park / resume / link entries.

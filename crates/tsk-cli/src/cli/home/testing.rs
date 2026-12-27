@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::link::{Dial, Dialed, News};
 use super::{Client, Failure};
@@ -44,6 +44,8 @@ struct Inner {
     meanwhile: Mutex<Option<Meanwhile>>,
     /// Every request for a change that left the device, as it was written.
     changes: Mutex<Vec<String>>,
+    /// When each of them left.
+    changed_at: Mutex<Vec<Instant>>,
     /// All that any device sent here.
     heard: Mutex<Vec<u8>>,
     /// Requests for the board that are kept back, each with where it goes. `None` lets them pass.
@@ -86,6 +88,7 @@ impl TestHome {
             cut: Mutex::default(),
             meanwhile: Mutex::default(),
             changes: Mutex::default(),
+            changed_at: Mutex::default(),
             heard: Mutex::default(),
             held: Mutex::default(),
             passes: AtomicUsize::new(0),
@@ -138,6 +141,11 @@ impl TestHome {
 
     pub fn changes(&self) -> Vec<String> {
         lock(&self.0.changes).clone()
+    }
+
+    /// When each of [`Self::changes`] left the device.
+    pub fn changed_at(&self) -> Vec<Instant> {
+        lock(&self.0.changed_at).clone()
     }
 
     /// All that was ever sent here, as text.
@@ -318,8 +326,10 @@ impl Write for Writes {
         }
         lock(&self.home.0.heard).extend_from_slice(bytes);
         let text = String::from_utf8_lossy(bytes);
-        if text.contains("\"method\":\"change\"") {
+        let changes = ["change", "replay"].map(|method| format!("\"method\":\"{method}\""));
+        if changes.iter().any(|method| text.contains(method)) {
             lock(&self.home.0.changes).push(text.to_string());
+            lock(&self.home.0.changed_at).push(Instant::now());
             let meanwhile = lock(&self.home.0.meanwhile).take();
             if let Some(then) = meanwhile {
                 then();

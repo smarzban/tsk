@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
+use super::merge::TaskBase;
 use crate::device::Role;
 use crate::domain::{CheckState, EnvId, HumanStatus};
 use crate::transport::RpcError;
@@ -17,6 +18,10 @@ pub(crate) const MAX_CHANGES: usize = 256;
 
 /// The most entries of one list in a change, and the most checks and steps that are ticked at once.
 pub(crate) const MAX_ITEMS: usize = 256;
+
+/// The most entries of all lists together in the tasks that a change was made on. A task may have more
+/// of one than a change may name at once: its steps and replies come one by one, over months.
+pub(crate) const MAX_BASE_ITEMS: usize = 64 * MAX_CHANGES;
 
 /// Changes to make together: all of them in one save, or none.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30,6 +35,25 @@ pub(crate) struct Changes {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) expect: BTreeMap<Uuid, Uuid>,
     pub(crate) changes: Vec<Change>,
+}
+
+/// Changes that a device made while Home was away, sent once it is there again. The same one may
+/// come more than once, when its answer was lost: it is made once.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Replay {
+    pub(crate) operation_id: Uuid,
+    /// Its place among those of the device, which sends the oldest first.
+    pub(crate) seq: u64,
+    /// The board it was made on, and by which device. All three are proven by the link as well: a
+    /// change for any other board is never made on this one.
+    pub(crate) home_id: EnvId,
+    pub(crate) board_generation: Uuid,
+    pub(crate) device_id: Uuid,
+    /// The tasks that it changes, as they were before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) base: Vec<TaskBase>,
+    pub(crate) changes: Changes,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -415,6 +439,28 @@ impl Change {
         }
     }
 
+    /// What it is called when it cannot wait for Home. `None` for one that can: what it is made on
+    /// is then still the same thing, or is seen to be another.
+    pub(crate) fn cannot_wait(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Add(_)
+            | Self::Edit(_)
+            | Self::Status(_)
+            | Self::Steps(_)
+            | Self::Checks(_)
+            | Self::Artifact(_)
+            | Self::Reply(_)
+            | Self::EditReply(_)
+            | Self::DeleteReply(_)
+            | Self::Archive(_) => return None,
+            Self::Checkout(_) => "noting a checkout",
+            Self::Delete(_) => "a delete",
+            Self::ProjectTitle(_) | Self::ProjectArchive(_) => "a change to a project",
+            Self::HideAssignee(_) => "hiding a name",
+            Self::Undo(_) => "an undo",
+        })
+    }
+
     /// The least role that may make it, whatever the task. No role below `Worker` changes
     /// anything.
     fn needs(&self) -> Role {
@@ -560,7 +606,7 @@ impl Change {
     }
 }
 
-fn repeats<T: std::hash::Hash + Eq>(entries: impl IntoIterator<Item = T>) -> bool {
+pub(super) fn repeats<T: std::hash::Hash + Eq>(entries: impl IntoIterator<Item = T>) -> bool {
     let mut seen = HashSet::new();
     !entries.into_iter().all(|entry| seen.insert(entry))
 }
