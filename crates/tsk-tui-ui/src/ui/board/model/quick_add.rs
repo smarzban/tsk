@@ -42,7 +42,7 @@ impl QuickAddState {
             .and_then(|snapshot| snapshot.title_prefill.as_deref())
             .unwrap_or_default();
         let mut names = NameState::default();
-        names.keep_as_text(title);
+        names.keep_as_text(title, "");
         Self {
             title: seeded_draft(title),
             snapshot: Box::new(snapshot),

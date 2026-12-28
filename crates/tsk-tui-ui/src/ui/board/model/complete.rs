@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use crate::capture::QuickAddTokens;
 use crate::domain::{DomainState, EnvId, HumanStatus, TaskScope};
@@ -64,43 +65,60 @@ impl NameKind {
 pub struct Suggestion {
     /// The one word that goes into the line.
     word: String,
+    /// Another word that means the same: a titled project's folder, a task's bare number.
+    also: Option<String>,
     pub label: String,
     /// Dim text beside the label.
     pub detail: String,
-    /// The word and the label as they are searched.
-    lower: [String; 2],
+    /// All that is searched, in lower case.
+    lower: Vec<String>,
     /// The cells that the label and the detail take, two between them.
     pub width: usize,
 }
 
 impl Suggestion {
-    fn new(
-        word: impl Into<String>,
-        label: impl Into<String>,
-        detail: impl Into<String>,
-    ) -> Rc<Self> {
+    fn new(word: impl Into<String>, label: impl Into<String>, detail: impl Into<String>) -> Self {
         let (word, label, detail) = (word.into(), label.into(), detail.into());
         let label = terminal_text(&label);
         let detail = terminal_text(&detail);
         let gap = if detail.is_empty() { 0 } else { 2 };
-        Rc::new(Self {
-            lower: [word.to_lowercase(), label.to_lowercase()],
+        Self {
+            lower: vec![word.to_lowercase(), label.to_lowercase()],
             width: display_width(&label) + gap + display_width(&detail),
+            also: None,
             word,
             label,
             detail,
-        })
+        }
     }
 
-    /// `0` starts with the query, `1` holds it.
+    fn named(word: &str) -> Self {
+        Self::new(word, word, "")
+    }
+
+    fn also(mut self, word: Option<String>) -> Self {
+        self.lower.extend(word.as_deref().map(str::to_lowercase));
+        self.also = word;
+        self
+    }
+
+    fn is(&self, name: &str) -> bool {
+        let words = [Some(&self.word), self.also.as_ref()];
+        let mut words = words.into_iter().flatten();
+        words.any(|word| word.eq_ignore_ascii_case(name))
+    }
+
+    /// `0` is the query, `1` starts with it, `2` holds it.
     fn rank(&self, query: &str) -> Option<u8> {
-        if self.lower.iter().any(|text| text.starts_with(query)) {
+        if self.is(query) {
             Some(0)
+        } else if self.lower.iter().any(|text| text.starts_with(query)) {
+            Some(1)
         } else {
             self.lower
                 .iter()
                 .any(|text| text.contains(query))
-                .then_some(1)
+                .then_some(2)
         }
     }
 }
@@ -133,6 +151,16 @@ enum Mark {
 /// Where a base branch is looked up.
 type Place = (TaskScope, Option<EnvId>);
 
+#[derive(Debug, Clone)]
+enum Branches {
+    Listed(Suggestions),
+    /// Another machine was asked then, or git did not answer.
+    Awaited(Instant),
+}
+
+/// How long an unanswered look at the branches stands before the next key asks again.
+const ASK_AGAIN: Duration = Duration::from_secs(5);
+
 /// What the line remembers about its words while it is open.
 #[derive(Debug, Clone, Default)]
 pub(in crate::ui::board) struct NameState {
@@ -142,17 +170,19 @@ pub(in crate::ui::board) struct NameState {
     marks: BTreeMap<String, Mark>,
     /// The signed words that are tokens now, for the row above the line.
     pub(in crate::ui::board) tokens: Vec<String>,
-    /// Names are read once for a draft, branches once for each place. `None` is a machine that
-    /// was asked and has not answered.
-    known: RefCell<BTreeMap<NameKind, Suggestions>>,
-    branches: RefCell<Vec<(Place, Option<Suggestions>)>>,
+    /// Names are read once until the board changes, branches once for each place.
+    pub(super) known: RefCell<BTreeMap<NameKind, Suggestions>>,
+    branches: RefCell<Vec<(Place, Branches)>>,
 }
 
 impl NameState {
-    /// Keep every signed word of `text` in the title: nobody typed it here.
-    pub(in crate::ui::board) fn keep_as_text(&mut self, text: &str) {
-        let signed = |word: &&str| NameKind::of_signed(word).is_some();
-        let words = text.split_whitespace().filter(signed);
+    /// Keep the signed words of `text` in the title, unless `line` has them already: nobody
+    /// typed them here.
+    pub(in crate::ui::board) fn keep_as_text(&mut self, text: &str, line: &str) {
+        let pasted = |word: &&str| {
+            NameKind::of_signed(word).is_some() && !line.split_whitespace().any(|own| own == *word)
+        };
+        let words = text.split_whitespace().filter(pasted);
         self.marks
             .extend(words.map(|word| (word.to_string(), Mark::Text)));
     }
@@ -241,25 +271,55 @@ impl BoardModel {
             Some(Mark::Picked) if kind != NameKind::Base => return Some((kind, name.into())),
             _ => {}
         }
-        if kind == NameKind::Assignee && name.eq_ignore_ascii_case("me") {
+        if kind == NameKind::Assignee && crate::domain::is_owner_alias(name) {
             return Some((kind, crate::domain::OWNER.into()));
         }
-        // Git tells branches apart by case. No other name does.
-        let same = |known: &&Rc<Suggestion>| match kind {
-            NameKind::Base => known.word == name,
-            _ => known.word.eq_ignore_ascii_case(name),
+        let Some(known) = self.names_of(kind, domain) else {
+            // Nobody can say yet. As `!b` it is looked up at the save, which says so.
+            return Some((kind, name.into()));
         };
-        let known = self.names_of(kind, domain);
+        let same = |known: &&Rc<Suggestion>| match kind {
+            // Git tells branches apart by case.
+            NameKind::Base => known.word == name,
+            // `>5` is a comparison.
+            NameKind::After => known.word.eq_ignore_ascii_case(name),
+            _ => known.is(name),
+        };
         let known = known.iter().find(same)?;
         Some((kind, known.word.clone()))
     }
 
-    /// Open, narrow or close the list for the word at the cursor.
-    pub(in crate::ui::board) fn refresh_completion(&mut self, domain: &DomainState) {
-        if let Some(quick_add) = self.quick_add.as_mut() {
-            // A list closed with `Esc` stays so while the cursor is at its word.
-            let start = word_at_cursor(&quick_add.title).map(|(start, ..)| start);
-            quick_add.names.closed_at = quick_add.names.closed_at.filter(|at| Some(*at) == start);
+    /// Follow a change of the line, or only of its cursor: what its words mean, where its task
+    /// goes, and the list. The row above names where `Enter` saves, so a `!p` applies as it is
+    /// typed and goes with it. One that is not right yet leaves the last good place.
+    pub(in crate::ui::board) fn refresh_quick_add(&mut self, domain: &DomainState, edited: bool) {
+        let Some(quick_add) = self.quick_add.as_mut() else {
+            return;
+        };
+        let at_cursor = word_at_cursor(&quick_add.title);
+        let names = &mut quick_add.names;
+        let words: BTreeSet<&str> = quick_add.title.value().split_whitespace().collect();
+        names.marks.retain(|word, _| words.contains(word.as_str()));
+        match at_cursor {
+            // A word whose list was closed stays text while it grows.
+            Some((start, word, _)) if names.closed_at == Some(start) => {
+                if NameKind::of_signed(&word).is_some() {
+                    names.marks.insert(word, Mark::Text);
+                }
+            }
+            _ => names.closed_at = None,
+        }
+        if edited {
+            let default = quick_add.default.clone();
+            let (line, tokens) = self.without_signs(domain);
+            let lifted = self.lift_line(domain, &line);
+            if let Some(quick_add) = self.quick_add.as_mut() {
+                quick_add.names.tokens = tokens;
+                if let Ok(lifted) = lifted {
+                    quick_add.scope = lifted.scope.unwrap_or(default);
+                    quick_add.env = lifted.env;
+                }
+            }
         }
         let open = self.completion_at_cursor(domain);
         if let Some(quick_add) = self.quick_add.as_mut() {
@@ -267,6 +327,33 @@ impl BoardModel {
         }
     }
 
+    /// Take up the branches another machine listed since the line asked for them.
+    pub fn poll_quick_add_branches(&mut self, domain: &DomainState) {
+        let Some(quick_add) = self.quick_add.as_ref() else {
+            return;
+        };
+        let awaited = |(_, branches): &(Place, Branches)| matches!(branches, Branches::Awaited(_));
+        if !quick_add.names.branches.borrow().iter().any(awaited) {
+            return;
+        }
+        let place = self.named_place(domain);
+        let landed = matches!(
+            Repository::of(domain, &place.0, place.1.as_ref()),
+            Ok(Repository::There(there)) if self.linked_branches.known(&there).is_some()
+        );
+        let is_awaited = quick_add
+            .names
+            .branches
+            .borrow()
+            .iter()
+            .any(|entry| entry.0 == place && awaited(entry));
+        if landed && is_awaited {
+            self.refresh_quick_add(domain, true);
+            self.request_repaint();
+        }
+    }
+
+    /// The list for the word at the cursor.
     fn completion_at_cursor(&self, domain: &DomainState) -> Option<Completion> {
         let quick_add = self.quick_add.as_ref()?;
         let names = &quick_add.names;
@@ -297,7 +384,7 @@ impl BoardModel {
             _ => return None,
         };
         let query = query.to_lowercase();
-        let known = self.names_of(kind, domain);
+        let known = self.names_of(kind, domain)?;
         let mut ranked: Vec<(u8, &Rc<Suggestion>)> = known
             .iter()
             .filter_map(|row| Some((row.rank(&query)?, row)))
@@ -305,21 +392,21 @@ impl BoardModel {
         ranked.sort_by_key(|(rank, _)| *rank);
         let mut rows: Vec<Rc<Suggestion>> =
             ranked.into_iter().map(|(_, row)| row.clone()).collect();
-        let exact = |row: &Rc<Suggestion>| row.word.eq_ignore_ascii_case(&query);
-        // `!p atlas` is complete: `Tab` opens the details again.
-        if !signed && rows.len() == 1 && exact(&rows[0]) {
+        let complete = rows.first().is_some_and(|row| row.is(&query));
+        // `!p atlas` needs nothing more: `Tab` opens the details again.
+        if !signed && complete {
             return None;
         }
         // A new name has to be picked, or `#later` would leave the title.
         let new = match kind {
             NameKind::Thread => Some("new thread"),
-            NameKind::Assignee => Some("person"),
+            NameKind::Assignee if !crate::domain::is_owner_alias(&query) => Some("person"),
             _ => None,
         };
         let named = signed && query.starts_with(|first: char| first.is_ascii_alphabetic());
-        if let (true, true, Some(detail)) = (rows.is_empty(), named, new) {
+        if let (false, true, Some(detail)) = (complete, named, new) {
             if let Ok(name) = crate::domain::normalize_thread(&query) {
-                rows.push(Suggestion::new(name.clone(), name, detail));
+                rows.push(Rc::new(Suggestion::new(name.clone(), name, detail)));
             }
         }
         list(signed, rows)
@@ -332,23 +419,22 @@ impl BoardModel {
             .filter(|(kind, ..)| *kind != Some(NameKind::Environment) || self.env_choice(&[]))
             .map(|(_, token, sign, what)| {
                 let short = sign.map(|sign| format!("or {sign}")).unwrap_or_default();
-                Suggestion::new(*token, format!("{token} {what}"), short)
+                Rc::new(Suggestion::new(*token, format!("{token} {what}"), short))
             })
             .collect()
     }
 
-    fn names_of(&self, kind: NameKind, domain: &DomainState) -> Suggestions {
-        let Some(quick_add) = self.quick_add.as_ref() else {
-            return Rc::default();
-        };
+    /// The names of `kind`. `None` when nobody can say yet, which only branches have.
+    fn names_of(&self, kind: NameKind, domain: &DomainState) -> Option<Suggestions> {
+        let quick_add = self.quick_add.as_ref()?;
         if kind == NameKind::Base {
             return self.branches_of(domain, &quick_add.names);
         }
         if let Some(rows) = quick_add.names.known.borrow().get(&kind) {
-            return rows.clone();
+            return Some(rows.clone());
         }
         let scope = &quick_add.default;
-        let rows = Rc::new(match kind {
+        let rows = match kind {
             NameKind::Project => self.project_rows_to_name(domain),
             NameKind::Thread => self.thread_rows(scope),
             NameKind::Assignee => self.assignee_rows(),
@@ -358,53 +444,60 @@ impl BoardModel {
                 .keys()
                 .map(|env| domain.environment_name(env))
                 .filter(|name| one_word(name))
-                .map(|name| Suggestion::new(name, name, ""))
+                .map(Suggestion::named)
                 .collect(),
-        });
+        };
+        let rows: Suggestions = Rc::new(rows.into_iter().map(Rc::new).collect());
         let mut known = quick_add.names.known.borrow_mut();
         known.insert(kind, rows.clone());
-        rows
+        Some(rows)
     }
 
     /// The branches already on disk where the line's task will run, or as that machine last
-    /// listed them. One that has not is asked once.
-    fn branches_of(&self, domain: &DomainState, names: &NameState) -> Suggestions {
+    /// listed them.
+    fn branches_of(&self, domain: &DomainState, names: &NameState) -> Option<Suggestions> {
         if crate::scope::projects_elsewhere() {
-            return Rc::default();
+            return Some(Rc::default());
         }
         let place = self.named_place(domain);
         let mut read = names.branches.borrow_mut();
         let at = read.iter().position(|(known, _)| *known == place);
-        if let Some((_, Some(rows))) = at.map(|at| &read[at]) {
-            return rows.clone();
-        }
+        let asked = match at.map(|at| &read[at].1) {
+            Some(Branches::Listed(rows)) => return Some(rows.clone()),
+            Some(Branches::Awaited(since)) => since.elapsed() < ASK_AGAIN,
+            None => false,
+        };
         let branches = match Repository::of(domain, &place.0, place.1.as_ref()) {
+            Ok(Repository::Here(_)) if asked => None,
             Ok(Repository::Here(project)) => {
-                Some(crate::git_base::list_cached_branches(&project).unwrap_or_default())
+                let listed = crate::git_base::list_cached_branches(&project).ok();
+                // A plain folder has none. A repository that did not answer may have.
+                listed.or_else(|| (!project.join(".git").exists()).then(Vec::new))
             }
             Ok(Repository::There(there)) => {
                 let known = self.linked_branches.known(&there);
-                if known.is_none() && at.is_none() {
+                if known.is_none() && !asked {
                     self.linked_branches.ask(&there);
                 }
                 known.map(|known| known.names)
             }
             Err(_) => Some(Vec::new()),
         };
-        let rows = branches.map(|branches| {
+        let rows: Option<Suggestions> = branches.map(|branches| {
             // `!b` takes no word with a `#` in front.
-            let taken = branches.into_iter().filter(|name| !name.starts_with('#'));
-            Rc::new(
-                taken
-                    .map(|name| Suggestion::new(name.clone(), name, ""))
-                    .collect(),
-            )
+            let taken = branches.iter().filter(|name| !name.starts_with('#'));
+            Rc::new(taken.map(|name| Rc::new(Suggestion::named(name))).collect())
         });
+        let found = match &rows {
+            Some(rows) => Branches::Listed(rows.clone()),
+            None if asked => return None,
+            None => Branches::Awaited(Instant::now()),
+        };
         match at {
-            Some(at) => read[at].1 = rows.clone(),
-            None => read.push((place, rows.clone())),
+            Some(at) => read[at].1 = found,
+            None => read.push((place, found)),
         }
-        rows.unwrap_or_default()
+        rows
     }
 
     /// Where the line sends its task, also while another of its tokens is not right yet.
@@ -453,7 +546,7 @@ impl BoardModel {
     }
 
     /// Each project by the shortest word that means it alone.
-    fn project_rows_to_name(&self, domain: &DomainState) -> Vec<Rc<Suggestion>> {
+    fn project_rows_to_name(&self, domain: &DomainState) -> Vec<Suggestion> {
         let options: Vec<String> = self
             .project_options()
             .into_iter()
@@ -481,24 +574,25 @@ impl BoardModel {
                 let label = project_option_label(Path::new(path), &names);
                 let folder = crate::scope::project_basename(path);
                 let titled = |word: &str| domain.projects_with_title(word);
-                let word = if one_word(&label) && titled(&label) == [path] {
-                    label.as_str()
-                } else if one_word(folder)
-                    && folders.get(&folder.to_ascii_lowercase()) == Some(&1)
-                    && titled(folder).is_empty()
-                {
-                    folder
-                } else {
-                    Some(path.as_str()).filter(|path| one_word(path))?
-                };
+                let folder = Some(folder).filter(|folder| {
+                    one_word(folder)
+                        && folders.get(&folder.to_ascii_lowercase()) == Some(&1)
+                        && titled(folder).iter().all(|other| other == path)
+                });
+                let title =
+                    Some(label.as_str()).filter(|label| one_word(label) && titled(label) == [path]);
+                let word = title
+                    .or(folder)
+                    .or_else(|| Some(path.as_str()).filter(|path| one_word(path)))?;
                 let detail = if word == label { "" } else { word };
-                Some(Suggestion::new(word, label.as_str(), detail))
+                let also = folder.filter(|folder| *folder != word).map(str::to_string);
+                Some(Suggestion::new(word, label.as_str(), detail).also(also))
             })
             .collect()
     }
 
     /// The threads in use, those of the draft's own scope first.
-    fn thread_rows(&self, scope: &TaskScope) -> Vec<Rc<Suggestion>> {
+    fn thread_rows(&self, scope: &TaskScope) -> Vec<Suggestion> {
         let archived = self.archived_projects();
         let mut found: BTreeSet<(bool, &str)> = BTreeSet::new();
         for task in self.snapshot.tasks() {
@@ -513,20 +607,23 @@ impl BoardModel {
         found
             .into_iter()
             .filter(|(_, thread)| seen.insert(*thread))
-            .map(|(_, thread)| Suggestion::new(thread, thread, ""))
+            .map(|(_, thread)| Suggestion::named(thread))
             .collect()
     }
 
-    fn assignee_rows(&self) -> Vec<Rc<Suggestion>> {
+    fn assignee_rows(&self) -> Vec<Suggestion> {
         self.assignee_choices()
             .into_iter()
             .map(|assignee| {
-                let detail = if !assignee.is_person() {
-                    "agent"
-                } else if assignee.name == crate::domain::OWNER {
-                    ""
-                } else {
+                if assignee.name == crate::domain::OWNER {
+                    // As the board shows you.
+                    let shown = crate::domain::display_name(&assignee.name);
+                    return Suggestion::named(&shown).also(Some(assignee.name));
+                }
+                let detail = if assignee.is_person() {
                     "person"
+                } else {
+                    "agent"
                 };
                 Suggestion::new(assignee.name.clone(), assignee.name, detail)
             })
@@ -534,7 +631,7 @@ impl BoardModel {
     }
 
     /// The tasks a new one can wait for: those of the draft's own scope first, then the newest.
-    fn after_rows(&self, scope: &TaskScope) -> Vec<Rc<Suggestion>> {
+    fn after_rows(&self, scope: &TaskScope) -> Vec<Suggestion> {
         let mut tasks: Vec<_> = self
             .snapshot
             .tasks()
@@ -547,7 +644,8 @@ impl BoardModel {
             .filter_map(|task| {
                 let word = task.board_identifier()?;
                 let label = format!("{word} {}", task.title);
-                Some(Suggestion::new(word, label, ""))
+                let number = task.number.map(|number| number.to_string());
+                Some(Suggestion::new(word, label, "").also(number))
             })
             .collect()
     }
@@ -571,7 +669,7 @@ impl BoardModel {
         self.quick_add_completion().is_some_and(|open| open.moved)
     }
 
-    /// `Esc` with the list open: close it, and keep a signed word as text. `false` without one.
+    /// `Esc` with the list open: close it. A word with a sign then stays text. `false` without one.
     pub(in crate::ui::board) fn close_completion(&mut self) -> bool {
         let Some(quick_add) = self.quick_add.as_mut() else {
             return false;
@@ -580,11 +678,6 @@ impl BoardModel {
             return false;
         };
         quick_add.names.closed_at = Some(open.start);
-        if open.signed {
-            if let Some((_, word, _)) = word_at_cursor(&quick_add.title) {
-                quick_add.names.marks.insert(word, Mark::Text);
-            }
-        }
         true
     }
 

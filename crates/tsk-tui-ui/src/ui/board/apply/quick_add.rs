@@ -19,22 +19,25 @@ pub(super) fn apply_quick_add(
     // The open list of names takes these keys before the line does.
     let picked = match intent {
         BoardIntent::ExpandQuickAdd => model.pick_completion(None),
-        BoardIntent::QuickAddSave if model.completion_takes_enter() => model.pick_completion(None),
+        BoardIntent::QuickAddSave | BoardIntent::QuickAddSaveNext
+            if model.completion_takes_enter() =>
+        {
+            model.pick_completion(None)
+        }
         BoardIntent::QuickAddCompleteAt(index) => model.pick_completion(Some(index)),
         BoardIntent::QuickAddCompleteNext | BoardIntent::QuickAddCompletePrev => {
             model.move_completion(intent == BoardIntent::QuickAddCompleteNext);
             return Ok(ArmResult::Handled(IntentOutcome::None));
         }
         BoardIntent::CancelQuickAdd if model.close_completion() => {
-            refresh_quick_add_scope(model, domain);
+            model.refresh_quick_add(domain, true);
             return Ok(ArmResult::Handled(IntentOutcome::None));
         }
         _ => false,
     };
     if picked {
         model.invalidate_quick_add_stash();
-        refresh_quick_add_scope(model, domain);
-        model.refresh_completion(domain);
+        model.refresh_quick_add(domain, true);
         model.clear_message();
         return Ok(ArmResult::Handled(IntentOutcome::None));
     }
@@ -44,8 +47,10 @@ pub(super) fn apply_quick_add(
     };
     let before = line(model);
     let applied = apply_to_line(domain, model, intent, snapshot)?;
-    if before.is_some() && line(model) != before {
-        model.refresh_completion(domain);
+    if let (Some(before), Some(after)) = (before, line(model)) {
+        if before != after {
+            model.refresh_quick_add(domain, before.0 != after.0);
+        }
     }
     Ok(applied)
 }
@@ -93,7 +98,6 @@ fn apply_to_line(
             model.invalidate_quick_add_stash();
             if let Some(quick_add) = model.quick_add.as_mut() {
                 quick_add.title.insert_char(character);
-                refresh_quick_add_scope(model, domain);
                 model.clear_message();
             }
             Ok(ArmResult::Handled(IntentOutcome::None))
@@ -101,9 +105,8 @@ fn apply_to_line(
         BoardIntent::QuickAddInsertText(text) => {
             model.invalidate_quick_add_stash();
             if let Some(quick_add) = model.quick_add.as_mut() {
-                quick_add.names.keep_as_text(&text);
+                quick_add.names.keep_as_text(&text, quick_add.title.value());
                 quick_add.title.insert_text(&flatten_line_breaks(&text));
-                refresh_quick_add_scope(model, domain);
                 model.clear_message();
             }
             Ok(ArmResult::Handled(IntentOutcome::None))
@@ -112,7 +115,6 @@ fn apply_to_line(
             model.invalidate_quick_add_stash();
             if let Some(quick_add) = model.quick_add.as_mut() {
                 quick_add.title.backspace();
-                refresh_quick_add_scope(model, domain);
                 model.clear_message();
             }
             Ok(ArmResult::Handled(IntentOutcome::None))
@@ -131,7 +133,6 @@ fn apply_to_line(
                     }
                     _ => quick_add.title.delete_to_line_end(),
                 }
-                refresh_quick_add_scope(model, domain);
                 model.clear_message();
             }
             Ok(ArmResult::Handled(IntentOutcome::None))
@@ -140,7 +141,6 @@ fn apply_to_line(
             model.invalidate_quick_add_stash();
             if let Some(quick_add) = model.quick_add.as_mut() {
                 quick_add.title.delete_forward();
-                refresh_quick_add_scope(model, domain);
                 model.clear_message();
             }
             Ok(ArmResult::Handled(IntentOutcome::None))
@@ -223,7 +223,7 @@ fn apply_to_line(
             model.set_page(PageFocus::Field(CaptureField::Notes, FieldState::Edit));
             Ok(ArmResult::Handled(IntentOutcome::None))
         }
-        BoardIntent::CancelQuickAdd => {
+        BoardIntent::CancelQuickAdd | BoardIntent::QuickAddDiscard => {
             model.discard_quick_add();
             // A save+next acknowledgement has no free status row while the line is open.
             // Keep it for the restored board row when the user finally closes quick-add.
@@ -241,29 +241,6 @@ fn apply_to_line(
         ))
         .map(ArmResult::Handled),
         other => Ok(ArmResult::Unhandled(other)),
-    }
-}
-
-/// Keep the quick-add line's visible destination truthful while `!p` tokens are typed.
-///
-/// The row names where Enter will save (`Add to desk` / `Add to <project>`), so every
-/// buffer change re-lifts the tokens: an override applies the moment it is typed and
-/// reverts the moment it is deleted. An invalid `!p` leaves the last good destination
-/// painted; the save itself refuses with the same words.
-pub(super) fn refresh_quick_add_scope(model: &mut BoardModel, domain: &DomainState) {
-    let Some(quick_add) = model.quick_add.as_ref() else {
-        return;
-    };
-    let default = quick_add.default.clone();
-    let (line, tokens) = model.without_signs(domain);
-    let lifted = model.lift_line(domain, &line);
-    let Some(quick_add) = model.quick_add.as_mut() else {
-        return;
-    };
-    quick_add.names.tokens = tokens;
-    if let Ok(lifted) = lifted {
-        quick_add.scope = lifted.scope.unwrap_or(default);
-        quick_add.env = lifted.env;
     }
 }
 

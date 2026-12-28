@@ -518,6 +518,8 @@ pub enum QueueHitTarget {
     QuickAddInput,
     /// One row of the list of names over the quick-add line.
     QuickAddSuggestion(usize),
+    /// The frame of that list. A click there does nothing.
+    QuickAddList,
     Task(Uuid),
     /// Dim presentation-only identifier on a persisted task.
     TaskNumber(Uuid),

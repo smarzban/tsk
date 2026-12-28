@@ -1,4 +1,5 @@
-//! The list of names over the quick-add line, right above the word it completes.
+//! The list of names over the quick-add line, above the word it completes and the row that says
+//! where the task goes, or why it was not saved.
 
 use std::rc::Rc;
 
@@ -71,7 +72,7 @@ pub(super) fn paint_completion(
             style_dim(),
         )]
     };
-    hits.push(QueueHitTarget::ModalChrome, put(top, edge("┌", "", "┐")));
+    hits.push(QueueHitTarget::QuickAddList, put(top, edge("┌", "", "┐")));
     for (at, row) in list.rows.iter().enumerate().skip(scroll).take(rows) {
         let (marker, style) = if at == selected {
             ("▸ ", style_bold())
@@ -90,7 +91,7 @@ pub(super) fn paint_completion(
             vec![
                 Span::styled("│", style_dim()),
                 Span::styled(format!("{marker}{label}"), style),
-                Span::styled(" ".repeat(inner - 3 - used), style_plain()),
+                Span::styled(" ".repeat((inner - 3).saturating_sub(used)), style_plain()),
                 Span::styled(detail, style_dim()),
                 Span::styled(" │", style_dim()),
             ],
@@ -98,7 +99,7 @@ pub(super) fn paint_completion(
         hits.push(QueueHitTarget::QuickAddSuggestion(at), area);
     }
     hits.push(
-        QueueHitTarget::ModalChrome,
+        QueueHitTarget::QuickAddList,
         put(bottom - 1, edge("└", &count, "┘")),
     );
 }

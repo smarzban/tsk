@@ -78,7 +78,8 @@ Five tokens also have a one-sign form:
 
 - A sign counts only for a name the board knows, or for one you pick from the [list](#name-list). Any other word stays in the title, such as `#123` or `@someone`.
 - The row above the line names the signs that count, such as `add to atlas · #auth · @reviewer`.
-- Pasted signs stay in the title.
+- Pasted signs stay in the title, unless the line has the same word as a token already.
+- `=main` for a project on another machine is looked up there, as `!b main` is. Until it answers, the save asks you to try again.
 
 - Each token takes one word. Put a bare `!p`, `!t`, `!a`, `!e`, or `!b` at the end, or before another token or a `#word`, to clear that field.
 - Tokens leave the saved title, and the remaining words join with single spaces. A title is required.
@@ -97,14 +98,14 @@ A list of names opens over the line while you type a token or a sign. A lone `!`
 | --- | --- |
 | Put the marked name into the line | `Tab`, or click a name |
 | Move through the names | `↑` / `↓` |
-| Save as typed; after `↑` or `↓`, put the marked name into the line | `Enter` |
+| Save as typed; after `↑` or `↓`, put the marked name into the line | `Enter` or `shift+Enter` |
 | Close the list, and keep a word with a sign as text | `Esc` |
 
 - Typing narrows the list. Names that start with what you typed come first.
 - Up to 8 names show at once. A count such as `3/24` says there are more, and the list scrolls.
 - `>` and `!w` also search task titles.
 - A project goes in by its title, or by its folder name when the title has several words.
-- `#later` or `@dana`, a name the board does not know, offers a new thread or a person. Pick it to use it.
+- A name the board does not know, such as `#later` or `@dana`, is offered last as a new thread or a person. Pick it to use it.
 - Branches come from the disk, without fetching.
 
 ## Thread names

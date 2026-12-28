@@ -99,7 +99,7 @@ pub(super) fn paint_footer(
                 QueueOverlay::QuickAdd { completion, .. } => {
                     hits.push(QueueHitTarget::QuickAddInput, Rect::new(0, row, width, 1));
                     if let Some(list) = completion {
-                        let bottom = row.saturating_sub(input.above_rows.len() as u16);
+                        let bottom = row.saturating_sub((input.above_rows.len() as u16).max(1));
                         paint_completion(frame, surface, bottom, width, list, hits);
                     }
                 }

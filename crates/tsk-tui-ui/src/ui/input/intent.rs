@@ -229,6 +229,9 @@ pub enum BoardIntent {
     QuickAddCompleteAt(usize),
     ExpandQuickAdd,
     CancelQuickAdd,
+    /// A click outside the line while its list of names is open: discard the draft, as such a
+    /// click does without one.
+    QuickAddDiscard,
     /// A list click while quick-add is open discards the draft, then selects its row.
     QuickAddSelectIndex(usize),
     OpenCapture,
