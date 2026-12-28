@@ -214,9 +214,9 @@ fn commit_of(project: &Path, reference: &str, row: Option<&RefRow>) -> Result<St
     }
 }
 
-/// Whether the repository has any remote. When Git cannot answer, yes: most have one.
-pub(crate) fn has_remote(project: &Path) -> bool {
-    git_output(project, &["remote"]).map_or(true, |names| !names.is_empty())
+/// Whether the repository has any remote.
+pub(crate) fn has_remote(project: &Path) -> Result<bool, String> {
+    git_output(project, &["remote"]).map(|names| !names.is_empty())
 }
 
 /// The configured remotes, listed once per resolution and only when a name needs them.
@@ -1542,15 +1542,19 @@ mod tests {
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&root).unwrap();
-        assert!(has_remote(&root), "Git cannot answer outside a repository");
-        git(&root, &["init", "-q"]);
-        assert!(!has_remote(&root));
+        let repos = Repos {
+            local: root.clone(),
+            root,
+        };
+        let root = &repos.local;
+        assert!(has_remote(root).is_err(), "outside a repository");
+        git(root, &["init", "-q"]);
+        assert_eq!(has_remote(root), Ok(false));
         git(
-            &root,
+            root,
             &["remote", "add", "fork", "https://example.com/a/app.git"],
         );
-        assert!(has_remote(&root), "any name counts");
-        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(has_remote(root), Ok(true), "any name counts");
     }
 
     /// A clone whose remote default then moves to `trunk`, unseen by the clone.

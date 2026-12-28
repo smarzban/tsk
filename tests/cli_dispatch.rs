@@ -1140,10 +1140,10 @@ fn windows_launcher_delivers_argv_and_env_verbatim_through_powershell() {
             branch: "tsk/t1",
             base: "main",
             artifacts: "",
-            has_remote: true,
         },
         None,
         None,
+        true,
     );
     let launcher = dir.join("launcher.ps1");
     fs::write(&launcher, rendered.powershell_script()).expect("launcher");
@@ -1185,10 +1185,10 @@ fn run_windows_launcher(
             branch: "tsk/t1",
             base: "main",
             artifacts: "",
-            has_remote: true,
         },
         None,
         None,
+        true,
     );
     let launcher = dir.join(format!(
         "launcher-{}.ps1",

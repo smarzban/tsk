@@ -522,10 +522,10 @@ pub fn preview_prompt(
             worktree: &worktree,
             branch: &branch,
             base: &base,
-            has_remote,
         },
         settings,
         Some(&dispatch_settings),
+        has_remote,
     );
     let mut env_names = rendered.env.keys().cloned().collect::<Vec<_>>();
     env_names.push(crate::domain::AGENT_ENV.to_string());

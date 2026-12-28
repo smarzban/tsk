@@ -455,7 +455,6 @@ pub fn launch_reviewer_with_host(
             worktree: &eligible.record.worktree,
             branch: &eligible.record.branch,
             base: base.unwrap_or_default(),
-            has_remote: true,
         },
         &hand_back_on,
     );

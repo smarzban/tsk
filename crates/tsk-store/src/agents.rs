@@ -112,9 +112,8 @@ pub const STARTER_CONFIG: &str = r##"# tsk configuration
 #   command. Exit 3 is unsure: read the task before you retry.
 # =============================================================================
 
-# In a repository without a Git remote, or with `pull_request = "off"` (see
-# `[dispatch]` below), line 4 asks for commits on {branch} only: no push and
-# no pull request.
+# Without a pull request (`pull_request` in `[dispatch]` below), line 4 asks for
+# commits on {branch} only, and no push.
 
 # `tsk dispatch T12 --show-prompt` shows exactly what an agent gets.
 
@@ -411,9 +410,9 @@ pub const DEFAULT_PROMPT: &str = "You were dispatched to T{number} ({title}) in 
 
 These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a refusal: fix the cause it names. Exit 2 saved nothing: fix the command. Exit 3 is unsure: read the task before you retry.";
 
-/// The line of [`DEFAULT_PROMPT`] that asks for a pull request, and what stands there without one.
-const PULL_REQUEST_STEP: &str = "4. Push and open a pull request into {base}, unless the lines after this list say otherwise. Never merge it.";
-const COMMIT_ONLY_STEP: &str = "4. Commit your work on {branch}. Do not push it or open a pull request, unless the lines after this list say otherwise. Never merge it.";
+/// What [`DEFAULT_PROMPT`] says of a pull request, and what stands there without one.
+const ASK_PULL_REQUEST: &str = "Push and open a pull request into {base}";
+const ASK_COMMIT_ONLY: &str = "Commit your work on {branch}. Do not push it or open a pull request";
 
 /// Whether the default prompt asks for a pull request: `pull_request` in `[dispatch]` and
 /// `[project."<path>"]`.
@@ -426,14 +425,11 @@ pub enum PullRequestMode {
 }
 
 impl PullRequestMode {
-    /// The `pull_request` of one table, `None` when it has none.
-    fn from_table(table: &dyn TableLike) -> Result<Option<Self>, String> {
-        match table.get("pull_request").map(|item| item.as_str()) {
-            None => Ok(None),
-            Some(Some("auto")) => Ok(Some(Self::Auto)),
-            Some(Some("off")) => Ok(Some(Self::Off)),
-            Some(Some(other)) => Err(format!("pull_request {other:?} is not auto or off")),
-            Some(None) => Err("pull_request must be a string".into()),
+    fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "auto" => Ok(Self::Auto),
+            "off" => Ok(Self::Off),
+            other => Err(format!("pull_request {other:?} is not auto or off")),
         }
     }
 }
@@ -832,22 +828,23 @@ impl ProjectSettings {
 
 impl AgentProfile {
     /// Substitute this profile for one task, applying the project and `[dispatch]` layers.
+    /// `has_remote` says whether the repository has a Git remote a pull request could go to.
     pub fn render(
         &self,
         context: &RenderContext<'_>,
         project: Option<&ProjectSettings>,
         dispatch: Option<&DispatchSettings>,
+        has_remote: bool,
     ) -> RenderedLaunch {
         let on = project.map_or(crate::domain::OWNER, ProjectSettings::on);
         let mode = project
             .and_then(|project| project.pull_request)
             .or_else(|| dispatch.and_then(|dispatch| dispatch.pull_request))
             .unwrap_or_default();
-        let default = match mode {
-            PullRequestMode::Auto if context.has_remote => DEFAULT_PROMPT.to_string(),
-            PullRequestMode::Auto | PullRequestMode::Off => {
-                DEFAULT_PROMPT.replace(PULL_REQUEST_STEP, COMMIT_ONLY_STEP)
-            }
+        let default = if has_remote && mode == PullRequestMode::Auto {
+            DEFAULT_PROMPT.to_string()
+        } else {
+            DEFAULT_PROMPT.replace(ASK_PULL_REQUEST, ASK_COMMIT_ONLY)
         };
         let base = self
             .prompt
@@ -903,9 +900,6 @@ pub struct RenderContext<'a> {
     pub worktree: &'a str,
     pub branch: &'a str,
     pub base: &'a str,
-    /// Whether the repository has a Git remote to push to. Not a placeholder: it only picks the
-    /// default prompt's pull request line.
-    pub has_remote: bool,
 }
 
 /// Fully substituted values ready for a launcher.
@@ -1373,7 +1367,9 @@ impl DispatchSettings {
                 if prompt.is_some() && prompt_append.is_some() {
                     return Err(invalid(PROMPT_AND_APPEND_CONFLICT.into()));
                 }
-                let pull_request = PullRequestMode::from_table(table).map_err(invalid)?;
+                let pull_request = string("pull_request")?
+                    .map(|value| PullRequestMode::parse(&value).map_err(invalid))
+                    .transpose()?;
                 (worktrees, prompt, prompt_append, pull_request)
             }
         };
@@ -1703,8 +1699,9 @@ fn parse_projects(
             if prompt.is_some() && prompt_append.is_some() {
                 return Err(refuse(PROMPT_AND_APPEND_CONFLICT));
             }
-            let pull_request =
-                PullRequestMode::from_table(table).map_err(|message| refuse(&message))?;
+            let pull_request = string("pull_request")?
+                .map(|value| PullRequestMode::parse(&value).map_err(|message| refuse(&message)))
+                .transpose()?;
             Ok((
                 path.to_string(),
                 ProjectSettings {
@@ -1912,7 +1909,6 @@ mod tests {
             worktree: "/tmp/tsk-t101",
             branch: "tsk/t101-load-profiles",
             base: "dispatch",
-            has_remote: true,
         }
     }
 
@@ -1922,7 +1918,7 @@ mod tests {
         let rendered = profiles
             .get("builder")
             .unwrap()
-            .render(&context(), None, None);
+            .render(&context(), None, None, true);
         assert_eq!(
             rendered.argv,
             vec!["echo", "dispatch", "Open the PR into dispatch"]
@@ -2347,7 +2343,7 @@ command = ["pi"]
             env: Default::default(),
         };
 
-        let rendered = profile.render(&context(), None, None);
+        let rendered = profile.render(&context(), None, None, true);
         assert_eq!(
             rendered.argv,
             [
@@ -2375,7 +2371,7 @@ command = ["pi"]
             env: Default::default(),
         };
 
-        let rendered = profile.render(&context(), None, None);
+        let rendered = profile.render(&context(), None, None, true);
         assert_eq!(
             rendered.argv,
             [
@@ -2394,7 +2390,7 @@ command = ["pi"]
             env: Default::default(),
         };
 
-        let rendered = profile.render(&context(), None, None);
+        let rendered = profile.render(&context(), None, None, true);
         assert_eq!(
             rendered.argv,
             ["pi", "--model", "opus", "Review T101: Load profiles"]
@@ -2411,7 +2407,7 @@ command = ["pi"]
             env: Default::default(),
         };
 
-        let rendered = profile.render(&context(), None, None);
+        let rendered = profile.render(&context(), None, None, true);
         assert_eq!(
             rendered.argv.last().expect("appended prompt"),
             "You were dispatched to T101 (Load profiles) in worktree /tmp/tsk-t101 on branch tsk/t101-load-profiles, based on dispatch. tsk sets its status on launch: do not start it yourself.
@@ -2443,7 +2439,7 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
             profiles
                 .get(name)
                 .expect("profile")
-                .render(&context(), project, None)
+                .render(&context(), project, None, true)
                 .argv
                 .pop()
                 .expect("prompt")
@@ -2469,7 +2465,7 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
         let desk = profiles
             .get("plain")
             .expect("plain")
-            .render(&context(), None, None);
+            .render(&context(), None, None, true);
         assert_eq!(desk.argv[1], "you");
         assert_eq!(
             desk.argv[2],
@@ -2492,13 +2488,11 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
             let document = ConfigDocument::parse(&config);
             let profiles = document.agent_profiles().expect("profiles");
             let dispatch = document.dispatch_settings().expect("dispatch");
-            let context = RenderContext {
-                has_remote,
-                ..context()
-            };
             let project = profiles.project(Path::new("/repos/app"));
             let profile = profiles.get("pi").expect("profile");
-            let mut argv = profile.render(&context, project, Some(&dispatch)).argv;
+            let mut argv = profile
+                .render(&context(), project, Some(&dispatch), has_remote)
+                .argv;
             argv.pop().expect("prompt")
         };
         let project = |mode: &str| format!("[project.\"/repos/app\"]\npull_request = \"{mode}\"\n");
@@ -2589,7 +2583,7 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
             profiles
                 .get("pi")
                 .expect("pi")
-                .render(&context(), project, Some(&dispatch))
+                .render(&context(), project, Some(&dispatch), true)
                 .argv
                 .pop()
                 .expect("prompt")
@@ -2963,7 +2957,7 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
             prompt_append: None,
             env: [("TSK_TEST_KEY".to_string(), "secret value".to_string())].into(),
         };
-        let rendered = profile.render(&RenderContext { title, ..context() }, None, None);
+        let rendered = profile.render(&RenderContext { title, ..context() }, None, None, true);
         let launchers = dir.path().join("launchers");
         fs::create_dir_all(&launchers).expect("launchers");
         let launcher = launchers.join("dispatch-w1.sh");
@@ -3080,7 +3074,7 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
             prompt_append: None,
             env: [("API_TOKEN".to_string(), "it's secret".to_string())].into(),
         };
-        let rendered = profile.render(&context(), None, None);
+        let rendered = profile.render(&context(), None, None, true);
         let script = rendered.shell_script("/state/launchers/dispatch-w1.sh");
         let (login, rest) = script.split_once("\nrm -f").expect("login stage");
         assert!(
@@ -3193,6 +3187,7 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
             },
             None,
             None,
+            true,
         );
         let script = rendered.powershell_script();
 
@@ -3444,7 +3439,7 @@ LITERAL = "{branch}"
             profiles
                 .get("implementer")
                 .expect("implementer")
-                .render(&context(), None, None);
+                .render(&context(), None, None, true);
         assert_eq!(rendered.env["PI_MODEL"], "anthropic/claude");
         assert_eq!(rendered.env["LITERAL"], "{branch}");
         let script = rendered.shell_script("/state/launchers/dispatch-w1.sh");

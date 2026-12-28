@@ -68,7 +68,7 @@ If the launch fails, the task stays unstarted with no dispatch, and the status r
 
 If Rex answers without naming the tab it opened, the worktree and branch stay, since the agent may run there. The next dispatch looks for that tab first.
 
-The agent's instructions come from the most specific `prompt` (profile, project, or `[dispatch]`), or the default prompt. The default asks for a pull request only when the repository has a Git remote, and you can [turn that off](/docs/storage/#pull-requests).
+The agent's instructions come from the most specific `prompt` (profile, project, or `[dispatch]`), or the default prompt. Whether the default asks for a pull request is [a setting](/docs/storage/#pull-requests).
 
 Any `prompt_append` lines from `[dispatch]`, the project, and the profile stack after it. Project settings can also name who reviews the work. See [prompt and placeholders](/docs/storage/#prompt-and-placeholders) and [project settings](/docs/storage/#project-settings). Run `tsk dispatch T12 --show-prompt` to preview the final prompt.
 

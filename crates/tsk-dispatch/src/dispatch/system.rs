@@ -276,7 +276,7 @@ impl DispatchHost for SystemDispatchHost {
     }
 
     fn has_remote(&mut self, project: &Path) -> bool {
-        crate::git_base::has_remote(project)
+        self.has_remote_impl(project)
     }
 
     fn claim_launch(

@@ -720,10 +720,10 @@ pub(super) fn launch_here(
             worktree: &worktree,
             branch: &branch,
             base: &short_base,
-            has_remote,
         },
         settings.as_ref(),
         Some(&dispatch_settings),
+        has_remote,
     );
     if let (Some(asked), Some(prompt)) = (&eligible.asked, rendered.argv.last_mut()) {
         prompt.push_str("\n\n");
