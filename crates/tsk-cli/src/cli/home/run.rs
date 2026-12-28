@@ -36,7 +36,7 @@ const VERBS: [&str; 13] = [
 ];
 
 /// The verbs that work on this machine's own agents, worktrees and files, or on the store itself.
-const HOME_ONLY: [&str; 5] = ["backup", "clean", "dispatch", "restore", "trash"];
+const HOME_ONLY: [&str; 6] = ["backup", "clean", "diff", "dispatch", "restore", "trash"];
 
 /// What `args` gives on a machine that was joined to a Home. `None` on any other, and for a
 /// command that has nothing to do with a board.

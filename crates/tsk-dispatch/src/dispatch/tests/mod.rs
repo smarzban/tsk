@@ -2,6 +2,7 @@
 
 mod claim;
 mod cleanup;
+mod diff;
 mod exec;
 mod herdr_restart;
 mod kit;

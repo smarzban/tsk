@@ -77,7 +77,7 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `approval` (what the owner signs), `artifact`, `block`, `due`, `env`, `events`, `handle`, `index`, `made`, `origin`, `project`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `device` (a paired device's role, and the secret type that never shows), `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
 | `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `repository` (a worktree's main checkout, and `origin`), `delivery`, `devices` (Home's `devices.json` and `pairing.json`, a device's `home.json`), `signing` (the owner's key), `runner` (what a machine that runs agents keeps, and the doors on Home), `backup/`, `agents` (`config.toml` profiles), `spool` (a device's `mirror.json`, `outbox.jsonl`, `aliases.json`, `refusal.json` and `retry.json`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
 | `crates/tsk-transport/src/` | the link to tsk on another machine: `frame` (JSON lines), `message` (hello, requests), `connection` (both ways at once, `heartbeat`), `child`, `ssh` (the one command line), `auth` (a device and its Home prove themselves), `upgrade/` (the link over HTTPS: `dial`, `listen`, `tls`, `head`) |
-| `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, `claim`, launch, `record`, launcher, naming, cleanup, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`, `exec/` for the machine an operation runs on, with the runner in `exec/server.rs` and the way to it in `exec/door.rs`), `git_base` |
+| `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, `claim`, launch, `record`, launcher, naming, cleanup, `diff`, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`, `exec/` for the machine an operation runs on, with the runner in `exec/server.rs` and the way to it in `exec/door.rs`), `git_base` |
 | `crates/tsk-cli/src/` | `cli/` (headless verbs, `context` for who runs one and where, `serve/` and `join` for paired devices, with `serve/rpc/` for what each role may ask, change and see and `serve/runner.rs` for a runner that is connected, `runner` and `approve` for agents on other machines, `home/` for the verbs on a device that has joined, with and without a link (`offline`), `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
 | `crates/tsk-tui-ui/src/` | `ui/` (`input/`, `mouse`, `render/`, `edit` re-exporting `tsk_domain::wrap`, `markdown`, `tier`, `board/` with `model/`, `apply/`, `draw/`, cards, commands, selector), `capture`, `linked_branches` (branches of joined machines), `save_recovery` |
 | `scripts/open-board.sh`, `scripts/open-capture.sh`, `scripts/*.ps1` | Herdr launchers for a source checkout's `herdr plugin link .`; `tsk setup herdr` registers the native flags instead |
@@ -374,7 +374,7 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   from the process.
 - `home.json` in the state directory is what makes a machine a joined device. With it no command and
   no board opens a store here, not even an empty one (`cli::home::joined` is asked first), and one
-  that cannot be read is an error. `backup`, `clean`, `dispatch`, `restore`, `trash` and
+  that cannot be read is an error. `backup`, `clean`, `diff`, `dispatch`, `restore`, `trash` and
   `list --deleted` refuse there.
 - A verb on a device is the verb of Home on a copy (`HomeSession`). `Made` is what it changed and
   `home/translate.rs` says it as typed changes. That file names every field of `Task`: a difference
@@ -763,6 +763,10 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - The dispatch record stays on the task through every later status change. `◉` is derived
   only from `record present && !record.cleaned && status == started`, never from agent or
   pane state.
+- `[diff] command` takes the same placeholders but `{on}`, and `{base_commit}` and `{agent_pane}`. A
+  diff saves nothing and reaches a pane only through a launcher, as a launch does.
+  `{agent_pane}` is the pane of the agent that the `dispatched` event names, checked by its name:
+  a diff tool sends review comments there, so another agent's pane counts as none.
 - Cleanup never deletes uncommitted work or a branch it cannot confirm is merged into the
   recorded base (a failed fetch keeps the branch), and only removes the recorded worktree
   (registered with git, matching the herdr entry's path, never the project root). It runs

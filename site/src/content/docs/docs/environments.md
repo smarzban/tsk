@@ -174,6 +174,7 @@ The commands and the board work as they do on Home. Every machine sees each chan
 | Command | Why |
 | --- | --- |
 | `tsk dispatch`, `tsk clean` | Home starts agents and cleans up after them |
+| `tsk diff` | It opens a worktree on Home |
 | `--again`, `--clean`, `--merge`, and `--send` on `tsk status`, and `--send` on `tsk reply` | They reach an agent or a pull request |
 | `tsk backup`, `tsk restore`, `tsk trash`, `tsk list --deleted` | They work on Home's own files |
 
@@ -183,6 +184,7 @@ On the board:
 - A reply or a send-back is saved, and the status row says its agent is not told. Send it from Home.
 - `ctrl+d` marks a task done without the cleanup card.
 - A file artifact opens only on the machine it is on.
+- `i` opens no diff. Open it on Home.
 - A [base branch](/docs/dispatch/#base-branch) you type is checked by the [runner](/docs/dispatch/#on-another-machine) of the task's machine. When none is connected, it is checked at the launch.
 
 An open board stays with the Home it was opened on. After `tsk join --replace`, open it again.

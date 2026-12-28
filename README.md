@@ -137,6 +137,7 @@ covers them all.
 | `ctrl+b` | Block a task with a reason, or unblock it back to ready |
 | `ctrl+r` | Send a task to review with what was done and what to check, or back to ready |
 | `ctrl+d` | Mark the selected task done |
+| `i` | Open a dispatched task's diff in your own diff tool |
 | `ctrl+u` | Undo the last change |
 | `@` | Assign a task to an agent, yourself, or a person |
 | `shift+M` | Enter or leave multi-select |

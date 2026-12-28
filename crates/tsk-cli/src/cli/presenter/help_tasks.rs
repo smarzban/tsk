@@ -1,7 +1,7 @@
 //! Help screens for task mutation commands.
 
 use super::help::{
-    exit_line, group, help, lines, HelpDoc, ARTIFACTS_USAGE, CHECKS_USAGE, CLEAN_USAGE,
+    exit_line, group, help, lines, HelpDoc, ARTIFACTS_USAGE, CHECKS_USAGE, CLEAN_USAGE, DIFF_USAGE,
     DISPATCH_USAGE, EDIT_USAGE, REPLY_USAGE, STATUS_USAGE, STEPS_USAGE,
 };
 use crate::cli::CliOutput;
@@ -258,6 +258,32 @@ pub fn dispatch_help() -> CliOutput {
             exit_line(
                 "task dispatched",
                 Some("dispatch refused, nothing persisted"),
+                true,
+            )
+        ),
+    })
+}
+
+pub fn diff_help() -> CliOutput {
+    help(HelpDoc {
+        usage: lines(DIFF_USAGE),
+        purpose: "Run your diff tool in a dispatched task's worktree, in this terminal. The tool is [diff] command in config.toml. Nothing on the task changes.".into(),
+        groups: vec![
+            group("Arguments", &[("<task>", "a task number, L- name or UUID")]),
+            group("Options", &[("--state-dir <dir>", "use another board store")]),
+        ],
+        examples: vec!["tsk diff T12".into()],
+        refusals: vec![
+            "unknown-task, soft-deleted-task, not-dispatched, already-cleaned".into(),
+            "other-machine, worktree-missing, no-base-commit".into(),
+            "no-diff-command, diff-config, program-not-found".into(),
+            "diff-failed: the tool ended with an error".into(),
+        ],
+        exit: format!(
+            "{} (code store-error)",
+            exit_line(
+                "the tool ran and ended well",
+                Some("refused, or the tool failed"),
                 true,
             )
         ),

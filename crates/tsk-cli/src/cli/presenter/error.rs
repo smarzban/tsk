@@ -1,7 +1,7 @@
 //! Usage error, refusal, and hint formatters for CLI commands.
 
 use super::help::{
-    ADD_USAGE, ARTIFACTS_USAGE, BACKUP_USAGE, CAPTURE_USAGE, CHECKS_USAGE, CLEAN_USAGE,
+    ADD_USAGE, ARTIFACTS_USAGE, BACKUP_USAGE, CAPTURE_USAGE, CHECKS_USAGE, CLEAN_USAGE, DIFF_USAGE,
     DISPATCH_USAGE, EDIT_USAGE, GUIDE_USAGE, LIST_USAGE, PROJECT_USAGE, REPLY_USAGE, RESTORE_USAGE,
     STATUS_USAGE, STEPS_USAGE, TRASH_USAGE, WATCH_USAGE,
 };
@@ -18,7 +18,7 @@ use crate::cli::status::StatusError;
 use crate::cli::steps::StepsError;
 use crate::cli::trash::TrashCliError;
 use crate::cli::CliOutput;
-use crate::dispatch::{CleanupError, DispatchError};
+use crate::dispatch::{CleanupError, DiffError, DispatchError};
 use crate::domain::ArtifactError;
 use crate::text::terminal_text;
 
@@ -172,6 +172,15 @@ pub fn clean_rejected(error: CleanupError, task: TaskAddress) -> CliOutput {
         other => other.to_string(),
     };
     verb_rejected("clean", error.code(), store, &detail)
+}
+
+pub fn diff_usage(reason: &str) -> CliOutput {
+    usage_error("diff", reason, DIFF_USAGE)
+}
+
+pub fn diff_rejected(error: DiffError, task: TaskAddress) -> CliOutput {
+    let store = matches!(error, DiffError::Store(_));
+    verb_rejected("diff", error.code(), store, &error.message(&task.display()))
 }
 
 /// A dispatch or cleanup refusal: exit 3 when the store failed, 1 otherwise.

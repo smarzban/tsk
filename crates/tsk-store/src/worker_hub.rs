@@ -36,6 +36,8 @@ pub enum WorkerEvent {
     Reply,
     /// A reviewer launch finished (or failed).
     ReviewLaunch,
+    /// A task's diff opened beside the board (or failed to).
+    Diff,
     /// The release check finished.
     UpdateCheck,
     /// A newer copy of a board that is on another machine.

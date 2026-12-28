@@ -84,7 +84,7 @@ A board that was already open still holds your tasks: its next save writes `tsk.
 
 ## Configuration
 
-`config.toml` in the state directory holds agent profiles, project settings, the worktree location, the merge method, board defaults, [runner settings](#runner-settings), and [backup targets](#settings).
+`config.toml` in the state directory holds agent profiles, project settings, the worktree location, the merge method, the [diff tool](#diff-tool), board defaults, [runner settings](#runner-settings), and [backup targets](#settings).
 
 - The first full board open writes a starter file when none exists. It lists every setting of that version with its options and default, and holds commented examples that take effect only when you uncomment them.
 - `tsk backup setup` and `tsk backup add` also create the file when they have an entry to write. Quick capture, setup, and every other command never do. tsk never replaces an existing file, even an empty one.
@@ -243,6 +243,26 @@ prompt_append = "Skip opening a pull request until tests pass."
 method = "squash"   # "merge" (the default), "squash", or "rebase"
 ```
 
+### Diff tool
+
+The `[diff]` table names the program that [`i`](/docs/task-page/#review-the-diff) and [`tsk diff`](/docs/cli/#diff) run in a task's worktree:
+
+```toml
+[diff]
+command = ["lumiere", "diff", "{base_commit}...-", "--agent-target={agent_pane}"]
+# or: ["leaf", "diff", "--base", "{base_commit}"]
+```
+
+`command` is the program and its arguments, run without a shell. The program must be on the `PATH` tsk runs with, or be a path. A relative path starts at the worktree. It takes the [placeholders](#prompt-and-placeholders) of a prompt except `{on}`, and two more:
+
+| Placeholder | Value |
+| --- | --- |
+| `{base_commit}` | The commit the task's branch started from |
+| `{agent_pane}` | The pane of the agent dispatched to the task: a Rex block or a Herdr pane. It is never a reviewer's pane |
+
+- When that agent is not running, tsk leaves out the argument with `{agent_pane}` and says so. For `"--to", "{agent_pane}"` it leaves out both.
+- After the branch is rebased or the base is merged into it, a diff from `{base_commit}` also shows the base's own new changes. `origin/{base}...` compares with the base branch instead.
+
 ### Board defaults
 
 The `[board]` table sets the initial [group and sort](/docs/board/#group-and-sort) layout, whether [live lines](/docs/board/#rows) show under rows, and the name the board calls you:
@@ -296,10 +316,11 @@ An unknown key or a bad value in one table never blocks the others. A file that 
 | Mistake | What happens |
 | --- | --- |
 | Unknown top-level key or table | Ignored, so a file written for a newer tsk still loads |
-| Unknown key inside `[agent.<name>]`, `[project."<path>"]`, `[dispatch]`, `[merge]`, `[board]`, `[runner]`, `[serve]`, or `[[backup]]` | That table is an error |
+| Unknown key inside `[agent.<name>]`, `[project."<path>"]`, `[dispatch]`, `[merge]`, `[diff]`, `[board]`, `[runner]`, `[serve]`, or `[[backup]]` | That table is an error |
 | Broken profile or `[project."<path>"]` | The board opens without profiles and shows the error on its status row. `tsk add` and `tsk edit` with an assignee exit 2 without saving |
 | Broken `[dispatch]`, any invalid `[project."<path>"]` `worktrees`, or a `worktrees` folder that puts worktrees inside the project | Only dispatch and `--show-prompt` refuse, with `agent-config`. The board, profiles, assignment, and cleanup still work |
 | Broken `[merge]` | Only merging refuses: the cleanup card says why, and the CLI refuses with `merge-config` |
+| Broken `[diff]` | Only opening a diff refuses: the status row says why, and the CLI refuses with `diff-config` |
 | Broken `[board]` | The board opens at the default layout and shows the error on its status row. A bad `me` leaves the layout alone and names you `you` |
 | Broken `[runner]` or `[serve]` | This machine launches nothing for its board, and `tsk runner status` exits 3 with the error |
 | Broken `[[backup]]` | No backup runs. Every full board open shows `backup off:` and the error on its status row. `tsk backup`, `tsk backup list`, and `tsk restore` exit 1 with the error |

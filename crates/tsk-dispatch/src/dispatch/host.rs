@@ -60,6 +60,13 @@ impl HostKind {
         }
     }
 
+    /// The Herdr pane this process runs in (`HERDR_PANE_ID`), which a diff opens beside.
+    pub fn herdr_here() -> Option<String> {
+        std::env::var("HERDR_PANE_ID")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+    }
+
     /// The host named by `HERDR_ENV`, `REX_BLOCK`, and `REX_SESSION`. Rex 1.0.1 sets `REX_BLOCK`
     /// and no `REX_SESSION` in the terminals it opens; tsk reads either; `REX_SERVER` and
     /// `REX_BIN_DIR` can be exported from a profile, so they say nothing about this terminal.

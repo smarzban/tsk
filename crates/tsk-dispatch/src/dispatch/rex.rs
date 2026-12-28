@@ -248,6 +248,47 @@ pub fn replace_block(
     Ok((pane_id(session, &new_block), note))
 }
 
+/// The `session.new_split` request that opens a program the user asked for to the right of
+/// `anchor`: it takes focus, and the block closes once the program ends.
+pub fn beside_request(
+    session: &str,
+    anchor: &str,
+    label: &str,
+    cwd: &Path,
+    command: &[String],
+    path: &[String],
+) -> Value {
+    let mut request = replacement_request(session, anchor, label, cwd, command, path);
+    request["focus"] = json!(true);
+    request["layout"]["block"]["options"]["exit"]["on_completion"] = json!(true);
+    request
+}
+
+/// Open `command` in `cwd` beside the block tsk runs in: the new pane id.
+pub fn open_beside_here(
+    program: &Path,
+    here: &RexHere,
+    label: &str,
+    cwd: &Path,
+    command: &[String],
+) -> Result<String, String> {
+    let anchor = here
+        .block
+        .as_deref()
+        .ok_or("tsk does not know which Rex pane it runs in: REX_BLOCK is not set")?;
+    let session = here_session(program, here)?;
+    let request = beside_request(&session, anchor, label, cwd, command, &inherited_path());
+    let output = rex(
+        program,
+        &["api", "call", "session.new_split", &request.to_string()],
+    )?;
+    rex_json(output)?
+        .pointer("/block_ids/0")
+        .and_then(Value::as_str)
+        .map(|block| pane_id(&session, block))
+        .ok_or_else(|| "rex session.new_split named no new block".to_string())
+}
+
 /// Why [`open_beside`] has no new block to hand back.
 enum Split {
     /// Rex did not open a block.
@@ -459,6 +500,11 @@ pub fn inherited_path() -> Vec<String> {
 /// session, so both ride along as `<session>/<block>` (Rex ids hold no `/`).
 pub fn pane_id(session: &str, block: &str) -> String {
     format!("{session}/{block}")
+}
+
+/// The block of `pane` (`<session>/<block>`), which Rex finds in any session by its id alone.
+pub fn block_id(pane: &str) -> &str {
+    pane.rsplit_once('/').map_or(pane, |(_, block)| block)
 }
 
 fn split_pane(pane: &str) -> Result<(&str, &str), String> {

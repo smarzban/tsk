@@ -95,6 +95,7 @@ fn board_help_group(intent: &BoardIntent) -> HelpGroup {
         | BoardIntent::ToggleReview
         | BoardIntent::SoftDelete
         | BoardIntent::Undo
+        | BoardIntent::OpenDiff
         | BoardIntent::File => HelpGroup::TaskActions,
         BoardIntent::OpenCapture | BoardIntent::BeginEditTitle => HelpGroup::CreateEdit,
         BoardIntent::ToggleDoneDrawer

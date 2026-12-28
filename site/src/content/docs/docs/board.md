@@ -403,7 +403,7 @@ Press `:` on the board or a task page and type to find an action. Matching takes
 | Approve launch | The selected task needs your approval to launch, and no task is marked |
 | Settle sync conflict… | A change waits for you to settle it |
 | Set waiting on… | A task with an open block or review is selected or marked |
-| Dispatch again | A task with a dispatch record is selected |
+| Dispatch again, review diff | A task with a dispatch record is selected |
 | Chain marked tasks in order | Two or more tasks are marked |
 | Move step up, move step down | A task-page step is selected |
 | Retry save, cancel save | A save has failed |

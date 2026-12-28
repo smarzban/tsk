@@ -204,6 +204,16 @@ pub const STARTER_CONFIG: &str = r##"# tsk configuration
 # [merge]
 # method = "merge"
 
+# The diff tool that `i` on a task (or `tsk diff T12`) opens in the task's
+# worktree. tsk runs it without a shell and shows no diffs itself.
+#   command  the program and its arguments. Takes the placeholders above
+#            except {on}, and two more:
+#              {base_commit}  the commit the task's branch started from
+#              {agent_pane}   the pane of the agent that did the work. With no
+#                             agent running, tsk leaves that argument out
+# [diff]
+# command = ["git", "diff", "{base_commit}"]
+
 # Worktree location and global prompt defaults for every project dispatch.
 #   worktrees      an absolute path or one starting with `~`, outside every
 #                  project; the default is the `worktrees` folder beside this
@@ -570,6 +580,12 @@ impl ConfigDocument {
             .map_or_else(|| Ok(MergeMethod::default()), MergeMethod::from_table)
     }
 
+    /// `[diff]` settings.
+    pub fn diff_settings(&self) -> Result<DiffSettings, AgentLoadError> {
+        self.table()?
+            .map_or_else(|| Ok(DiffSettings::default()), DiffSettings::from_table)
+    }
+
     /// `[board]` layout defaults.
     pub fn board_defaults(&self) -> Result<BoardDefaults, AgentLoadError> {
         self.table()?
@@ -858,6 +874,21 @@ pub struct RenderContext<'a> {
     pub base: &'a str,
 }
 
+impl<'a> RenderContext<'a> {
+    fn replacements(&self, number: &'a str) -> [(&'static str, &'a str); 8] {
+        [
+            ("{number}", number),
+            ("{title}", self.title),
+            ("{notes}", self.notes),
+            ("{steps}", self.steps),
+            ("{artifacts}", self.artifacts),
+            ("{worktree}", self.worktree),
+            ("{branch}", self.branch),
+            ("{base}", self.base),
+        ]
+    }
+}
+
 /// Fully substituted values ready for a launcher.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedLaunch {
@@ -1039,6 +1070,33 @@ pub fn batch_only_program(
     }
 }
 
+/// The executable `program` names on Unix: searched on `path`, or taken from `cwd` when it holds
+/// a `/`. `None` when there is none.
+pub fn find_unix_program(
+    program: &str,
+    path: Option<&std::ffi::OsStr>,
+    cwd: &Path,
+) -> Option<PathBuf> {
+    if program.contains('/') {
+        return Some(cwd.join(program)).filter(|file| is_executable(file));
+    }
+    std::env::split_paths(path?)
+        .filter(|directory| directory.is_absolute())
+        .map(|directory| directory.join(program))
+        .find(|file| is_executable(file))
+}
+
+fn is_executable(file: &Path) -> bool {
+    let Ok(metadata) = fs::metadata(file) else {
+        return false;
+    };
+    #[cfg(unix)]
+    let runs = std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o111 != 0;
+    #[cfg(not(unix))]
+    let runs = true;
+    metadata.is_file() && runs
+}
+
 /// Why dispatch refuses a program that resolves only to `batch`: the launcher's own words.
 pub fn batch_only_refusal(program: &str, batch: &Path) -> String {
     format!(
@@ -1113,6 +1171,86 @@ impl MergeMethod {
             ))),
             Some(None) => Err(invalid("method must be a string".into())),
         }
+    }
+}
+
+/// `{agent_pane}` in `[diff] command`: the one placeholder that may have no value.
+const AGENT_PANE: &str = "{agent_pane}";
+const BASE_COMMIT: &str = "{base_commit}";
+
+/// The diff tool a task's worktree opens in: `[diff]` in `config.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DiffSettings {
+    /// The program and its arguments, with placeholders. Empty when none is configured.
+    pub command: Vec<String>,
+}
+
+impl DiffSettings {
+    /// Read `[diff]` from `<state_dir>/config.toml`. Only that table is validated.
+    pub fn load(state_dir: impl AsRef<Path>) -> Result<Self, AgentLoadError> {
+        ConfigDocument::read(state_dir).diff_settings()
+    }
+
+    fn from_table(document: &toml_edit::Table) -> Result<Self, AgentLoadError> {
+        let Some(item) = document.get("diff") else {
+            return Ok(Self::default());
+        };
+        let table = checked_table("[diff]", item, &["command"])?;
+        let refuse = || {
+            refused_table(
+                "[diff]",
+                "command must be a non-empty list of strings that starts with the program",
+            )
+        };
+        let command = table
+            .get("command")
+            .and_then(|item| item.as_array())
+            .ok_or_else(refuse)?
+            .iter()
+            .map(|value| value.as_str().map(str::to_string).ok_or_else(refuse))
+            .collect::<Result<Vec<_>, _>>()?;
+        match command.first() {
+            Some(program) if !program.trim().is_empty() && !program.contains('{') => {
+                Ok(Self { command })
+            }
+            _ => Err(refuse()),
+        }
+    }
+
+    pub fn uses_base_commit(&self) -> bool {
+        self.command.iter().any(|part| part.contains(BASE_COMMIT))
+    }
+
+    pub fn uses_agent_pane(&self) -> bool {
+        self.command.iter().any(|part| part.contains(AGENT_PANE))
+    }
+
+    /// The argv for one task. Without an `agent_pane`, an argument that names it is left out,
+    /// and so is the option right before it when the placeholder is an argument of its own.
+    pub fn render(
+        &self,
+        context: &RenderContext<'_>,
+        base_commit: &str,
+        agent_pane: Option<&str>,
+    ) -> Vec<String> {
+        let number = context.number.to_string();
+        let mut replacements = context.replacements(&number).to_vec();
+        replacements.push((BASE_COMMIT, base_commit));
+        replacements.push((AGENT_PANE, agent_pane.unwrap_or_default()));
+        let mut argv = Vec::with_capacity(self.command.len());
+        let mut last_is_option = false;
+        for part in &self.command {
+            if agent_pane.is_none() && part.contains(AGENT_PANE) {
+                if part == AGENT_PANE && last_is_option {
+                    argv.pop();
+                }
+                last_is_option = false;
+                continue;
+            }
+            last_is_option = part.starts_with('-') && !part.contains('=') && part != "--";
+            argv.push(substitute(part, &replacements));
+        }
+        argv
     }
 }
 
@@ -1680,17 +1818,13 @@ fn parse_review_on(value: &str) -> Result<Option<String>, String> {
 
 fn render_template(template: &str, context: &RenderContext<'_>, on: &str) -> String {
     let number = context.number.to_string();
-    let replacements = [
-        ("{number}", number.as_str()),
-        ("{title}", context.title),
-        ("{notes}", context.notes),
-        ("{steps}", context.steps),
-        ("{artifacts}", context.artifacts),
-        ("{worktree}", context.worktree),
-        ("{branch}", context.branch),
-        ("{base}", context.base),
-        ("{on}", on),
-    ];
+    let mut replacements = context.replacements(&number).to_vec();
+    replacements.push(("{on}", on));
+    substitute(template, &replacements)
+}
+
+/// Replace each placeholder of `template` once: a value is never read for placeholders.
+fn substitute(template: &str, replacements: &[(&str, &str)]) -> String {
     let mut rendered = String::with_capacity(template.len());
     let mut remaining = template;
     while !remaining.is_empty() {
@@ -1985,6 +2119,88 @@ command = ["pi"]
             );
             assert!(error.to_string().contains(needle), "{error}");
         }
+    }
+
+    #[test]
+    fn diff_settings_read_one_command_and_refuse_anything_else() {
+        let dir = TempDir::new("diff");
+        assert!(DiffSettings::load(dir.path()).unwrap().command.is_empty());
+        // A broken profile never blocks it.
+        dir.write("[diff]\ncommand = [\"leaf\", \"diff\"]\n[agent.x]\nprompt = 1\n");
+        assert_eq!(
+            DiffSettings::load(dir.path()).unwrap().command,
+            ["leaf", "diff"]
+        );
+        for (content, needle) in [
+            ("diff = 1\n", "must be a table"),
+            ("[diff]\ntool = [\"x\"]\n", "unknown key \"tool\""),
+            ("[diff]\n", "command must be"),
+            ("[diff]\ncommand = \"leaf\"\n", "command must be"),
+            ("[diff]\ncommand = []\n", "command must be"),
+            ("[diff]\ncommand = [\"x\", 1]\n", "command must be"),
+            ("[diff]\ncommand = [\"{title}\"]\n", "command must be"),
+        ] {
+            dir.write(content);
+            let error = DiffSettings::load(dir.path()).expect_err(content);
+            assert!(
+                error.to_string().starts_with("config.toml: [diff] "),
+                "{error}"
+            );
+            assert!(error.to_string().contains(needle), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_diff_command_leaves_out_an_agent_it_does_not_have() {
+        let context = RenderContext {
+            number: 12,
+            title: "{agent_pane} {base_commit}",
+            notes: "",
+            steps: "",
+            artifacts: "",
+            worktree: "/w",
+            branch: "tsk/t12",
+            base: "main",
+        };
+        let render = |command: &[&str], pane| {
+            let command = command.iter().map(|part| part.to_string()).collect();
+            DiffSettings { command }.render(&context, "abc", pane)
+        };
+        let command = [
+            "x",
+            "{base_commit}...-",
+            "{title}",
+            "--to={agent_pane}",
+            "z",
+        ];
+        // A value is never read for placeholders.
+        assert_eq!(
+            render(&command, Some("p1")),
+            ["x", "abc...-", "{agent_pane} {base_commit}", "--to=p1", "z"]
+        );
+        assert_eq!(
+            render(&command, None),
+            ["x", "abc...-", "{agent_pane} {base_commit}", "z"]
+        );
+        let apart = ["x", "--wrap", "--to", "{agent_pane}", "z"];
+        assert_eq!(
+            render(&apart, Some("p1")),
+            ["x", "--wrap", "--to", "p1", "z"]
+        );
+        assert_eq!(render(&apart, None), ["x", "--wrap", "z"]);
+        assert_eq!(render(&["x", "a", "{agent_pane}"], None), ["x", "a"]);
+        assert_eq!(render(&["x", "--", "{agent_pane}"], None), ["x", "--"]);
+    }
+
+    #[test]
+    fn starter_diff_example_parses_once_uncommented() {
+        let uncommented = STARTER_CONFIG
+            .replace("# [diff]", "[diff]")
+            .replace("# command = [\"git\"", "command = [\"git\"");
+        let settings = ConfigDocument::parse(&uncommented)
+            .diff_settings()
+            .expect("starter parses");
+        assert_eq!(settings.command, ["git", "diff", "{base_commit}"]);
     }
 
     #[test]

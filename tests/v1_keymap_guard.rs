@@ -55,6 +55,7 @@ fn normal_mode_keymap_equals_the_readme_and_queue_board_v1_set() {
         (KeyCode::Char('f'), BoardIntent::File, true),
         (KeyCode::Char('+'), BoardIntent::OpenCapture, false),
         (KeyCode::Char('d'), BoardIntent::ToggleDoneDrawer, false),
+        (KeyCode::Char('i'), BoardIntent::OpenDiff, false),
         (KeyCode::Char('g'), BoardIntent::OpenGroupPicker, false),
         (KeyCode::Char('s'), BoardIntent::OpenSortPicker, false),
         (KeyCode::Char('f'), BoardIntent::FoldGroup, false),
@@ -142,7 +143,7 @@ fn normal_mode_keymap_equals_the_readme_and_queue_board_v1_set() {
     assert_eq!(ctrl(KeyCode::Char('f')), Some(BoardIntent::File));
 
     // `z` was the drawer; it now hides the message lines under rows (documented above).
-    for retired in ['a', 'c', 'i', 'P', '1', '2', '3', '[', ']'] {
+    for retired in ['a', 'c', 'P', '1', '2', '3', '[', ']'] {
         assert_eq!(
             normal(KeyCode::Char(retired)),
             None,

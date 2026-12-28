@@ -111,6 +111,39 @@ pub fn parse_flag_dispatch(args: &[String]) -> Result<FlagDispatch, String> {
     Ok(parsed)
 }
 
+/// Parsed `diff` input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlagDiff {
+    pub task: Option<TaskAddress>,
+    pub state_dir: Option<PathBuf>,
+    pub help: bool,
+}
+
+pub fn parse_flag_diff(args: &[String]) -> Result<FlagDiff, String> {
+    let mut cursor = ArgCursor::for_verb(args, "diff")?;
+    let mut parsed = FlagDiff {
+        task: None,
+        state_dir: None,
+        help: false,
+    };
+    while let Some(flag) = cursor.peek() {
+        if let Some(dir) = cursor.take_state_dir()? {
+            parsed.state_dir = Some(dir);
+            continue;
+        }
+        match flag {
+            "--help" => parsed.help = true,
+            flag if flag.starts_with('-') => return Err(format!("unknown diff argument {flag}")),
+            value if parsed.task.is_some() => {
+                return Err(format!("unexpected diff argument {value}"))
+            }
+            value => parsed.task = Some(parse_task_address(value)?),
+        }
+        cursor.advance();
+    }
+    Ok(parsed)
+}
+
 /// Parsed `clean` input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlagClean {

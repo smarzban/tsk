@@ -360,6 +360,35 @@ impl SystemDispatchHost {
         Ok(pane_id)
     }
 
+    pub(super) fn open_pane_here_impl(
+        &mut self,
+        label: &str,
+        cwd: &Path,
+        command: Option<&[String]>,
+    ) -> Result<String, String> {
+        if self.rex() {
+            let command = command.ok_or("a Rex pane needs a command")?;
+            return rex::open_beside_here(&self.rex, &self.rex_here, label, cwd, command);
+        }
+        let anchor = self
+            .herdr_here
+            .as_deref()
+            .ok_or("tsk does not know which Herdr pane it runs in: HERDR_PANE_ID is not set")?;
+        let output = crate::process::output(
+            Command::new(&self.herdr)
+                .args(["pane", "split", anchor, "--direction", "right", "--cwd"])
+                .arg(cwd)
+                .arg("--focus"),
+            "herdr",
+            HERDR_CALL_TIMEOUT,
+        )?;
+        let pane = herdr_split_pane_id(&herdr_json(output)?)
+            .ok_or("herdr pane split response is missing pane_id")?;
+        // The label only names the pane for the person: the diff opens without one too.
+        let _ = herdr_label_pane_with(&self.herdr, &pane, label, HERDR_LABEL_TIMEOUT);
+        Ok(pane)
+    }
+
     pub(super) fn close_review_pane_impl(&mut self, pane_id: &str) -> Result<(), String> {
         if self.rex() {
             return rex::close_block(&self.rex, pane_id);

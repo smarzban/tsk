@@ -6,7 +6,7 @@ this file names things.
 ## CLI contract
 
 - **data command**: a verb that reads or writes the board: `add`, `list`, `status`, `edit`,
-  `steps`, `checks`, `artifacts`, `watch`, `reply`, `dispatch`, `approve`, `clean`, `archive`,
+  `steps`, `checks`, `artifacts`, `watch`, `reply`, `dispatch`, `approve`, `clean`, `diff`, `archive`,
   `unarchive`, `project`, `serve`, `join`, `sync`, `runner`, `trash`, `backup`, `restore`. Takes `--state-dir` and follows the exit contract.
 - **add command**: `tsk add`, which creates tasks without opening a TUI.
 - **list command**: `tsk list`, which prints tasks without changing them.
@@ -263,6 +263,8 @@ this file names things.
   when the task is completed. It never removes uncommitted work or a branch it cannot
   confirm is merged, by Git ancestry or, through `gh`, a pull request merged at exactly the
   branch tip.
+- **diff tool**: the program `[diff] command` names in `config.toml`. `i` or `tsk diff` runs it in a
+  dispatch's worktree. tsk draws no diff itself.
 - **merge (a task's PR)**: `m` on the cleanup card, or `--merge` on `tsk status T12 done`
   and `tsk clean T12`. Merges the task's open pull request through `gh` with the merge
   method, then completes and cleans up. tsk finds the pull request by branch name, stores

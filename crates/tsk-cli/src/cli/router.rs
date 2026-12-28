@@ -18,6 +18,7 @@ pub enum Surface {
     Dispatch,
     Approve,
     Clean,
+    Diff,
     Edit,
     Trash,
     Backup,
@@ -135,6 +136,7 @@ pub fn route<S: AsRef<str>>(
             "dispatch" => Surface::Dispatch,
             "approve" => Surface::Approve,
             "clean" => Surface::Clean,
+            "diff" => Surface::Diff,
             "edit" => Surface::Edit,
             "trash" => Surface::Trash,
             "backup" => Surface::Backup,
@@ -327,6 +329,11 @@ mod tests {
     #[test]
     fn clean_positional_selects_clean_surface() {
         assert_eq!(route(["tsk", "clean", "T3"], None), Surface::Clean);
+    }
+
+    #[test]
+    fn diff_positional_selects_diff_surface() {
+        assert_eq!(route(["tsk", "diff", "T3"], None), Surface::Diff);
     }
 
     #[test]
