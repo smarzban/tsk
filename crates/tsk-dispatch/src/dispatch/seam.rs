@@ -223,6 +223,10 @@ pub trait DispatchHost {
     fn tabs_named(&mut self, _agent: &str) -> Result<Vec<String>, String> {
         Ok(Vec::new())
     }
+    /// Whether `project` has a Git remote. A host that cannot tell says yes.
+    fn has_remote(&mut self, _project: &Path) -> bool {
+        true
+    }
     fn resolve_base(&mut self, _project: &Path) -> Result<String, String> {
         Err("dispatch base resolution is not supported".into())
     }

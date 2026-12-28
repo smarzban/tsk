@@ -112,6 +112,10 @@ pub const STARTER_CONFIG: &str = r##"# tsk configuration
 #   command. Exit 3 is unsure: read the task before you retry.
 # =============================================================================
 
+# In a repository without a Git remote, or with `pull_request = "off"` (see
+# `[dispatch]` below), line 4 asks for commits on {branch} only: no push and
+# no pull request.
+
 # `tsk dispatch T12 --show-prompt` shows exactly what an agent gets.
 
 # =============================================================================
@@ -187,6 +191,7 @@ pub const STARTER_CONFIG: &str = r##"# tsk configuration
 #                  project; setting it with `prompt_append` is an error
 #   prompt_append  added after the prompt, after `[dispatch] prompt_append`
 #                  and before the profile's own `prompt_append`
+#   pull_request   "auto" or "off", overriding `[dispatch]` `pull_request`
 #   worktrees      worktree root for this project, overriding `[dispatch]`
 #                  `worktrees`; absolute or starting with `~`
 # [project."~/code/my-app"]
@@ -212,6 +217,9 @@ pub const STARTER_CONFIG: &str = r##"# tsk configuration
 #                  it with `prompt_append` is an error
 #   prompt_append  added after the prompt for every dispatch, before project
 #                  and profile `prompt_append`
+#   pull_request   "auto" (the default): the default prompt asks for a pull
+#                  request when the repository has a Git remote; "off": it
+#                  never does. A `prompt` of your own is sent as written
 # [dispatch]
 # worktrees = "~/code/worktrees"
 
@@ -402,6 +410,33 @@ pub const DEFAULT_PROMPT: &str = "You were dispatched to T{number} ({title}) in 
 7. Never set the task to done; the person who reviews it does.
 
 These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a refusal: fix the cause it names. Exit 2 saved nothing: fix the command. Exit 3 is unsure: read the task before you retry.";
+
+/// The line of [`DEFAULT_PROMPT`] that asks for a pull request, and what stands there without one.
+const PULL_REQUEST_STEP: &str = "4. Push and open a pull request into {base}, unless the lines after this list say otherwise. Never merge it.";
+const COMMIT_ONLY_STEP: &str = "4. Commit your work on {branch}. Do not push it or open a pull request, unless the lines after this list say otherwise. Never merge it.";
+
+/// Whether the default prompt asks for a pull request: `pull_request` in `[dispatch]` and
+/// `[project."<path>"]`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PullRequestMode {
+    /// Only in a repository with a Git remote.
+    #[default]
+    Auto,
+    Off,
+}
+
+impl PullRequestMode {
+    /// The `pull_request` of one table, `None` when it has none.
+    fn from_table(table: &dyn TableLike) -> Result<Option<Self>, String> {
+        match table.get("pull_request").map(|item| item.as_str()) {
+            None => Ok(None),
+            Some(Some("auto")) => Ok(Some(Self::Auto)),
+            Some(Some("off")) => Ok(Some(Self::Off)),
+            Some(Some(other)) => Err(format!("pull_request {other:?} is not auto or off")),
+            Some(None) => Err("pull_request must be a string".into()),
+        }
+    }
+}
 
 /// `config.toml`, read and parsed once for every setting taken from it.
 ///
@@ -784,6 +819,8 @@ pub struct ProjectSettings {
     /// Text added after the prompt, after `[dispatch] prompt_append` and before the
     /// profile's own `prompt_append`.
     pub prompt_append: Option<String>,
+    /// Overrides `[dispatch] pull_request`.
+    pub pull_request: Option<PullRequestMode>,
 }
 
 impl ProjectSettings {
@@ -802,12 +839,22 @@ impl AgentProfile {
         dispatch: Option<&DispatchSettings>,
     ) -> RenderedLaunch {
         let on = project.map_or(crate::domain::OWNER, ProjectSettings::on);
+        let mode = project
+            .and_then(|project| project.pull_request)
+            .or_else(|| dispatch.and_then(|dispatch| dispatch.pull_request))
+            .unwrap_or_default();
+        let default = match mode {
+            PullRequestMode::Auto if context.has_remote => DEFAULT_PROMPT.to_string(),
+            PullRequestMode::Auto | PullRequestMode::Off => {
+                DEFAULT_PROMPT.replace(PULL_REQUEST_STEP, COMMIT_ONLY_STEP)
+            }
+        };
         let base = self
             .prompt
             .as_deref()
             .or_else(|| project.and_then(|project| project.prompt.as_deref()))
             .or_else(|| dispatch.and_then(|dispatch| dispatch.prompt.as_deref()))
-            .unwrap_or(DEFAULT_PROMPT);
+            .unwrap_or(&default);
         let template = [
             Some(base),
             dispatch.and_then(|dispatch| dispatch.prompt_append.as_deref()),
@@ -856,6 +903,9 @@ pub struct RenderContext<'a> {
     pub worktree: &'a str,
     pub branch: &'a str,
     pub base: &'a str,
+    /// Whether the repository has a Git remote to push to. Not a placeholder: it only picks the
+    /// default prompt's pull request line.
+    pub has_remote: bool,
 }
 
 /// Fully substituted values ready for a launcher.
@@ -1249,6 +1299,8 @@ pub struct DispatchSettings {
     pub prompt: Option<String>,
     /// Text added after the prompt, before project and profile `prompt_append`.
     pub prompt_append: Option<String>,
+    /// Whether the default prompt asks for a pull request, unless the project says otherwise.
+    pub pull_request: Option<PullRequestMode>,
     /// Every `[project."<path>"]` entry in file order, keeping `None` when it omits
     /// `worktrees`, so the first matching table wins without falling through to a shadowed one.
     project_worktrees: Vec<(String, Option<PathBuf>)>,
@@ -1288,17 +1340,18 @@ impl DispatchSettings {
         let invalid = |message: String| AgentLoadError::InvalidDocument {
             message: format!("[dispatch] {message}"),
         };
-        let (worktrees, prompt, prompt_append) = match document.get("dispatch") {
-            None => (None, None, None),
+        let (worktrees, prompt, prompt_append, pull_request) = match document.get("dispatch") {
+            None => (None, None, None, None),
             Some(dispatch) => {
                 let table = dispatch
                     .as_table_like()
                     .ok_or_else(|| invalid("must be a table".into()))?;
-                if let Some(key) = table
-                    .iter()
-                    .map(|(key, _)| key)
-                    .find(|key| !matches!(*key, "worktrees" | "prompt" | "prompt_append"))
-                {
+                if let Some(key) = table.iter().map(|(key, _)| key).find(|key| {
+                    !matches!(
+                        *key,
+                        "worktrees" | "prompt" | "prompt_append" | "pull_request"
+                    )
+                }) {
                     return Err(invalid(format!("unknown key {key:?}")));
                 }
                 let worktrees = table
@@ -1320,7 +1373,8 @@ impl DispatchSettings {
                 if prompt.is_some() && prompt_append.is_some() {
                     return Err(invalid(PROMPT_AND_APPEND_CONFLICT.into()));
                 }
-                (worktrees, prompt, prompt_append)
+                let pull_request = PullRequestMode::from_table(table).map_err(invalid)?;
+                (worktrees, prompt, prompt_append, pull_request)
             }
         };
         let mut project_worktrees = Vec::new();
@@ -1348,6 +1402,7 @@ impl DispatchSettings {
             worktrees,
             prompt,
             prompt_append,
+            pull_request,
             project_worktrees,
         })
     }
@@ -1621,11 +1676,12 @@ fn parse_projects(
                 .as_table_like()
                 .ok_or_else(|| refuse("must be a [project.\"<path>\"] table"))?;
             // `worktrees` is validated by `DispatchSettings` so a bad value keeps profiles usable.
-            if let Some(key) = table
-                .iter()
-                .map(|(key, _)| key)
-                .find(|key| !matches!(*key, "review_on" | "prompt" | "prompt_append" | "worktrees"))
-            {
+            if let Some(key) = table.iter().map(|(key, _)| key).find(|key| {
+                !matches!(
+                    *key,
+                    "review_on" | "prompt" | "prompt_append" | "pull_request" | "worktrees"
+                )
+            }) {
                 return Err(refuse(&format!("unknown key {key:?}")));
             }
             let string = |key: &str| {
@@ -1647,12 +1703,15 @@ fn parse_projects(
             if prompt.is_some() && prompt_append.is_some() {
                 return Err(refuse(PROMPT_AND_APPEND_CONFLICT));
             }
+            let pull_request =
+                PullRequestMode::from_table(table).map_err(|message| refuse(&message))?;
             Ok((
                 path.to_string(),
                 ProjectSettings {
                     review_on,
                     prompt,
                     prompt_append,
+                    pull_request,
                 },
             ))
         })
@@ -1853,6 +1912,7 @@ mod tests {
             worktree: "/tmp/tsk-t101",
             branch: "tsk/t101-load-profiles",
             base: "dispatch",
+            has_remote: true,
         }
     }
 
@@ -2423,6 +2483,66 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
                 render_template(DEFAULT_PROMPT, &context(), "you")
             )
         );
+    }
+
+    #[test]
+    fn the_default_prompt_asks_for_a_pull_request_only_where_one_is_wanted() {
+        let prompt = |config: &str, has_remote: bool| {
+            let config = format!("{config}[agent.pi]\ncommand = [\"pi\"]\n");
+            let document = ConfigDocument::parse(&config);
+            let profiles = document.agent_profiles().expect("profiles");
+            let dispatch = document.dispatch_settings().expect("dispatch");
+            let context = RenderContext {
+                has_remote,
+                ..context()
+            };
+            let project = profiles.project(Path::new("/repos/app"));
+            let profile = profiles.get("pi").expect("profile");
+            let mut argv = profile.render(&context, project, Some(&dispatch)).argv;
+            argv.pop().expect("prompt")
+        };
+        let project = |mode: &str| format!("[project.\"/repos/app\"]\npull_request = \"{mode}\"\n");
+        let dispatch = |mode: &str| format!("[dispatch]\npull_request = \"{mode}\"\n");
+
+        let asks = render_template(DEFAULT_PROMPT, &context(), "you");
+        let commits = asks.replace(
+            "4. Push and open a pull request into dispatch, unless",
+            "4. Commit your work on tsk/t101-load-profiles. Do not push it or open a pull request, unless",
+        );
+        assert_ne!(asks, commits);
+
+        for auto in [String::new(), dispatch("auto"), project("auto")] {
+            assert_eq!(prompt(&auto, true), asks, "{auto}");
+            assert_eq!(prompt(&auto, false), commits, "{auto}");
+        }
+        for off in [dispatch("off"), project("off")] {
+            assert_eq!(prompt(&off, true), commits, "{off}");
+        }
+        // The project's own setting wins, both ways.
+        assert_eq!(prompt(&(dispatch("off") + &project("auto")), true), asks);
+        assert_eq!(prompt(&(dispatch("auto") + &project("off")), true), commits);
+        // A prompt of your own is sent as written.
+        let own = "[dispatch]\npull_request = \"off\"\nprompt = \"Open a pull request.\"\n";
+        assert_eq!(prompt(own, false), "Open a pull request.");
+    }
+
+    #[test]
+    fn a_bad_pull_request_value_is_an_error_of_its_table() {
+        for (value, says) in [
+            ("\"never\"", "pull_request \"never\" is not auto or off"),
+            ("false", "pull_request must be a string"),
+        ] {
+            let error = DispatchSettings::parse(&format!("[dispatch]\npull_request = {value}\n"))
+                .expect_err("dispatch refuses");
+            assert_eq!(error.to_string(), format!("config.toml: [dispatch] {says}"));
+            let error =
+                AgentProfiles::parse(&format!("[project.\"/a\"]\npull_request = {value}\n"))
+                    .expect_err("project refuses");
+            assert_eq!(
+                error.to_string(),
+                format!("config.toml: project \"/a\": {says}")
+            );
+        }
     }
 
     #[test]
@@ -3169,7 +3289,13 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
             .nth(1)
             .and_then(|rest| rest.split("# Global config\n").next())
             .expect("Project settings section");
-        for key in ["review_on ", "prompt ", "prompt_append ", "worktrees "] {
+        for key in [
+            "review_on ",
+            "prompt ",
+            "prompt_append ",
+            "pull_request ",
+            "worktrees ",
+        ] {
             assert!(
                 project_section.contains(&format!("#   {key}")),
                 "Project settings documents {key:?}"
@@ -3180,7 +3306,7 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
             .nth(1)
             .and_then(|rest| rest.split("\n\n").next())
             .expect("[dispatch] section");
-        for key in ["worktrees ", "prompt ", "prompt_append "] {
+        for key in ["worktrees ", "prompt ", "prompt_append ", "pull_request "] {
             assert!(
                 dispatch_section.contains(&format!("#   {key}")),
                 "[dispatch] documents {key:?}"

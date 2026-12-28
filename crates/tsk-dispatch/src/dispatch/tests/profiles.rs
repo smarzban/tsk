@@ -39,6 +39,35 @@ fn a_dispatch_sends_the_projects_review_on_and_both_prompt_appends() {
     );
 }
 
+#[test]
+fn a_dispatch_without_a_remote_asks_for_commits_only_and_the_preview_says_the_same() {
+    for no_remote in [false, true] {
+        let profiles = layered_profiles();
+        let (mut state, id) = task();
+        let mut host = FakeHost {
+            git: true,
+            no_remote,
+            ..FakeHost::default()
+        };
+        let preview = preview_prompt(&state, id, &profiles, None, &mut host).expect("preview");
+        let launched = run_with_host(&mut state, id, &profiles, false, HostKind::Herdr, &mut host)
+            .expect("dispatch");
+        for argv in [&preview.argv, &launched.record.argv] {
+            let prompt = argv.last().expect("prompt");
+            assert_eq!(
+                prompt.contains("Do not push it or open a pull request"),
+                no_remote,
+                "{prompt}"
+            );
+            assert_eq!(
+                prompt.contains("Push and open a pull request into"),
+                !no_remote,
+                "{prompt}"
+            );
+        }
+    }
+}
+
 /// The settings, the worktree and the base are those of the directory its launch runs in.
 #[test]
 fn a_neutral_project_is_previewed_in_its_checkout_here() {

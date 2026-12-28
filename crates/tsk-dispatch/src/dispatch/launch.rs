@@ -709,6 +709,7 @@ pub(super) fn launch_here(
         .as_deref()
         .map(|base| crate::git_base::short_name_for_remote(base, base_remote.as_deref()))
         .unwrap_or_default();
+    let has_remote = host.has_remote(project);
     let mut rendered = profile.render(
         &RenderContext {
             number,
@@ -719,6 +720,7 @@ pub(super) fn launch_here(
             worktree: &worktree,
             branch: &branch,
             base: &short_base,
+            has_remote,
         },
         settings.as_ref(),
         Some(&dispatch_settings),

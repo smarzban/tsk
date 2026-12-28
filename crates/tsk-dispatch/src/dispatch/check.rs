@@ -509,6 +509,9 @@ pub fn preview_prompt(
     };
     let steps = rendered_steps(task);
     let artifacts = rendered_artifacts(task);
+    let has_remote = project
+        .as_deref()
+        .is_none_or(|project| host.has_remote(project));
     let rendered = profile.render(
         &RenderContext {
             number,
@@ -519,6 +522,7 @@ pub fn preview_prompt(
             worktree: &worktree,
             branch: &branch,
             base: &base,
+            has_remote,
         },
         settings,
         Some(&dispatch_settings),

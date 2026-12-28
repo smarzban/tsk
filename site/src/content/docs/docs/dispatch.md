@@ -68,7 +68,7 @@ If the launch fails, the task stays unstarted with no dispatch, and the status r
 
 If Rex answers without naming the tab it opened, the worktree and branch stay, since the agent may run there. The next dispatch looks for that tab first.
 
-The agent's instructions come from the most specific `prompt` (profile, project, or `[dispatch]`), or the default prompt.
+The agent's instructions come from the most specific `prompt` (profile, project, or `[dispatch]`), or the default prompt. The default asks for a pull request only when the repository has a Git remote, and you can [turn that off](/docs/storage/#pull-requests).
 
 Any `prompt_append` lines from `[dispatch]`, the project, and the profile stack after it. Project settings can also name who reviews the work. See [prompt and placeholders](/docs/storage/#prompt-and-placeholders) and [project settings](/docs/storage/#project-settings). Run `tsk dispatch T12 --show-prompt` to preview the final prompt.
 
@@ -309,6 +309,7 @@ A dispatch starts from the task's base branch, or from the repository's default 
 - A local branch that tracks a remote starts from the remote branch.
 - tsk fetches the remote first, unless it fetched it in the last 60 seconds.
 - Offline, it starts from the local copy and says so.
+- A repository without a remote has no default branch. Set a base there, or the dispatch refuses with `no-default-base`.
 
 Set a base with palette **set base**, the task page's `⎇` footer or **Base** field, or `!b branch` in [quick-add](/docs/capture/). From the CLI, use `tsk add --base` or `tsk edit --base`. With tasks marked, one choice sets the whole set as one undo step.
 

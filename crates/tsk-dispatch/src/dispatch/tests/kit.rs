@@ -42,6 +42,7 @@ pub(super) fn exit_code(code: u8) -> std::process::ExitStatus {
 #[derive(Default)]
 pub(super) struct FakeHost {
     pub(super) git: bool,
+    pub(super) no_remote: bool,
     pub(super) taken: Vec<String>,
     pub(super) fail_taken: Option<String>,
     /// What `dispatch_settings` returns; defaults to empty settings.
@@ -185,6 +186,10 @@ impl DispatchHost for FakeHost {
             }
             None => Ok((LaunchClaim::default(), None)),
         }
+    }
+
+    fn has_remote(&mut self, _: &Path) -> bool {
+        !self.no_remote
     }
 
     fn stored_task(&mut self, task: Uuid) -> Result<StoredTask, String> {

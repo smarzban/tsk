@@ -275,6 +275,10 @@ impl DispatchHost for SystemDispatchHost {
         self.is_git_repo_impl(project)
     }
 
+    fn has_remote(&mut self, project: &Path) -> bool {
+        crate::git_base::has_remote(project)
+    }
+
     fn claim_launch(
         &mut self,
         task: Uuid,
