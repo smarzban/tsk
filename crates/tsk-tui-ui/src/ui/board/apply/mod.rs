@@ -71,7 +71,7 @@ fn base_target_project(domain: &DomainState, ids: &[Uuid]) -> Result<Repository,
 }
 
 /// The repository a task in `scope`, sent to `env` itself, runs in.
-fn repository_of(
+pub(in crate::ui::board) fn repository_of(
     domain: &DomainState,
     scope: &TaskScope,
     env: Option<&EnvId>,

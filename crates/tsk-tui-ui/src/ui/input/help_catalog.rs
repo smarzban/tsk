@@ -463,6 +463,18 @@ fn help_bindings() -> Vec<HelpBinding> {
         ),
         help_binding(
             HelpGroup::CreateEdit,
+            "tab / ↑↓ (name list)",
+            "complete a name (quick-add)",
+            "capture token autocomplete suggest",
+        ),
+        help_binding(
+            HelpGroup::CreateEdit,
+            "@ # + = >",
+            "sign for !a !t !p !b !w (quick-add)",
+            "capture token sign short assignee thread project base after",
+        ),
+        help_binding(
+            HelpGroup::CreateEdit,
             "!p name",
             "set project (quick-add)",
             "capture scope",

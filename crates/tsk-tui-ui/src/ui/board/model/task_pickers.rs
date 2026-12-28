@@ -50,9 +50,9 @@ impl BoardModel {
         );
     }
 
-    /// The assignee picker's rows: every profile, `@you`, each person named on a live task
-    /// and not removed from the list, `type a name…`, and `none`.
-    fn assignee_picker_options(&self) -> Vec<ListPickerOption> {
+    /// Who a task can go to: every profile, you, and each person named on a live task and not
+    /// removed from the list.
+    pub(super) fn assignee_choices(&self) -> Vec<Assignee> {
         let mut choices: Vec<Assignee> = self
             .agent_names
             .iter()
@@ -70,7 +70,14 @@ impl BoardModel {
             .filter(|name| !self.hidden_assignees.contains(name))
             .collect();
         choices.extend(people.into_iter().map(Assignee::person));
-        let mut options: Vec<ListPickerOption> = choices
+        choices
+    }
+
+    /// The assignee picker's rows: every profile, `@you`, each person named on a live task
+    /// and not removed from the list, `type a name…`, and `none`.
+    fn assignee_picker_options(&self) -> Vec<ListPickerOption> {
+        let mut options: Vec<ListPickerOption> = self
+            .assignee_choices()
             .into_iter()
             .map(|assignee| ListPickerOption {
                 label: crate::ui::render::assignee_handle(&assignee.name),

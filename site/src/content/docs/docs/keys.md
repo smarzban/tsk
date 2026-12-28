@@ -209,8 +209,9 @@ Some terminals send a plain line feed for `shift+Enter`, such as Ghostty with `k
 | Save and keep adding | `shift+Enter` |
 | Open notes and details | `Tab` |
 | Cancel the line, or return from details | `Esc` |
+| In the [name list](/docs/capture/#name-list): complete, move, close | `Tab`, `↑` / `↓`, `Esc` |
 
-`!e devbox` in the line chooses where the task runs. All tokens: [Title tokens](/docs/capture/#title-tokens).
+`!e devbox` in the line chooses where the task runs. `@`, `#`, `+`, `=`, and `>` are short forms. All tokens: [Title tokens](/docs/capture/#title-tokens).
 
 In the Herdr, Rex, or `tsk capture` popup, the full draft opens with Title focused: `Enter` moves from Title to Notes, and `shift+Enter` saves and closes the popup. `Esc` or `ctrl+c` discards the popup, after first closing an open step editor or picker. [Capture](/docs/capture/).
 

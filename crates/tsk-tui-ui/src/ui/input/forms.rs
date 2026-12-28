@@ -282,6 +282,8 @@ pub fn map_quick_add_key(key: KeyEvent) -> Option<BoardIntent> {
         KeyCode::Esc => Some(BoardIntent::CancelQuickAdd),
         KeyCode::Backspace => Some(BoardIntent::QuickAddBackspace),
         KeyCode::Delete => Some(BoardIntent::QuickAddDeleteForward),
+        KeyCode::Down => Some(BoardIntent::QuickAddCompleteNext),
+        KeyCode::Up => Some(BoardIntent::QuickAddCompletePrev),
         KeyCode::Left => Some(BoardIntent::QuickAddMoveLeft),
         KeyCode::Right => Some(BoardIntent::QuickAddMoveRight),
         KeyCode::Home => Some(BoardIntent::QuickAddMoveLineStart),

@@ -3,6 +3,7 @@
 mod branch_cache;
 mod cards;
 mod chrome_state;
+mod complete;
 mod envs;
 mod filter_pickers;
 mod form;
@@ -51,6 +52,8 @@ pub use self::cards::{
     StartAnywayPrompt,
 };
 pub(super) use self::chrome_state::{PendingDelete, StatusChrome, DELETE_NOTICE_TTL};
+pub(in crate::ui::board) use self::complete::NameState;
+pub use self::complete::{Completion, Suggestion};
 pub(crate) use self::envs::{LaunchAnswer, RUNS_ON};
 pub use self::filter_pickers::{AfterKey, ListPickerKind, ListPickerOption, ListPickerValue};
 pub(super) use self::filter_pickers::{

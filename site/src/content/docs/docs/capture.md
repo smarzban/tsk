@@ -45,6 +45,7 @@ Title tokens or the draft's Scope field change the destination. Archived project
 Set a project, thread, assignee, environment, base branch, due day, or the tasks to run after while you type the title:
 
 ```text
+Fix login timeout +atlas #auth @reviewer =main
 Fix login timeout !p atlas !t auth !a reviewer !b main
 Ship the release notes !w T202 !w T205 !d 2026-11-30
 Buy coffee !p !a
@@ -65,6 +66,20 @@ Buy coffee !p !a
 | `!d 2026-11-30` | The due day, written `YYYY-MM-DD`, or `2026-8-8` with a one-digit month or day |
 | `!w T202` | Run after T202 ("wait for"). Repeat for several. `!w 202` works too |
 
+Five tokens also have a one-sign form:
+
+| Sign | Same as |
+| --- | --- |
+| `+atlas` | `!p atlas` |
+| `#auth` | `!t auth` |
+| `@reviewer` | `!a reviewer` |
+| `=main` | `!b main` |
+| `>T202` | `!w T202` |
+
+- A sign counts only for a name the board knows, or for one you pick from the [list](#name-list). Any other word stays in the title, such as `#123` or `@someone`.
+- The row above the line names the signs that count, such as `add to atlas · #auth · @reviewer`.
+- Pasted signs stay in the title.
+
 - Each token takes one word. Put a bare `!p`, `!t`, `!a`, `!e`, or `!b` at the end, or before another token or a `#word`, to clear that field.
 - Tokens leave the saved title, and the remaining words join with single spaces. A title is required.
 - `!p name` must match one project the board knows: one with tasks, or the launch repository. Otherwise the draft stays open and says so, such as `project atlss is not on the board`. An archived project refuses with `project atlas is archived`.
@@ -73,6 +88,23 @@ Buy coffee !p !a
 - `!b` is checked against the branches on disk, without fetching. An unknown branch refuses on save and keeps the draft open. For a task on another machine, tsk asks that machine's [runner](/docs/dispatch/#on-another-machine): the first save may say `asking devbox for its branches`, then press `Enter` again. [Base branch](/docs/dispatch/#base-branch).
 - `!d` needs a real calendar day. A missing value, wrong format, or nonexistent date keeps the draft open (`due 2026-02-30: that day does not exist in the calendar`).
 - `!w` takes any task number on the board, in any project. A missing or done task refuses and keeps the draft open. [After](/docs/board/#after).
+
+## Name list
+
+A list of names opens over the line while you type a token or a sign. A lone `!` lists the tokens.
+
+| Action | Key |
+| --- | --- |
+| Put the marked name into the line | `Tab`, or click a name |
+| Move through the names | `↑` / `↓` |
+| Save as typed; after `↑` or `↓`, put the marked name into the line | `Enter` |
+| Close the list, and keep a word with a sign as text | `Esc` |
+
+- Typing narrows the list. Names that start with what you typed come first.
+- `>` and `!w` also search task titles.
+- A project goes in by its title, or by its folder name when the title has several words.
+- `#later` or `@dana`, a name the board does not know, offers a new thread or a person. Pick it to use it.
+- Branches come from the disk, without fetching.
 
 ## Thread names
 

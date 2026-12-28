@@ -312,8 +312,22 @@ impl OverlayPayloads {
                     )
                     .unwrap_or(0),
                 },
-                destination,
+                destination: std::iter::once(destination)
+                    .chain(quick_add.names.tokens.iter().cloned())
+                    .collect::<Vec<_>>()
+                    .join(" · "),
                 recovery: model.input_mode() == BoardInputMode::SaveRecovery,
+                completion: model
+                    .quick_add_completion()
+                    .filter(|_| model.input_mode() == BoardInputMode::QuickAdd)
+                    .map(|open| crate::ui::render::CompletionPaint {
+                        rows: &open.rows,
+                        selected: open.selected,
+                        x: u16::try_from(
+                            (cursor_column + 2).saturating_sub(model.completion_word_width()),
+                        )
+                        .unwrap_or(u16::MAX),
+                    }),
             });
         }
         if model.input_mode() == BoardInputMode::Help {

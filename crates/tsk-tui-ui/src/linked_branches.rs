@@ -63,7 +63,8 @@ impl LinkedBranches {
         listed.map_err(|why| why.reason().to_string())
     }
 
-    fn ask(&self, at: &BaseAt) {
+    /// Have the machine list them, off the event loop.
+    pub(crate) fn ask(&self, at: &BaseAt) {
         if !self.lists().asking.insert(at.clone()) {
             return;
         }

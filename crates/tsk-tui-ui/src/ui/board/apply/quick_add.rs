@@ -16,6 +16,59 @@ pub(super) fn apply_quick_add(
     intent: BoardIntent,
     snapshot: Option<&InvocationSnapshot>,
 ) -> Result<ArmResult, DomainError> {
+    // The open list of names takes these keys before the line does.
+    let picked = match intent {
+        BoardIntent::ExpandQuickAdd => model.pick_completion(None),
+        BoardIntent::QuickAddSave if model.completion_takes_enter() => model.pick_completion(None),
+        BoardIntent::QuickAddCompleteAt(index) => model.pick_completion(Some(index)),
+        BoardIntent::QuickAddCompleteNext | BoardIntent::QuickAddCompletePrev => {
+            model.move_completion(intent == BoardIntent::QuickAddCompleteNext);
+            return Ok(ArmResult::Handled(IntentOutcome::None));
+        }
+        BoardIntent::CancelQuickAdd if model.close_completion() => {
+            refresh_quick_add_scope(model, domain);
+            return Ok(ArmResult::Handled(IntentOutcome::None));
+        }
+        _ => false,
+    };
+    if picked {
+        model.invalidate_quick_add_stash();
+        refresh_quick_add_scope(model, domain);
+        model.refresh_completion(domain);
+        model.clear_message();
+        return Ok(ArmResult::Handled(IntentOutcome::None));
+    }
+    let edits = matches!(
+        intent,
+        BoardIntent::QuickAddInsert(_)
+            | BoardIntent::QuickAddInsertText(_)
+            | BoardIntent::QuickAddBackspace
+            | BoardIntent::QuickAddDeleteForward
+            | BoardIntent::QuickAddMoveLeft
+            | BoardIntent::QuickAddMoveRight
+            | BoardIntent::QuickAddMoveLineStart
+            | BoardIntent::QuickAddMoveLineEnd
+            | BoardIntent::QuickAddMoveWordLeft
+            | BoardIntent::QuickAddMoveWordRight
+            | BoardIntent::QuickAddDeleteWordLeft
+            | BoardIntent::QuickAddDeleteWordRight
+            | BoardIntent::QuickAddDeleteToLineStart
+            | BoardIntent::QuickAddDeleteToLineEnd
+    );
+    let applied = apply_to_line(domain, model, intent, snapshot)?;
+    if edits {
+        model.note_quick_add_word();
+        model.refresh_completion(domain);
+    }
+    Ok(applied)
+}
+
+fn apply_to_line(
+    domain: &mut DomainState,
+    model: &mut BoardModel,
+    intent: BoardIntent,
+    snapshot: Option<&InvocationSnapshot>,
+) -> Result<ArmResult, DomainError> {
     match intent {
         BoardIntent::OpenCapture => {
             model.close_popup();
@@ -61,6 +114,7 @@ pub(super) fn apply_quick_add(
         BoardIntent::QuickAddInsertText(text) => {
             model.invalidate_quick_add_stash();
             if let Some(quick_add) = model.quick_add.as_mut() {
+                quick_add.names.keep_as_text(&text);
                 quick_add.title.insert_text(&flatten_line_breaks(&text));
                 refresh_quick_add_scope(model, domain);
                 model.clear_message();
@@ -150,14 +204,7 @@ pub(super) fn apply_quick_add(
                 model.focus_form_field(CaptureField::Notes);
                 return Ok(ArmResult::Handled(IntentOutcome::None));
             }
-            let lifted = match crate::capture::lift_quick_add_tokens(
-                quick_add.title.value(),
-                domain,
-                quick_add.snapshot.as_ref().as_ref(),
-                &quick_add.default,
-                &model.agent_names,
-                &model.linked_branches,
-            ) {
+            let lifted = match model.lift_quick_add(domain) {
                 Ok(lifted) => lifted,
                 Err(message) => {
                     model.set_message(message);
@@ -221,14 +268,11 @@ pub(super) fn refresh_quick_add_scope(model: &mut BoardModel, domain: &DomainSta
         return;
     };
     let default = quick_add.default.clone();
-    let lifted = crate::capture::lift_quick_add_tokens(
-        quick_add.title.value(),
-        domain,
-        quick_add.snapshot.as_ref().as_ref(),
-        &quick_add.default,
-        &model.agent_names,
-        &model.linked_branches,
-    );
+    let lifted = model.lift_quick_add(domain);
+    let (_, tokens) = model.without_signs(domain);
+    if let Some(quick_add) = model.quick_add.as_mut() {
+        quick_add.names.tokens = tokens;
+    }
     let Ok(lifted) = lifted else {
         return;
     };
@@ -251,14 +295,7 @@ pub(super) fn quick_add_save(
         model.set_message("capture context unavailable; press Esc and try again");
         return Ok(IntentOutcome::None);
     };
-    let lifted = match crate::capture::lift_quick_add_tokens(
-        quick_add.title.value(),
-        domain,
-        quick_add.snapshot.as_ref().as_ref(),
-        &quick_add.default,
-        &model.agent_names,
-        &model.linked_branches,
-    ) {
+    let lifted = match model.lift_quick_add(domain) {
         Ok(lifted) => lifted,
         Err(message) => {
             model.set_message(message);
