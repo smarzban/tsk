@@ -907,7 +907,7 @@ tsk diff <task> [--state-dir <dir>]
 ```
 
 - It works in any terminal, and in any status of the task. Nothing on the task changes.
-- A tool that ends with an error refuses with `diff-failed`, exit 1.
+- A tool that ends with an error refuses with `diff-failed`, exit 1. Quitting a pager early is no error.
 - When the command names `{agent_pane}` and the task's agent is not found, a warning on stderr says so and the tool still runs.
 
 **Refusals:** codes and exits in the [exit contract](#exit-contract).
@@ -1419,7 +1419,7 @@ A refusal prints `tsk <command>: <code>: <message>` on stderr, such as `tsk stat
 | `reply` | `unknown-task`, `soft-deleted-task`, `not-blocked`, `empty-reply`, `text-too-long` |
 | `dispatch` | `unknown-task`, `soft-deleted-task`, `done-task`, `archived-task`, `no-assignee`, `assignee-not-agent`, `unknown-agent`, `agent-config`, `already-dispatched`, `other-host`, `no-host`, `other-environment`, `ambiguous-environment`, `needs-git-project`, `unknown-base`, `no-default-base`, `host-failed`, `unsafe-state-dir`; on Windows `unsupported-platform`; for another machine the codes [below](#codes-about-other-machines) |
 | `clean` | `unknown-task`, `not-dispatched`, `already-cleaned`, `dirty-worktree`, `worktree-mismatch`, `other-host`, `host-failed`, `removal-timed-out`, `partly-removed`. Windows: `files-in-use`, `path-too-long`. With `--merge`: `gh-unavailable`, `no-pr`, `pr-not-open`, `pr-base-mismatch`, `merge-failed`, `merge-config` |
-| `diff` | `unknown-task`, `soft-deleted-task`, `not-dispatched`, `already-cleaned`, `other-machine`, `worktree-missing`, `no-base-commit`, `no-diff-command`, `diff-config`, `program-not-found`, `diff-failed` |
+| `diff` | `unknown-task`, `soft-deleted-task`, `not-dispatched`, `already-cleaned`, `other-machine`, `worktree-missing`, `no-base-commit`, `no-base`, `no-diff-command`, `diff-config`, `program-not-found`, `diff-failed` |
 | `archive`, `unarchive` | `unknown-task`, `soft-deleted-task` |
 | `project title` | `unknown-project`, `title-taken`, `invalid-title` |
 | `project link`, `project add` | [On this machine](#on-this-machine) |

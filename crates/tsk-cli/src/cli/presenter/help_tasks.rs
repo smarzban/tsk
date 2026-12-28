@@ -275,7 +275,7 @@ pub fn diff_help() -> CliOutput {
         examples: vec!["tsk diff T12".into()],
         refusals: vec![
             "unknown-task, soft-deleted-task, not-dispatched, already-cleaned".into(),
-            "other-machine, worktree-missing, no-base-commit".into(),
+            "other-machine, worktree-missing, no-base-commit, no-base".into(),
             "no-diff-command, diff-config, program-not-found".into(),
             "diff-failed: the tool ended with an error".into(),
         ],

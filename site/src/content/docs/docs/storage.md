@@ -260,7 +260,7 @@ command = ["lumiere", "diff", "{base_commit}...-", "--agent-target={agent_pane}"
 | `{base_commit}` | The commit the task's branch started from |
 | `{agent_pane}` | The pane of the agent dispatched to the task: a Rex block or a Herdr pane. It is never a reviewer's pane |
 
-- When that agent is not running, tsk leaves out the argument with `{agent_pane}` and says so. For `"--to", "{agent_pane}"` it leaves out both.
+- When that agent is not running, tsk leaves out the argument with `{agent_pane}` and says so. For `"--to", "{agent_pane}"` it leaves out both, so put no option without a value right before it.
 - After the branch is rebased or the base is merged into it, a diff from `{base_commit}` also shows the base's own new changes. `origin/{base}...` compares with the base branch instead.
 
 ### Board defaults

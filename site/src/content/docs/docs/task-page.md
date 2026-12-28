@@ -228,7 +228,7 @@ Press `ctrl+w` on a review round waiting on an agent profile to launch that prof
 Press `i` on the board or the task page, or run **review diff** from the palette, to open the task's changes in your own diff tool. Set the tool once in [`config.toml`](/docs/storage/#diff-tool).
 
 - The task needs a [dispatch](/docs/dispatch/#dispatch) whose worktree is on this machine. Its status does not matter.
-- The tool runs in the worktree, in a new pane to the right of the board. In Rex the pane closes when the tool ends. In Herdr its shell stays open.
+- The tool runs in the worktree, in a new pane to the right of the board. In Rex the pane closes when the tool ends. One that failed or ended at once waits for `Enter`, so you can read what it said. In Herdr the pane keeps its shell.
 - Outside Herdr and Rex, run [`tsk diff T12`](/docs/cli/#diff) in a terminal.
 - With tasks marked, `i` opens the diff of the task under the cursor.
 - Opening a diff never changes the task. Approve and send back stay on their own keys.

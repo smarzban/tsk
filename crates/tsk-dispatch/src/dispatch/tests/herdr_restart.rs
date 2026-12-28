@@ -376,7 +376,8 @@ mod herdr_restart_tests {
         assert_eq!(
             herdr_missing_builder_pane(&only_reviewer, "w1"),
             RootPaneError::Failed(
-                "herdr workspace w1 has only a reviewer pane left; close it to relaunch".into()
+                "herdr workspace w1 has only a reviewer or diff pane left; close it to relaunch"
+                    .into()
             )
         );
     }

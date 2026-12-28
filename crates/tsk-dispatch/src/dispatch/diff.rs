@@ -3,8 +3,8 @@
 //! The board opens it in a pane beside itself, and `tsk diff` runs it in the terminal it was
 //! given in. Neither touches the store or the task's status.
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
+use std::process::{Command, ExitStatus};
 use std::sync::{Arc, Mutex};
 
 use crate::agents::{find_unix_program, DiffSettings, RenderContext, RenderedLaunch};
@@ -35,6 +35,8 @@ pub enum DiffError {
     WorktreeMissing(String),
     /// The command names `{base_commit}`, and the record is from before tsk kept it.
     NoBaseCommit,
+    /// The command names `{base}`, and the record has none.
+    NoBase,
     ProgramNotFound(String),
     /// The board is in neither Herdr nor Rex.
     NoHost,
@@ -57,6 +59,7 @@ impl DiffError {
             Self::OtherMachine => "other-machine",
             Self::WorktreeMissing(_) => "worktree-missing",
             Self::NoBaseCommit => "no-base-commit",
+            Self::NoBase => "no-base",
             Self::ProgramNotFound(_) => "program-not-found",
             Self::NoHost => "no-host",
             Self::Host(_) => "host-failed",
@@ -77,9 +80,8 @@ impl DiffError {
             Self::Cleaned => format!("{task}'s worktree was cleaned up"),
             Self::OtherMachine => format!("{task}'s worktree is on another machine"),
             Self::WorktreeMissing(path) => format!("{task}'s worktree {path} is missing"),
-            Self::NoBaseCommit => format!(
-                "{task}'s dispatch has no start commit on record: use {{base}} in [diff] command"
-            ),
+            Self::NoBaseCommit => format!("{task}'s dispatch has no start commit on record"),
+            Self::NoBase => format!("{task}'s dispatch has no base branch on record"),
             Self::ProgramNotFound(program) => format!("diff tool {program} was not found"),
             Self::NoHost => {
                 format!("opening a diff works inside Herdr or Rex: run tsk diff {task}")
@@ -123,6 +125,9 @@ impl DiffRequest {
         }
         if settings.uses_base_commit() && record.base_commit.is_none() {
             return Err(DiffError::NoBaseCommit);
+        }
+        if settings.uses_base() && record.base.is_none() {
+            return Err(DiffError::NoBase);
         }
         Ok(Self {
             number: task.number.ok_or(DiffError::NotDispatched)?,
@@ -272,27 +277,51 @@ pub fn open_diff_with_host(
     })
 }
 
-fn open_pane(
+/// Whether `label` is one of a diff pane: `diff-t<digits>`.
+pub(super) fn is_diff_label(label: &str) -> bool {
+    label.strip_prefix("diff-t").is_some_and(|number| {
+        !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
+/// Whether `label` is one of a pane tsk opened beside an agent, which is never the agent's own.
+pub(super) fn is_side_pane_label(label: &str) -> bool {
+    is_diff_label(label) || super::review::is_review_label(label)
+}
+
+/// A script that runs the tool, on disk.
+struct Viewer {
+    /// What a pane's shell is told to run.
+    line: String,
+    command: Vec<String>,
+    /// Where its shell starts. On Windows it would keep the worktree from being removed, so the
+    /// script goes there by itself.
+    start: PathBuf,
+}
+
+fn write_viewer(
     prepared: &PreparedDiff,
     key: &str,
-    label: &str,
+    closes: bool,
     host: &mut impl DispatchHost,
-) -> Result<(), DiffError> {
+) -> Result<Viewer, DiffError> {
     let refused = |error: super::DispatchError| DiffError::Host(error.to_string());
     let rendered = RenderedLaunch {
         argv: prepared.argv.clone(),
         env: Default::default(),
     };
+    let worktree = &prepared.worktree;
     let launcher = host.launcher_path(key).map_err(DiffError::Host)?;
     // The line is checked before anything is written or opened.
-    let (script, line, powershell) = match host.platform() {
+    let (script, line, powershell, start) = match host.platform() {
         HostPlatform::Unix => {
             let line = sh_launch_line(&launcher).map_err(refused)?;
-            (
-                rendered.shell_script(&launcher.to_string_lossy()),
-                line,
-                None,
-            )
+            let path = launcher.to_string_lossy();
+            let script = match closes {
+                true => rendered.shell_viewer_script(&path),
+                false => rendered.shell_script(&path),
+            };
+            (script, line, None, worktree.clone())
         }
         HostPlatform::Windows => {
             let program = &prepared.argv[0];
@@ -302,18 +331,34 @@ fn open_pane(
             }
             let powershell = host.powershell_path().map_err(DiffError::Host)?;
             let line = powershell_launch_line(&powershell, &launcher).map_err(refused)?;
-            (rendered.powershell_script(), line, Some(powershell))
+            let script = rendered.powershell_viewer_script(worktree, closes);
+            let start = worktree.parent().unwrap_or(worktree).to_path_buf();
+            (script, line, Some(powershell), start)
         }
     };
     host.write_launcher(key, &script).map_err(DiffError::Host)?;
-    let command = host
-        .launches_as_command()
-        .then(|| launcher_command(powershell.as_deref(), &launcher));
+    Ok(Viewer {
+        line,
+        command: launcher_command(powershell.as_deref(), &launcher),
+        start,
+    })
+}
+
+fn open_pane(
+    prepared: &PreparedDiff,
+    key: &str,
+    label: &str,
+    host: &mut impl DispatchHost,
+) -> Result<(), DiffError> {
+    // A pane that runs a command closes with it. Any other keeps its shell.
+    let closes = host.launches_as_command();
+    let viewer = write_viewer(prepared, key, closes, host)?;
+    let command = closes.then_some(viewer.command.as_slice());
     let pane = host
-        .open_pane_here(label, &prepared.worktree, command.as_deref())
+        .open_pane_here(label, &viewer.start, command)
         .map_err(DiffError::Host)?;
-    if command.is_none() {
-        if let Err(error) = host.run_in_pane(&pane, &line) {
+    if !closes {
+        if let Err(error) = host.run_in_pane(&pane, &viewer.line) {
             let _ = host.close_review_pane(&pane);
             return Err(DiffError::Host(error));
         }
@@ -322,21 +367,81 @@ fn open_pane(
 }
 
 /// Run the tool in this terminal and wait for it.
-pub fn run_diff_here(prepared: &PreparedDiff) -> Result<(), DiffError> {
-    let mut command = Command::new(&prepared.argv[0]);
-    command
-        .args(&prepared.argv[1..])
-        .current_dir(&prepared.worktree);
-    crate::process::forget_git_repository(&mut command);
-    let program = Path::new(&prepared.argv[0]).display();
-    match command.status() {
-        Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(DiffError::ToolFailed(format!("{program} ended: {status}"))),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Err(DiffError::ProgramNotFound(program.to_string()))
+pub fn run_diff_here(
+    request: &DiffRequest,
+    prepared: &PreparedDiff,
+    host: &mut impl DispatchHost,
+) -> Result<(), DiffError> {
+    let name = &prepared.argv[0];
+    let key = own_launcher(&request.record().session);
+    let mut command = match host.platform() {
+        HostPlatform::Unix => {
+            let mut command = Command::new(name);
+            command
+                .args(&prepared.argv[1..])
+                .current_dir(&prepared.worktree);
+            command
         }
+        // PowerShell finds a `.ps1` as well, and a path from the worktree.
+        HostPlatform::Windows => {
+            let viewer = write_viewer(prepared, &key, false, host)?;
+            let mut command = Command::new(&viewer.command[0]);
+            command
+                .args(&viewer.command[1..])
+                .current_dir(&viewer.start);
+            command
+        }
+    };
+    crate::process::forget_git_repository(&mut command);
+    let ended = wait_for(&mut command);
+    if ended.is_err() {
+        host.remove_launcher(&key);
+    }
+    match ended {
+        Ok(status) if status.success() || pager_was_quit(status) => Ok(()),
+        Ok(status) => Err(DiffError::ToolFailed(format!("{name} ended: {status}"))),
         Err(error) => Err(DiffError::ToolFailed(format!(
-            "could not run {program}: {error}"
+            "could not run {name}: {error}"
         ))),
     }
+}
+
+/// Whether the tool ended because its reader did: `git diff` does when its pager is quit early.
+fn pager_was_quit(status: ExitStatus) -> bool {
+    #[cfg(unix)]
+    let by_signal = std::os::unix::process::ExitStatusExt::signal(&status) == Some(libc::SIGPIPE);
+    #[cfg(not(unix))]
+    let by_signal = false;
+    by_signal || status.code() == Some(141)
+}
+
+/// Run `command` to its end. `ctrl+c` and `ctrl+\` are the tool's: a pager stops a search with
+/// one, and must not be left alone with the terminal by a tsk that died of it.
+#[cfg(unix)]
+fn wait_for(command: &mut Command) -> std::io::Result<ExitStatus> {
+    use std::os::unix::process::CommandExt;
+    const KEYS: [libc::c_int; 2] = [libc::SIGINT, libc::SIGQUIT];
+    // SAFETY: `signal` with these constants changes only what this process does on the two.
+    let before = KEYS.map(|key| unsafe { libc::signal(key, libc::SIG_IGN) });
+    let restore = move || {
+        for (key, action) in KEYS.into_iter().zip(before) {
+            // SAFETY: `action` is what `signal` answered for `key`.
+            unsafe { libc::signal(key, action) };
+        }
+    };
+    // SAFETY: `signal` may be called between fork and exec, and nothing else is.
+    unsafe {
+        command.pre_exec(move || {
+            restore();
+            Ok(())
+        });
+    }
+    let ended = command.status();
+    restore();
+    ended
+}
+
+#[cfg(not(unix))]
+fn wait_for(command: &mut Command) -> std::io::Result<ExitStatus> {
+    command.status()
 }

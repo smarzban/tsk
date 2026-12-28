@@ -35,5 +35,5 @@ pub fn run(
             request.number
         );
     }
-    run_diff_here(&prepared)
+    run_diff_here(&request, &prepared, &mut host)
 }

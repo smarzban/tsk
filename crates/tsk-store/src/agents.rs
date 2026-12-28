@@ -210,7 +210,8 @@ pub const STARTER_CONFIG: &str = r##"# tsk configuration
 #            except {on}, and two more:
 #              {base_commit}  the commit the task's branch started from
 #              {agent_pane}   the pane of the agent that did the work. With no
-#                             agent running, tsk leaves that argument out
+#                             agent running, tsk leaves that argument out,
+#                             and an option right before it
 # [diff]
 # command = ["git", "diff", "{base_commit}"]
 
@@ -906,6 +907,36 @@ impl RenderedLaunch {
     /// single-quoted for `/bin/sh` alone, where `'\''` is exact by POSIX. `launcher` must be
     /// literal inside double quotes in any shell ([`crate::dispatch::sh_launch_line`] checks).
     pub fn shell_script(&self, launcher: &str) -> String {
+        format!("{}exec{}\n", self.shell_head(launcher), self.shell_argv())
+    }
+
+    /// [`Self::shell_script`] for a tool a person looks at, in a pane that closes with the script.
+    /// One that failed, or only printed something, would be gone before anyone read it, so the
+    /// pane then waits for `Enter`.
+    pub fn shell_viewer_script(&self, launcher: &str) -> String {
+        // A pager that was quit early ends its writer with SIGPIPE, which is 141.
+        format!(
+            "{}trap : INT\n\
+             tsk_began=$(date +%s)\n\
+             {}\n\
+             tsk_status=$?\n\
+             [ \"$tsk_status\" -eq 141 ] && tsk_status=0\n\
+             if [ \"$tsk_status\" -ne 0 ] || [ $(($(date +%s) - tsk_began)) -lt 2 ]; then\n    \
+             printf '\\n[tsk] the diff tool ended with status %s. Press Enter to close. ' \"$tsk_status\"\n    \
+             read -r tsk_answer\n\
+             fi\n\
+             exit \"$tsk_status\"\n",
+            self.shell_head(launcher),
+            self.shell_argv().trim_start()
+        )
+    }
+
+    fn shell_argv(&self) -> String {
+        let quoted = self.argv.iter().map(|argument| shell_quote(argument));
+        quoted.map(|argument| format!(" {argument}")).collect()
+    }
+
+    fn shell_head(&self, launcher: &str) -> String {
         let login = format!("/bin/sh \"{launcher}\" login");
         let mut script = format!(
             "# tsk dispatch launcher: runs once in your login shell, then deletes itself.\n\
@@ -923,12 +954,6 @@ impl RenderedLaunch {
                 shell_quote(value)
             ));
         }
-        script.push_str("exec");
-        for argument in &self.argv {
-            script.push(' ');
-            script.push_str(&shell_quote(argument));
-        }
-        script.push('\n');
         script
     }
 
@@ -946,8 +971,40 @@ impl RenderedLaunch {
     /// safe for task text, so the program resolves only to an executable or a PowerShell
     /// script; a name that finds nothing else refuses in the pane and starts nothing.
     pub fn powershell_script(&self) -> String {
+        let mut script = self.powershell_head(None);
+        script.push_str("& $TskCommand @TskArguments\nexit $LASTEXITCODE\n");
+        script
+    }
+
+    /// [`Self::powershell_script`] for a tool a person looks at, run in `cwd`: the pane's own
+    /// shell never is there, where it would keep the directory from being removed. `waits` is for
+    /// a pane that closes with the script, as in [`Self::shell_viewer_script`].
+    pub fn powershell_viewer_script(&self, cwd: &Path, waits: bool) -> String {
+        let mut script = self.powershell_head(Some(cwd));
+        script.push_str(
+            "$TskWatch = [Diagnostics.Stopwatch]::StartNew()\n\
+             & $TskCommand @TskArguments\n\
+             $TskStatus = [int]$LASTEXITCODE\n",
+        );
+        if waits {
+            script.push_str(
+                "if ($TskStatus -ne 0 -or $TskWatch.ElapsedMilliseconds -lt 2000) {\n    \
+                 $null = Read-Host \"`n[tsk] the diff tool ended with status $TskStatus. Press Enter to close\"\n\
+                 }\n",
+            );
+        }
+        script.push_str("exit $TskStatus\n");
+        script
+    }
+
+    /// Everything before the program runs: `$TskCommand` and `$TskArguments` are set.
+    fn powershell_head(&self, cwd: Option<&Path>) -> String {
         let text = |value: &str| format!("(TskText '{}')", base64_text(value));
         let mut script = String::from(POWERSHELL_PRELUDE);
+        if let Some(cwd) = cwd {
+            let cwd = text(&cwd.to_string_lossy());
+            script.push_str(&format!("Set-Location -LiteralPath {cwd}\n"));
+        }
         for (key, value) in &self.env {
             script.push_str(&format!(
                 "[Environment]::SetEnvironmentVariable({}, {}, 'Process')\n",
@@ -961,7 +1018,7 @@ impl RenderedLaunch {
         for argument in arguments {
             script.push_str(&format!("    (TskArgument {})\n", text(argument)));
         }
-        script.push_str(")\n& $TskCommand @TskArguments\nexit $LASTEXITCODE\n");
+        script.push_str(")\n");
         script
     }
 }
@@ -1221,6 +1278,10 @@ impl DiffSettings {
         self.command.iter().any(|part| part.contains(BASE_COMMIT))
     }
 
+    pub fn uses_base(&self) -> bool {
+        self.command.iter().any(|part| part.contains("{base}"))
+    }
+
     pub fn uses_agent_pane(&self) -> bool {
         self.command.iter().any(|part| part.contains(AGENT_PANE))
     }
@@ -1247,7 +1308,9 @@ impl DiffSettings {
                 last_is_option = false;
                 continue;
             }
-            last_is_option = part.starts_with('-') && !part.contains('=') && part != "--";
+            last_is_option = part.starts_with('-')
+                && !part.contains('=')
+                && !matches!(part.as_str(), "-" | "--");
             argv.push(substitute(part, &replacements));
         }
         argv
@@ -2189,7 +2252,62 @@ command = ["pi"]
         );
         assert_eq!(render(&apart, None), ["x", "--wrap", "z"]);
         assert_eq!(render(&["x", "a", "{agent_pane}"], None), ["x", "a"]);
-        assert_eq!(render(&["x", "--", "{agent_pane}"], None), ["x", "--"]);
+        for plain in ["--", "-"] {
+            assert_eq!(render(&["x", plain, "{agent_pane}"], None), ["x", plain]);
+        }
+    }
+
+    /// A tool that failed or only printed something waits for a key. One that was used does not.
+    #[cfg(unix)]
+    #[test]
+    fn a_viewer_waits_only_when_its_output_would_be_lost() {
+        use std::io::Write;
+        use std::process::Stdio;
+        let dir = TempDir::new("viewer");
+        let run = |program: &str| {
+            let launcher = dir.path().join("viewer.sh");
+            let argv = ["/bin/sh", "-c", program].map(str::to_string).to_vec();
+            let rendered = RenderedLaunch {
+                argv,
+                env: BTreeMap::new(),
+            };
+            let script = rendered.shell_viewer_script(&launcher.to_string_lossy());
+            fs::write(&launcher, script).expect("script");
+            let mut child = Command::new("/bin/sh")
+                .arg(&launcher)
+                .arg("login")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("run");
+            let _ = child.stdin.take().expect("stdin").write_all(b"\n");
+            let output = child.wait_with_output().expect("wait");
+            assert!(!launcher.exists(), "it deletes itself");
+            let text = String::from_utf8(output.stdout).expect("text");
+            (text.contains("Press Enter"), output.status.code())
+        };
+        assert_eq!(run("echo short"), (true, Some(0)));
+        assert_eq!(run("sleep 2.1; exit 3"), (true, Some(3)));
+        assert_eq!(run("sleep 2.1"), (false, Some(0)));
+        // The pager was quit.
+        assert_eq!(run("sleep 2.1; kill -s PIPE $$"), (false, Some(0)));
+    }
+
+    #[test]
+    fn a_powershell_viewer_goes_to_the_worktree_by_itself() {
+        let rendered = RenderedLaunch {
+            argv: vec!["leaf".into(), "diff".into()],
+            env: BTreeMap::new(),
+        };
+        let cwd = Path::new(r"C:\Users\it's me\w");
+        let script = rendered.powershell_viewer_script(cwd, false);
+        let encoded = base64_text(&cwd.to_string_lossy());
+        assert!(script.contains(&format!("Set-Location -LiteralPath (TskText '{encoded}')")));
+        assert!(!script.contains("Read-Host") && !script.contains("it's me"));
+        assert!(rendered
+            .powershell_viewer_script(cwd, true)
+            .contains("Read-Host"));
+        assert!(!rendered.powershell_script().contains("Set-Location"));
     }
 
     #[test]

@@ -1100,7 +1100,7 @@ fn without_agent(program: &Path, at: Workspace) -> Result<Leftover, RootPaneErro
             continue;
         };
         let pane = pane_id(session, block);
-        if label_of(entry).is_some_and(super::review::is_review_label) {
+        if label_of(entry).is_some_and(super::diff::is_side_pane_label) {
             anchor.get_or_insert(pane);
             continue;
         }

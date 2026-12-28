@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 use super::super::{
     open_diff_with_host, prepare_diff, rex, CreatedWorktree, DiffError, DiffRequest, DispatchHost,
-    FoundAgent, HostKind, PaneAgent, PaneAnchor, RootPaneError, SystemDispatchHost,
+    FoundAgent, HostKind, HostPlatform, PaneAgent, PaneAnchor, RootPaneError, SystemDispatchHost,
 };
 use super::rex_stub;
 use crate::agents::{ConfigDocument, DiffSettings};
@@ -53,6 +53,7 @@ impl Drop for TempDir {
 #[derive(Default)]
 struct DiffHost {
     rex: bool,
+    windows: bool,
     found: Option<FoundAgent>,
     anchor: PaneAnchor,
     asked: Vec<(String, Option<String>)>,
@@ -94,6 +95,18 @@ impl DispatchHost for DiffHost {
     }
     fn pane_anchor(&mut self, _: &str) -> Result<PaneAnchor, String> {
         Ok(self.anchor.clone())
+    }
+    fn platform(&self) -> HostPlatform {
+        match self.windows {
+            true => HostPlatform::Windows,
+            false => HostPlatform::Unix,
+        }
+    }
+    fn launcher_path(&self, key: &str) -> Result<PathBuf, String> {
+        Ok(match self.windows {
+            true => format!(r"C:\tsk\launchers\{}.ps1", key.replace(['/', ':'], "_")).into(),
+            false => format!("/tsk/launchers/{}.sh", key.replace(['/', ':'], "_")).into(),
+        })
     }
     fn launches_as_command(&self) -> bool {
         self.rex
@@ -223,6 +236,14 @@ fn a_task_without_a_usable_worktree_or_tool_says_which() {
         ..live.clone()
     };
     assert_eq!(refuse(Some(old.clone()), &tool), DiffError::NoBaseCommit);
+    let baseless = Dispatch {
+        base: None,
+        ..live.clone()
+    };
+    assert_eq!(
+        refuse(Some(baseless), &settings(&["sh", "origin/{base}...-"])),
+        DiffError::NoBase
+    );
     // A command that does not ask for the commit works with an old record.
     DiffRequest::new(&task(Some(old)), settings(&["sh"]), HostKind::Herdr).expect("allowed");
 
@@ -468,4 +489,42 @@ fn rex_splits_the_boards_own_block_focuses_the_new_one_and_closes_it_at_the_end(
         .expect("a split");
     assert!(split.contains("\"anchor_id\":\"block:b\""), "{split}");
     assert!(split.contains("\"session_id\":\"session:stub\""), "{split}");
+}
+
+/// A pane that closes with the tool waits when its output would be lost. One with a shell of its
+/// own does not, and on Windows that shell never sits in the worktree, which could then not be
+/// removed.
+#[test]
+fn the_pane_fits_how_its_host_closes_it() {
+    let temp = TempDir::new();
+    for (rex, windows) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (kind, on) = match rex {
+            true => (HostKind::Rex, AgentHost::Rex),
+            false => (HostKind::Herdr, AgentHost::Herdr),
+        };
+        let task = task(Some(record(&temp.worktree(), on)));
+        let request = DiffRequest::new(&task, settings(&["sh"]), kind).expect("request");
+        let mut host = DiffHost {
+            rex,
+            windows,
+            ..DiffHost::default()
+        };
+        open_diff_with_host(&request, &mut host).expect("opened");
+        assert_eq!(host.scripts[0].contains("Press Enter"), rex);
+        let start = &host.opened[0].1;
+        assert_eq!(start == &temp.worktree(), !windows, "{}", start.display());
+    }
+}
+
+/// Neither host takes a diff pane for the agent's once that one is closed.
+#[test]
+fn a_diff_pane_is_never_the_agents() {
+    use super::super::system::herdr::herdr_agent_pane;
+    let panes = |label: &str| serde_json::json!({"result": {"panes": [{"pane_id": "w1:p9", "label": label}]}});
+    assert_eq!(
+        herdr_agent_pane(&panes("diff-t12"), Some("t12-claude")),
+        None
+    );
+    let own = herdr_agent_pane(&panes("diff-tool"), Some("t12-claude"));
+    assert_eq!(own.as_deref(), Some("w1:p9"));
 }

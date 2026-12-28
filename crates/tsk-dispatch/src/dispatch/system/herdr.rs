@@ -90,8 +90,8 @@ pub(in crate::dispatch) fn herdr_agent_pane(list: &Value, agent: Option<&str>) -
 }
 
 /// [`herdr_agent_pane`], with the label the list gives that pane (`None` for none or empty).
-/// The fallback skips reviewer panes (`review-t<n>-<profile>`) so a closed builder pane never
-/// makes `start_route` or `dispatch again` confuse an open reviewer for the builder.
+/// The fallback skips reviewer and diff panes (`review-t<n>-<profile>`, `diff-t<n>`) so a closed
+/// builder pane never makes `start_route` or `dispatch again` take one for the builder.
 pub(in crate::dispatch) fn herdr_agent_pane_labelled(
     list: &Value,
     agent: Option<&str>,
@@ -105,7 +105,7 @@ pub(in crate::dispatch) fn herdr_agent_pane_labelled(
         .or_else(|| {
             panes
                 .iter()
-                .find(|pane| !label(pane).is_some_and(super::super::review::is_review_label))
+                .find(|pane| !label(pane).is_some_and(super::super::diff::is_side_pane_label))
         })?;
     let pane = found.get("pane_id")?.as_str()?.to_string();
     let label = label(found)
@@ -142,7 +142,7 @@ pub(in crate::dispatch) fn herdr_review_pane_entry(
 }
 
 /// Whether a `herdr pane list` answer contains at least one pane and every pane is labelled as
-/// a reviewer pane (`review-t<n>-...`).
+/// a reviewer or diff pane (`review-t<n>-...`, `diff-t<n>`).
 pub(in crate::dispatch) fn herdr_only_review_panes(list: &Value) -> bool {
     list.pointer("/result/panes")
         .and_then(Value::as_array)
@@ -151,7 +151,7 @@ pub(in crate::dispatch) fn herdr_only_review_panes(list: &Value) -> bool {
                 && panes.iter().all(|pane| {
                     pane.get("label")
                         .and_then(Value::as_str)
-                        .is_some_and(super::super::review::is_review_label)
+                        .is_some_and(super::super::diff::is_side_pane_label)
                 })
         })
 }
@@ -164,7 +164,7 @@ pub(in crate::dispatch) fn herdr_missing_builder_pane(
 ) -> RootPaneError {
     if herdr_only_review_panes(list) {
         RootPaneError::Failed(format!(
-            "herdr workspace {workspace_id} has only a reviewer pane left; close it to relaunch"
+            "herdr workspace {workspace_id} has only a reviewer or diff pane left; close it to relaunch"
         ))
     } else {
         RootPaneError::Failed(format!("herdr workspace {workspace_id} has no root pane"))

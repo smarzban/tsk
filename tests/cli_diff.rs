@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,6 +12,18 @@ use tsk_tui::domain::{AgentHost, Dispatch, DomainState, ProvenanceOrigin, TaskSc
 use tsk_tui::store::TaskStore;
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// `command` as a terminal starts it. A test run in the background ignores `ctrl+c`, and hands
+/// that on.
+fn interruptible(command: &mut Command) -> &mut Command {
+    // SAFETY: `signal` may be called between fork and exec, and nothing else is.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            Ok(())
+        })
+    }
+}
 
 struct World(PathBuf);
 
@@ -79,8 +92,7 @@ impl World {
 
     fn run(&self, args: &[&str], envs: &[(&str, &str)]) -> Output {
         let path = std::env::var("PATH").unwrap_or_default();
-        Command::new(env!("CARGO_BIN_EXE_tsk"))
-            .args(args)
+        interruptible(Command::new(env!("CARGO_BIN_EXE_tsk")).args(args))
             .arg("--state-dir")
             .arg(self.0.join("state"))
             .env("PATH", format!("{}:{path}", self.0.display()))
@@ -149,4 +161,62 @@ fn each_refusal_has_its_code() {
     world.configure(&["tool"]);
     fs::remove_dir(world.0.join("worktree")).expect("remove");
     refused(&["diff", "T1"], &[], 1, "worktree-missing: ");
+}
+
+#[test]
+fn quitting_the_pager_early_is_no_failure() {
+    let world = World::new();
+    // As git ends when `less` is quit before it read everything.
+    for ending in ["kill -s PIPE $$", "exit 141"] {
+        world.configure(&["sh", "-c", ending]);
+        let output = world.run(&["diff", "T1"], &[]);
+        assert_eq!(output.status.code(), Some(0), "{ending}: {output:?}");
+    }
+}
+
+/// `ctrl+c` reaches the whole foreground group. The tool decides what it means, and tsk waits.
+#[test]
+fn an_interrupt_is_the_tools_to_handle() {
+    let world = World::new();
+    let ready = world.0.join("ready");
+    let script = format!(
+        "trap 'echo kept' INT; : > '{}'; n=0; while [ $n -lt 30 ]; do sleep 0.1; n=$((n+1)); done; echo done",
+        ready.display()
+    );
+    world.configure(&["sh", "-c", &script]);
+    let child = interruptible(&mut Command::new(env!("CARGO_BIN_EXE_tsk")))
+        .args(["diff", "T1", "--state-dir"])
+        .arg(world.0.join("state"))
+        .env_remove("HERDR_ENV")
+        .env_remove("REX_BLOCK")
+        .env_remove("REX_SESSION")
+        .stdout(std::process::Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .expect("run tsk");
+    let group = child.id();
+    let began = std::time::Instant::now();
+    while !ready.exists() {
+        assert!(began.elapsed().as_secs() < 20, "the tool never started");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let sent = Command::new("kill")
+        .args(["-s", "INT", "--", &format!("-{group}")])
+        .status()
+        .expect("kill");
+    assert!(sent.success());
+    let output = child.wait_with_output().expect("wait");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("kept") && text.contains("done"), "{text}");
+}
+
+/// A tool that does not handle `ctrl+c` still ends by it.
+#[test]
+fn an_interrupt_ends_a_tool_that_does_not_handle_it() {
+    let world = World::new();
+    world.configure(&["sh", "-c", "kill -s INT $$; echo survived"]);
+    let output = world.run(&["diff", "T1"], &[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("survived"));
 }
