@@ -37,10 +37,7 @@ pub(super) enum ArmResult {
 use uuid::Uuid;
 
 use crate::context::InvocationSnapshot;
-use crate::dispatch::exec::BaseAt;
-use crate::domain::{
-    status_word, DomainError, DomainState, EnvId, HumanStatus, TaskScope, UndoEntry,
-};
+use crate::domain::{status_word, DomainError, DomainState, HumanStatus, TaskScope, UndoEntry};
 use crate::ui::edit::{delete_last_word, flatten_line_breaks};
 use crate::ui::input::BoardIntent;
 use crate::ui::mouse::BoardPopup;
@@ -64,23 +61,10 @@ fn base_target_project(domain: &DomainState, ids: &[Uuid]) -> Result<Repository,
             .get(*id)
             .ok_or_else(|| format!("unknown task {id}"))?;
         if let TaskScope::Project { .. } = &task.scope {
-            return repository_of(domain, &task.scope, task.env.as_ref());
+            return Repository::of(domain, &task.scope, task.env.as_ref());
         }
     }
     Err("base requires a project task".to_string())
-}
-
-/// The repository a task in `scope`, sent to `env` itself, runs in.
-pub(in crate::ui::board) fn repository_of(
-    domain: &DomainState,
-    scope: &TaskScope,
-    env: Option<&EnvId>,
-) -> Result<Repository, String> {
-    if let Some(at) = BaseAt::of(domain, scope, env)? {
-        return Ok(Repository::There(at));
-    }
-    let here = crate::git_base::repository_here(domain, scope)?;
-    Ok(Repository::Here(here.to_path_buf()))
 }
 
 /// What the row says when Shift+Enter reaches a form as Ctrl+J (#125).

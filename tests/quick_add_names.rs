@@ -282,7 +282,7 @@ fn the_list_sits_right_above_its_word_and_fits_every_size() {
             .expect("input row");
         let column = |row: &str, text: &str| row.find(text).map(|at| row[..at].chars().count());
         let word = column(&rows[input], "@c");
-        assert_eq!(column(&rows[input - 1], "╰"), word, "{rows:#?}");
+        assert_eq!(column(&rows[input - 1], "└"), word, "{rows:#?}");
         assert!(rows[input - 2].contains("codex"), "{rows:#?}");
         assert!(rows[input - 3].contains("▸ claude"), "{rows:#?}");
         assert!(
@@ -297,6 +297,46 @@ fn the_list_sits_right_above_its_word_and_fits_every_size() {
         rows.iter().any(|row| row.contains("▸ claude  agent │")),
         "{rows:#?}"
     );
+}
+
+#[test]
+fn a_list_longer_than_its_rows_scrolls_and_counts() {
+    let mut line = Line::open();
+    line.key(KeyCode::Esc);
+    for number in 10..30 {
+        let path = format!("/repos/project-{number}");
+        line.domain
+            .create(
+                "Task",
+                None,
+                TaskScope::Project { path },
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("task");
+    }
+    line.model.sync_from_domain(&line.domain);
+    line.apply(BoardIntent::OpenCapture);
+    let mut line = line.typed("Fix +project");
+    let shown = |line: &Line| {
+        let rows = line.screen(80, 24);
+        let names = rows.iter().filter(|row| row.contains("project-")).count();
+        (names, rows.join("\n"))
+    };
+    let (names, screen) = shown(&line);
+    assert_eq!(names, 8, "{screen}");
+    assert!(screen.contains(" 1/20 ┘"), "{screen}");
+    for _ in 0..11 {
+        line.key(KeyCode::Down);
+    }
+    let (names, screen) = shown(&line);
+    assert_eq!(names, 8, "{screen}");
+    assert!(screen.contains(" 12/20 ┘"), "{screen}");
+    let picked = &line.model.quick_add_completion().expect("list").rows[11].label;
+    assert!(screen.contains(&format!("▸ {picked}")), "{screen}");
+    // A list that fits has no count.
+    let (_, screen) = shown(&line.typed("-11"));
+    assert!(!screen.contains('/'), "{screen}");
 }
 
 #[test]
@@ -350,4 +390,62 @@ fn branches_of_the_named_project_complete() {
         (task.title.as_str(), task.base.as_deref()),
         ("Fix", Some("release"))
     );
+}
+
+/// `=dev` means a branch of the project the line names by then, wherever the words stand.
+#[test]
+fn a_branch_follows_the_project_of_the_line() {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let repo: PathBuf = std::env::temp_dir().join(format!(
+        "tsk-quick-add-place-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&repo).expect("mkdir");
+    let git = |args: &[&str]| {
+        let run = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(run.status.success(), "{run:?}");
+    };
+    git(&["init", "-q", "-b", "dev"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    let folder = repo
+        .file_name()
+        .expect("name")
+        .to_string_lossy()
+        .into_owned();
+    let mut line = Line::open();
+    line.key(KeyCode::Esc);
+    let path = repo.to_string_lossy().into_owned();
+    line.domain
+        .create(
+            "Seed",
+            None,
+            TaskScope::Project { path },
+            ProvenanceOrigin::Manual,
+            None,
+        )
+        .expect("task");
+    line.model.sync_from_domain(&line.domain);
+    line.apply(BoardIntent::OpenCapture);
+
+    // The project comes after its branch.
+    let mut line = line.typed(&format!("Fix =dev +{folder} "));
+    let screen = line.screen(140, 24).join("\n");
+    assert!(screen.contains(" · =dev · +"), "{screen}");
+    // Without the project it is text again, and the task goes to the desk.
+    for _ in 0..folder.chars().count() + 2 {
+        line.key(KeyCode::Backspace);
+    }
+    let screen = line.screen(140, 24).join("\n");
+    assert!(screen.contains(" add to desk "), "{screen}");
+    let task = line.saved();
+    std::fs::remove_dir_all(&repo).expect("remove");
+    assert_eq!((task.title.as_str(), task.base), ("Fix =dev", None));
 }

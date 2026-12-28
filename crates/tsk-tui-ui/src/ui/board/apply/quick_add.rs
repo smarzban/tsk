@@ -38,26 +38,13 @@ pub(super) fn apply_quick_add(
         model.clear_message();
         return Ok(ArmResult::Handled(IntentOutcome::None));
     }
-    let edits = matches!(
-        intent,
-        BoardIntent::QuickAddInsert(_)
-            | BoardIntent::QuickAddInsertText(_)
-            | BoardIntent::QuickAddBackspace
-            | BoardIntent::QuickAddDeleteForward
-            | BoardIntent::QuickAddMoveLeft
-            | BoardIntent::QuickAddMoveRight
-            | BoardIntent::QuickAddMoveLineStart
-            | BoardIntent::QuickAddMoveLineEnd
-            | BoardIntent::QuickAddMoveWordLeft
-            | BoardIntent::QuickAddMoveWordRight
-            | BoardIntent::QuickAddDeleteWordLeft
-            | BoardIntent::QuickAddDeleteWordRight
-            | BoardIntent::QuickAddDeleteToLineStart
-            | BoardIntent::QuickAddDeleteToLineEnd
-    );
+    let line = |model: &BoardModel| {
+        let title = &model.quick_add.as_ref()?.title;
+        Some((title.value().to_string(), title.cursor()))
+    };
+    let before = line(model);
     let applied = apply_to_line(domain, model, intent, snapshot)?;
-    if edits {
-        model.note_quick_add_word();
+    if before.is_some() && line(model) != before {
         model.refresh_completion(domain);
     }
     Ok(applied)
@@ -268,15 +255,13 @@ pub(super) fn refresh_quick_add_scope(model: &mut BoardModel, domain: &DomainSta
         return;
     };
     let default = quick_add.default.clone();
-    let lifted = model.lift_quick_add(domain);
-    let (_, tokens) = model.without_signs(domain);
-    if let Some(quick_add) = model.quick_add.as_mut() {
-        quick_add.names.tokens = tokens;
-    }
-    let Ok(lifted) = lifted else {
+    let (line, tokens) = model.without_signs(domain);
+    let lifted = model.lift_line(domain, &line);
+    let Some(quick_add) = model.quick_add.as_mut() else {
         return;
     };
-    if let Some(quick_add) = model.quick_add.as_mut() {
+    quick_add.names.tokens = tokens;
+    if let Ok(lifted) = lifted {
         quick_add.scope = lifted.scope.unwrap_or(default);
         quick_add.env = lifted.env;
     }

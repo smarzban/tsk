@@ -13,6 +13,14 @@ use crate::worker_hub::WorkerEvent;
 use super::filter_pickers::{after_term_matches, on_choice_label};
 use super::*;
 
+/// Whether another task can be set to run after this one.
+pub(super) fn can_be_waited_for(task: &Task) -> bool {
+    !task.soft_deleted
+        && !task.archived
+        && task.status != HumanStatus::Done
+        && task.name().is_some()
+}
+
 impl BoardModel {
     /// Open the assignee picker over `ids`: every defined profile, `@you`, the people already
     /// assigned on the board, `type a name…`, then **none** last. `current` (the cursor task's
@@ -344,11 +352,7 @@ impl BoardModel {
             .iter()
             .map(Arc::as_ref)
             .filter(|task| {
-                !task.soft_deleted
-                    && !task.is_notice()
-                    && !task.archived
-                    && task.status != HumanStatus::Done
-                    && task.name().is_some()
+                can_be_waited_for(task)
                     && (own.is_none() || task.name() != own)
                     && !ids.contains(&task.id)
             })

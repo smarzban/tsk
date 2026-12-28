@@ -101,6 +101,7 @@ A list of names opens over the line while you type a token or a sign. A lone `!`
 | Close the list, and keep a word with a sign as text | `Esc` |
 
 - Typing narrows the list. Names that start with what you typed come first.
+- Up to 8 names show at once. A count such as `3/24` says there are more, and the list scrolls.
 - `>` and `!w` also search task titles.
 - A project goes in by its title, or by its folder name when the title has several words.
 - `#later` or `@dana`, a name the board does not know, offers a new thread or a person. Pick it to use it.

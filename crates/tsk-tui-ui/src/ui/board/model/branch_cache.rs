@@ -111,6 +111,21 @@ pub(in crate::ui::board) enum Repository {
     There(BaseAt),
 }
 
+impl Repository {
+    /// The one a task in `scope`, sent to `env` itself, runs in.
+    pub(in crate::ui::board) fn of(
+        domain: &DomainState,
+        scope: &TaskScope,
+        env: Option<&crate::domain::EnvId>,
+    ) -> Result<Self, String> {
+        if let Some(at) = BaseAt::of(domain, scope, env)? {
+            return Ok(Self::There(at));
+        }
+        let here = crate::git_base::repository_here(domain, scope)?;
+        Ok(Self::Here(here.to_path_buf()))
+    }
+}
+
 /// The base picker's disabled row while its background fetch runs.
 pub const REFRESHING_BRANCHES: &str = "refreshing…";
 
