@@ -282,8 +282,11 @@ fn a_batch_in_one_repository_asks_its_setup_once() {
     let calls = bench.calls();
     assert_eq!(count(&calls, "worktree add"), 3, "{calls:#?}");
     assert_eq!(count(&calls, "rev-parse --show-toplevel"), 1, "{calls:#?}");
-    let remotes = calls.iter().filter(|call| call.ends_with(" remote"));
-    assert_eq!(remotes.count(), 1, "{calls:#?}");
+    assert_eq!(
+        count(&calls, "config --get-regexp ^remote"),
+        1,
+        "{calls:#?}"
+    );
     assert_eq!(
         count(&calls, "for-each-ref --format=%(refname)%09"),
         1,

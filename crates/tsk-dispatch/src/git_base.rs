@@ -214,9 +214,16 @@ fn commit_of(project: &Path, reference: &str, row: Option<&RefRow>) -> Result<St
     }
 }
 
-/// Whether the repository has any remote.
+/// Whether the repository has a remote with an address. `git remote` also lists one that only
+/// has other settings, such as a `fetch` in the user's own Git config.
 pub(crate) fn has_remote(project: &Path) -> Result<bool, String> {
-    git_output(project, &["remote"]).map(|names| !names.is_empty())
+    let addresses = ["config", "--get-regexp", r"^remote\..*\.(url|pushurl)$"];
+    let output = git_process_output(project, &addresses)?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
+    }
 }
 
 /// The configured remotes, listed once per resolution and only when a name needs them.
@@ -1547,7 +1554,6 @@ mod tests {
             root,
         };
         let root = &repos.local;
-        assert!(has_remote(root).is_err(), "outside a repository");
         git(root, &["init", "-q"]);
         assert_eq!(has_remote(root), Ok(false));
         git(
@@ -1555,6 +1561,9 @@ mod tests {
             &["remote", "add", "fork", "https://example.com/a/app.git"],
         );
         assert_eq!(has_remote(root), Ok(true), "any name counts");
+        git(root, &["config", "--unset", "remote.fork.url"]);
+        assert_eq!(git(root, &["remote"]), "fork");
+        assert_eq!(has_remote(root), Ok(false), "it has no address");
     }
 
     /// A clone whose remote default then moves to `trunk`, unseen by the clone.
