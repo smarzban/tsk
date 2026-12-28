@@ -25,10 +25,15 @@ pub fn run(
     let settings =
         DiffSettings::load(&state_dir).map_err(|error| DiffError::Config(error.to_string()))?;
     let request = DiffRequest::new(task, settings, context.host_kind())?;
+    // The tool may stay open for hours. It needs none of the board.
+    drop(state);
     let prepared = prepare_diff(&request, &mut host)?;
     // Said before the tool takes the screen.
-    if let Some(warning) = prepared.warning(request.number) {
-        eprintln!("tsk diff: warning: {warning}");
+    if prepared.agent_gone {
+        eprintln!(
+            "tsk diff: warning: T{}'s agent is not running: the diff tool may pick another one",
+            request.number
+        );
     }
     run_diff_here(&prepared)
 }

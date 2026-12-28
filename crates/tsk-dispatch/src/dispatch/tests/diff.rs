@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 use super::super::{
     open_diff_with_host, prepare_diff, rex, CreatedWorktree, DiffError, DiffRequest, DispatchHost,
-    FoundAgent, HostKind, PaneAgent, RootPaneError, SystemDispatchHost,
+    FoundAgent, HostKind, PaneAgent, PaneAnchor, RootPaneError, SystemDispatchHost,
 };
 use super::rex_stub;
 use crate::agents::{ConfigDocument, DiffSettings};
@@ -54,6 +54,7 @@ impl Drop for TempDir {
 struct DiffHost {
     rex: bool,
     found: Option<FoundAgent>,
+    anchor: PaneAnchor,
     asked: Vec<(String, Option<String>)>,
     opened: Vec<(String, PathBuf, Option<Vec<String>>)>,
     runs: Vec<(String, String)>,
@@ -90,6 +91,9 @@ impl DispatchHost for DiffHost {
         self.found
             .clone()
             .ok_or_else(|| RootPaneError::WorkspaceGone("closed".into()))
+    }
+    fn pane_anchor(&mut self, _: &str) -> Result<PaneAnchor, String> {
+        Ok(self.anchor.clone())
     }
     fn launches_as_command(&self) -> bool {
         self.rex
@@ -278,9 +282,6 @@ fn the_dispatched_agent_is_named_and_never_another_one() {
     let herdr = |found| prepare(HostKind::Herdr, AgentHost::Herdr, found);
     let (argv, ..) = herdr(Some(running("w1:p2", Some("t1-builder"), None)));
     assert_eq!(argv, with("w1:p2"));
-    // Herdr forgets the name when it restarts, and keeps the label.
-    let (argv, ..) = herdr(Some(running("w1:p2", None, Some("t1-builder"))));
-    assert_eq!(argv, with("w1:p2"));
     for found in [
         None,
         Some(running("w1:p2", Some("t9-builder"), Some("t1-builder"))),
@@ -292,6 +293,29 @@ fn the_dispatched_agent_is_named_and_never_another_one() {
     ] {
         let (argv, gone, _) = herdr(found);
         assert_eq!((argv, gone), (without.clone(), true));
+    }
+    // Herdr forgets the name when it restarts, and keeps the label. The agent has to be in the
+    // worktree as well, as for a reply.
+    let inside = temp.worktree().to_string_lossy().into_owned();
+    let elsewhere = temp.0.to_string_lossy().into_owned();
+    for (label, cwd, is_it) in [
+        ("t1-builder", &inside, true),
+        ("t1-builder", &elsewhere, false),
+        ("t2-builder", &inside, false),
+    ] {
+        let task = task(Some(record(&temp.worktree(), AgentHost::Herdr)));
+        let request =
+            DiffRequest::new(&task, settings(&command), HostKind::Herdr).expect("request");
+        let mut host = DiffHost {
+            found: Some(running("w1:p2", None, None)),
+            anchor: PaneAnchor {
+                label: Some(label.into()),
+                cwd: Some(cwd.clone()),
+            },
+            ..DiffHost::default()
+        };
+        let prepared = prepare_diff(&request, &mut host).expect("prepared");
+        assert_eq!(!prepared.agent_gone, is_it, "{label} in {cwd}");
     }
     // Another host cannot be asked.
     for kind in [HostKind::Rex, HostKind::Standalone] {

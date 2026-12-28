@@ -24,7 +24,7 @@ use super::{
     },
     exec::{reconcile, ClaimedLaunch, EnvironmentExecutor, LaunchQuery, Reconciled},
     host::worktree_path,
-    launcher::{own_launcher, powershell_launch_line, sh_launch_line},
+    launcher::{launcher_command, own_launcher, powershell_launch_line, sh_launch_line},
     naming::{
         agent_name, approved_brief, free_branch, rendered_artifacts, rendered_steps,
         workspace_label, DispatchNames,
@@ -953,24 +953,13 @@ fn run_launch(
                         ),
                     )
                     .map_err(DispatchError::Host)?;
-                vec![
-                    "/bin/sh".to_string(),
-                    launcher.to_string_lossy().into_owned(),
-                ]
+                launcher_command(None, &launcher)
             }
             HostPlatform::Windows => {
                 let launcher = host
                     .write_launcher(launcher, &rendered.powershell_script())
                     .map_err(DispatchError::Host)?;
-                let powershell = powershell.expect("checked before launch");
-                vec![
-                    powershell.to_string_lossy().into_owned(),
-                    "-NoProfile".to_string(),
-                    "-ExecutionPolicy".to_string(),
-                    "Bypass".to_string(),
-                    "-File".to_string(),
-                    launcher.to_string_lossy().into_owned(),
-                ]
+                launcher_command(powershell, &launcher)
             }
         };
         let opened = if let Err(reason) = sending() {

@@ -1034,11 +1034,8 @@ impl BoardModel {
         Result<crate::dispatch::OpenedDiff, crate::dispatch::DiffError>,
     )> {
         let mut slot = self.diff.0.borrow_mut();
-        let (number, result) = {
-            let (number, job) = slot.as_ref()?;
-            (*number, job.take()?)
-        };
-        *slot = None;
+        let result = slot.as_ref()?.1.take()?;
+        let (number, _) = slot.take()?;
         Some((number, result))
     }
 

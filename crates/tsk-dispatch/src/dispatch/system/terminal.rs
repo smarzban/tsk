@@ -14,7 +14,7 @@ use super::herdr::{
     created_worktree_from_value, herdr_agent_pane, herdr_agent_pane_labelled, herdr_close_pane,
     herdr_json, herdr_label_pane_with, herdr_missing_builder_pane, herdr_only_review_panes,
     herdr_pane_is_shell, herdr_pane_list, herdr_review_pane_entry, herdr_review_pane_state,
-    herdr_split_pane_id, pane_agent_outcome, pane_anchor_of, prompt_outcome, rename_outcome,
+    herdr_split_right, pane_agent_outcome, pane_anchor_of, prompt_outcome, rename_outcome,
     HERDR_CALL_TIMEOUT, HERDR_LABEL_TIMEOUT, HERDR_WORKTREE_TIMEOUT,
 };
 use super::SystemDispatchHost;
@@ -339,19 +339,8 @@ impl SystemDispatchHost {
                 "herdr workspace {workspace_id} has no builder pane"
             ))
         })?;
-        let output = crate::process::output(
-            Command::new(&self.herdr)
-                .args(["pane", "split", &anchor, "--direction", "right", "--cwd"])
-                .arg(cwd)
-                .arg("--no-focus"),
-            "herdr",
-            HERDR_CALL_TIMEOUT,
-        )
-        .map_err(RootPaneError::Failed)?;
-        let value = herdr_json(output).map_err(RootPaneError::Failed)?;
-        let pane_id = herdr_split_pane_id(&value).ok_or_else(|| {
-            RootPaneError::Failed("herdr pane split response is missing pane_id".into())
-        })?;
+        let pane_id =
+            herdr_split_right(&self.herdr, &anchor, cwd, false).map_err(RootPaneError::Failed)?;
         if let Err(error) = herdr_label_pane_with(&self.herdr, &pane_id, label, HERDR_LABEL_TIMEOUT)
         {
             let _ = herdr_close_pane(&self.herdr, &pane_id);
@@ -374,16 +363,7 @@ impl SystemDispatchHost {
             .herdr_here
             .as_deref()
             .ok_or("tsk does not know which Herdr pane it runs in: HERDR_PANE_ID is not set")?;
-        let output = crate::process::output(
-            Command::new(&self.herdr)
-                .args(["pane", "split", anchor, "--direction", "right", "--cwd"])
-                .arg(cwd)
-                .arg("--focus"),
-            "herdr",
-            HERDR_CALL_TIMEOUT,
-        )?;
-        let pane = herdr_split_pane_id(&herdr_json(output)?)
-            .ok_or("herdr pane split response is missing pane_id")?;
+        let pane = herdr_split_right(&self.herdr, anchor, cwd, true)?;
         // The label only names the pane for the person: the diff opens without one too.
         let _ = herdr_label_pane_with(&self.herdr, &pane, label, HERDR_LABEL_TIMEOUT);
         Ok(pane)

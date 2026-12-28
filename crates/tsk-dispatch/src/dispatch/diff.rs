@@ -8,14 +8,13 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use crate::agents::{find_unix_program, DiffSettings, RenderContext, RenderedLaunch};
-use crate::domain::{Dispatch, Task};
+use crate::domain::{AgentHost, Dispatch, Task};
 
 use super::{
-    launcher::{own_launcher, powershell_launch_line, sh_launch_line},
+    launcher::{launcher_command, own_launcher, powershell_launch_line, sh_launch_line},
     naming::{agent_name, rendered_artifacts, rendered_steps},
-    rex,
-    route::owned_elsewhere,
-    DispatchHost, HostKind, HostPlatform, PaneAgent,
+    reply::sits_where_dispatched,
+    rex, DispatchHost, HostKind, HostPlatform, PaneAgent,
 };
 
 /// Why a joined device's board opens no diff.
@@ -147,19 +146,9 @@ pub struct PreparedDiff {
     pub agent_gone: bool,
 }
 
-impl PreparedDiff {
-    /// What to say about an agent that could not be named, if anything.
-    pub fn warning(&self, number: u64) -> Option<String> {
-        self.agent_gone.then(|| {
-            format!("T{number}'s agent is not running: the diff tool may pick another one")
-        })
-    }
-}
-
 /// The diff tool that opened beside the board.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenedDiff {
-    pub pane_id: String,
     /// As [`PreparedDiff::agent_gone`].
     pub agent_gone: bool,
 }
@@ -242,23 +231,24 @@ pub fn prepare_diff(
 fn agent_pane(request: &DiffRequest, host: &mut impl DispatchHost) -> Option<String> {
     let record = request.record();
     let assignee = request.task.dispatched_agent();
-    if assignee.is_empty()
-        || !request.host_kind.is_hosted()
-        || owned_elsewhere(record, request.host_kind)
-    {
+    // Only the host it runs in can be asked.
+    if assignee.is_empty() || request.host_kind.agent_host() != Some(record.host) {
         return None;
     }
     let expected = agent_name(request.number, assignee);
     let found = host.find_agent(&record.session, Some(&expected)).ok()?;
+    let herdr = record.host == AgentHost::Herdr;
     let is_it = match &found.agent {
         PaneAgent::Present { name: Some(name) } => *name == expected,
-        // A Herdr restart clears an agent's name and keeps its pane's label.
-        PaneAgent::Present { name: None } => found.label.as_deref() == Some(expected.as_str()),
-        PaneAgent::Absent => false,
+        // A Herdr restart clears an agent's name.
+        PaneAgent::Present { name: None } if herdr => {
+            sits_where_dispatched(record, &found.pane, &expected, host).unwrap_or(false)
+        }
+        PaneAgent::Present { name: None } | PaneAgent::Absent => false,
     };
-    is_it.then(|| match request.host_kind {
-        HostKind::Rex => rex::block_id(&found.pane).to_string(),
-        HostKind::Herdr | HostKind::Standalone => found.pane,
+    is_it.then(|| match record.host {
+        AgentHost::Rex => rex::block_id(&found.pane).to_string(),
+        AgentHost::Herdr => found.pane,
     })
 }
 
@@ -273,12 +263,11 @@ pub fn open_diff_with_host(
     let prepared = prepare_diff(request, host)?;
     let key = own_launcher(&request.record().session);
     let label = format!("diff-t{}", request.number);
-    let opened = open_pane(&prepared, &key, &label, host);
-    if opened.is_err() {
+    if let Err(error) = open_pane(&prepared, &key, &label, host) {
         host.remove_launcher(&key);
+        return Err(error);
     }
     Ok(OpenedDiff {
-        pane_id: opened?,
         agent_gone: prepared.agent_gone,
     })
 }
@@ -288,7 +277,7 @@ fn open_pane(
     key: &str,
     label: &str,
     host: &mut impl DispatchHost,
-) -> Result<String, DiffError> {
+) -> Result<(), DiffError> {
     let refused = |error: super::DispatchError| DiffError::Host(error.to_string());
     let rendered = RenderedLaunch {
         argv: prepared.argv.clone(),
@@ -296,49 +285,40 @@ fn open_pane(
     };
     let launcher = host.launcher_path(key).map_err(DiffError::Host)?;
     // The line is checked before anything is written or opened.
-    let (script, line, command) = match host.platform() {
+    let (script, line, powershell) = match host.platform() {
         HostPlatform::Unix => {
-            let path = launcher.to_string_lossy().into_owned();
             let line = sh_launch_line(&launcher).map_err(refused)?;
-            let script = rendered.shell_script(&path);
-            (script, line, vec!["/bin/sh".to_string(), path])
+            (
+                rendered.shell_script(&launcher.to_string_lossy()),
+                line,
+                None,
+            )
         }
         HostPlatform::Windows => {
-            if let Some(batch) = host.batch_only_program(&prepared.argv[0], &rendered.env) {
-                return Err(DiffError::Config(crate::agents::batch_only_refusal(
-                    &prepared.argv[0],
-                    &batch,
-                )));
+            let program = &prepared.argv[0];
+            if let Some(batch) = host.batch_only_program(program, &rendered.env) {
+                let refusal = crate::agents::batch_only_refusal(program, &batch);
+                return Err(DiffError::Config(refusal));
             }
             let powershell = host.powershell_path().map_err(DiffError::Host)?;
             let line = powershell_launch_line(&powershell, &launcher).map_err(refused)?;
-            let command = [
-                &powershell.to_string_lossy(),
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                &launcher.to_string_lossy(),
-            ]
-            .map(str::to_string)
-            .to_vec();
-            (rendered.powershell_script(), line, command)
+            (rendered.powershell_script(), line, Some(powershell))
         }
     };
     host.write_launcher(key, &script).map_err(DiffError::Host)?;
-    if host.launches_as_command() {
-        return host
-            .open_pane_here(label, &prepared.worktree, Some(&command))
-            .map_err(DiffError::Host);
-    }
+    let command = host
+        .launches_as_command()
+        .then(|| launcher_command(powershell.as_deref(), &launcher));
     let pane = host
-        .open_pane_here(label, &prepared.worktree, None)
+        .open_pane_here(label, &prepared.worktree, command.as_deref())
         .map_err(DiffError::Host)?;
-    if let Err(error) = host.run_in_pane(&pane, &line) {
-        let _ = host.close_review_pane(&pane);
-        return Err(DiffError::Host(error));
+    if command.is_none() {
+        if let Err(error) = host.run_in_pane(&pane, &line) {
+            let _ = host.close_review_pane(&pane);
+            return Err(DiffError::Host(error));
+        }
     }
-    Ok(pane)
+    Ok(())
 }
 
 /// Run the tool in this terminal and wait for it.

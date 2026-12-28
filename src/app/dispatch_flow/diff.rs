@@ -28,11 +28,11 @@ pub(in crate::app) fn open_diff_from_board(
     let name = task.board_identifier().unwrap_or_else(|| "the task".into());
     let request = DiffSettings::load(store.path())
         .map_err(|error| DiffError::Config(error.to_string()))
-        .and_then(|settings| DiffRequest::new(task, settings, host_kind));
-    let request = match request {
-        Ok(_) if !host_kind.is_hosted() => Err(DiffError::NoHost),
-        request => request,
-    };
+        .and_then(|settings| DiffRequest::new(task, settings, host_kind))
+        .and_then(|request| match host_kind.is_hosted() {
+            true => Ok(request),
+            false => Err(DiffError::NoHost),
+        });
     match request {
         Ok(request) => {
             seat.set_message(format!("opening {name}'s diff…"));

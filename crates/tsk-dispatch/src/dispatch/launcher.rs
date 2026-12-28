@@ -127,6 +127,19 @@ pub fn sh_launch_line(launcher: &Path) -> Result<String, DispatchError> {
     Ok(format!("/bin/sh \"{launcher}\""))
 }
 
+/// The argv that runs `launcher`, for a host that starts a pane with a command. `powershell` is
+/// the trusted one on Windows, and `None` on Unix.
+pub(super) fn launcher_command(powershell: Option<&Path>, launcher: &Path) -> Vec<String> {
+    let launcher = launcher.to_string_lossy().into_owned();
+    let Some(powershell) = powershell else {
+        return vec!["/bin/sh".to_string(), launcher];
+    };
+    let mut command = vec![powershell.to_string_lossy().into_owned()];
+    command.extend(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"].map(str::to_string));
+    command.push(launcher);
+    command
+}
+
 /// `C:/…` or `//server/share/…`, in forward-slash form.
 fn windows_absolute(path: &str) -> bool {
     let bytes = path.as_bytes();

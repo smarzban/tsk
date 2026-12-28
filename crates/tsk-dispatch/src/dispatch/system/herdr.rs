@@ -224,6 +224,25 @@ pub(in crate::dispatch) fn herdr_process_info_is_shell(value: &Value) -> bool {
         })
 }
 
+/// Split `anchor` to the right with a shell in `cwd`, and focus the new pane if asked: its id.
+pub(super) fn herdr_split_right(
+    program: &Path,
+    anchor: &str,
+    cwd: &Path,
+    focus: bool,
+) -> Result<String, String> {
+    let output = crate::process::output(
+        Command::new(program)
+            .args(["pane", "split", anchor, "--direction", "right", "--cwd"])
+            .arg(cwd)
+            .arg(if focus { "--focus" } else { "--no-focus" }),
+        "herdr",
+        HERDR_CALL_TIMEOUT,
+    )?;
+    herdr_split_pane_id(&herdr_json(output)?)
+        .ok_or_else(|| "herdr pane split response is missing pane_id".into())
+}
+
 /// Extract the new pane's id from a `herdr pane split` answer (`result.pane.pane_id`).
 pub(in crate::dispatch) fn herdr_split_pane_id(value: &Value) -> Option<String> {
     value
