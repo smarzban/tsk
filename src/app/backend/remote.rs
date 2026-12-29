@@ -80,7 +80,7 @@ impl RemoteBoardBackend {
 
     /// The same, with the settings of this machine in another directory than what belongs to that
     /// Home.
-    fn with_settings_in(self, machine_dir: PathBuf) -> Self {
+    pub(in crate::app) fn with_settings_in(self, machine_dir: PathBuf) -> Self {
         Self {
             machine_dir,
             ..self

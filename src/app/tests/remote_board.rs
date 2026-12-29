@@ -2129,6 +2129,51 @@ fn a_title_is_sent_again_only_for_the_board_that_was_looked_at() {
     }
 }
 
+/// With named Homes the settings are the machine's and the key is the Home's. The one of another Home,
+/// or one that is left in the state directory, signs nothing here.
+#[test]
+fn the_board_of_a_named_home_signs_with_the_key_of_that_home_alone() {
+    let home = HomeMachine::new(&[]);
+    let laptop = Laptop::new(&home);
+    let machine = temp_dir("machine");
+    std::fs::write(
+        machine.join("config.toml"),
+        "[board]\ngroup = \"nonsense\"\n",
+    )
+    .expect("write");
+    let backend = || laptop.backend(&home).with_settings_in(machine.clone());
+    let id = home.change(|state| {
+        let origin = ProvenanceOrigin::Manual;
+        let created = state.create("greet", None, project("/w/app"), origin, None);
+        let id = created.expect("task");
+        let assigned = state.assign(id, Some(Assignee::agent("claude")));
+        assigned.expect("assign");
+        let machine = Some(laptop.own.machine());
+        state.set_task_env(id, machine).expect("env");
+        id
+    });
+    crate::signing::OwnerKey::read_or_make(&machine).expect("key");
+    let mut here = laptop.seat(backend(), Opener::new(|_| Ok(())));
+    here.shows("nonsense");
+    let app = Some(PathBuf::from("/w/app"));
+    here.session.model.set_selected_project(app);
+    here.shows("greet");
+    here.select(id);
+    let route = BoardDispatchRoute {
+        area: Rect::new(0, 0, 100, 30),
+        target: BoardIntentTarget::Focused,
+    };
+    here.intent(route, BoardIntent::ApproveLaunch);
+    here.shows("you have no key on this machine");
+    assert_eq!(home.load().launch_approved(id), Some(false));
+    let own = crate::signing::OwnerKey::read_or_make(&laptop.dir).expect("key");
+    here.intent(route, BoardIntent::ApproveLaunch);
+    here.shows("approved T1 for laptop");
+    let kept = home.task(1).approval.expect("on the board");
+    crate::signing::verify(&kept, &[own.public()]).expect("signed with the Home's own");
+    let _ = std::fs::remove_dir_all(&machine);
+}
+
 /// The owner signs with the key of the machine that they sit at, on Home and on a device alike. An
 /// edit after that takes the word back.
 #[test]

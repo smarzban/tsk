@@ -433,17 +433,11 @@ fn a_machine_that_runs_agents_keeps_its_one_home_without_a_name() {
     two.ok(&["runner", "status"]);
 }
 
-/// The settings of the machine hold for the board of each of its Homes.
 #[test]
 fn the_board_opens_on_the_home_that_is_named() {
     let two = Two::both();
     let there = two.homes.0 .0.join("laptop");
     let (home, state) = (there.join("home"), there.join("state"));
-    std::fs::write(
-        state.join("config.toml"),
-        "[board]\ncolumns = \"nonsense\"\n",
-    )
-    .expect("write");
     let path = format!("{}:/usr/bin:/bin", two.homes.0 .0.join("bin").display());
     let envs = [
         ("HOME", home.as_os_str()),

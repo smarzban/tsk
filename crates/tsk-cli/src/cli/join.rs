@@ -354,7 +354,7 @@ fn add_route(
     open: impl FnOnce(&Route) -> Result<Opened, HomeError>,
 ) -> Result<Joined, HomeError> {
     let entered = enter(route, &credentials, open).map_err(|error| match (error, target) {
-        (HomeError::Refused { code, .. }, Target::Named(home)) if code == "wrong-home" => {
+        (HomeError::Refused { code: "wrong-home", .. }, Target::Named(home)) => {
             HomeError::refused(
                 "home-exists",
                 format!(
