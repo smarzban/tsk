@@ -794,31 +794,30 @@ fn nothing_is_kept_of_a_home_that_is_being_forgotten() {
         fs::remove_file(slot.join(OWNER_KEY_FILE)).expect("remove");
         let (told, hears) = channel();
         let (at, home) = (slot.clone(), office.clone());
+        let keeps: [fn(&Path, &HomeCredentials) -> bool; 2] = [
+            |dir, home| matches!(enqueue_one(dir, home, "too late"), Ok(Some(()))),
+            |dir, home| OwnerKey::read_or_make_of(dir, &home.home_id).is_ok(),
+        ];
         let hook = move |step| {
-            let keep =
-                |told: &std::sync::mpsc::Sender<bool>, dir: &Path, home: &HomeCredentials| {
-                    let queued = enqueue_one(dir, home, "too late");
-                    told.send(matches!(queued, Ok(Some(())))).expect("send");
-                    let key = OwnerKey::read_or_make_of(dir, &home.home_id);
-                    told.send(key.is_ok()).expect("send");
-                };
-            match step {
-                // They wait for the locks until those are free.
-                "noted" => {
-                    for _ in 0..2 {
+            for keep in keeps {
+                match step {
+                    // They find the Home, and wait for its locks until those are free.
+                    "noted" => {
                         let (told, at, home) = (told.clone(), at.clone(), home.clone());
-                        thread::spawn(move || keep(&told, &at, &home));
+                        thread::spawn(move || told.send(keep(&at, &home)));
                     }
-                    thread::sleep(Duration::from_millis(100));
+                    // The files are all still there.
+                    "released" => told.send(keep(&at, &home)).expect("send"),
+                    _ => {}
                 }
-                // The files are all still there.
-                "released" => keep(&told, &at, &home),
-                _ => {}
+            }
+            if step == "noted" {
+                thread::sleep(Duration::from_millis(200));
             }
             Ok(())
         };
         with_hook(hook, || run(&dir)).expect("done");
-        for _ in 0..6 {
+        for _ in 0..4 {
             let kept = hears
                 .recv_timeout(Duration::from_secs(30))
                 .expect("an answer");
