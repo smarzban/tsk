@@ -740,6 +740,37 @@ mod windows_tests {
         fs::remove_dir_all(root).expect("cleanup");
     }
 
+    /// What stands where the directory should be is someone's own, and so is who may open it.
+    #[test]
+    fn what_is_no_directory_keeps_its_access_list() {
+        use owner_only::{ensure_dir, who_may_open};
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("tsk-fsperm-list-{}-{seq}", std::process::id()));
+        let (file, target, link) = (root.join("homes"), root.join("target"), root.join("link"));
+        fs::create_dir_all(&target).expect("target");
+        fs::write(&file, "mine").expect("file");
+        junction(&link, &target);
+        let lists = || [&file, &target, &link].map(|path| who_may_open(path).expect("list"));
+        let before = lists();
+        assert!(before.iter().all(|(own_list, ..)| !own_list), "{before:?}");
+
+        for path in [&file, &link] {
+            let error = ensure_dir(path).expect_err("it is no directory of its own");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
+            ensure_owner_only_dir(path).expect_err("nor is it for the caller");
+        }
+
+        assert_eq!(lists(), before);
+        assert_eq!(fs::read(&file).expect("read"), b"mine");
+        // A real one gets a list of its own.
+        ensure_dir(&target).expect("a directory");
+        let (own_list, ..) = who_may_open(&target).expect("list");
+        assert!(own_list);
+        fs::remove_dir(&link).expect("remove junction");
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
     #[test]
     fn replace_file_atomically_replaces_an_existing_destination() {
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);

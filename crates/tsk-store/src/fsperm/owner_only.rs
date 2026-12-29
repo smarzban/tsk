@@ -199,6 +199,14 @@ pub(super) fn ensure_dir(path: &Path) -> io::Result<()> {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             made => return made,
         }
+        // Whatever else is there is not tsk's, and keeps its list.
+        let there = fs::symlink_metadata(path)?;
+        if super::is_reparse_or_symlink(&there) || !there.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} is no directory of its own", path.display()),
+            ));
+        }
         // SAFETY: the same.
         check(unsafe {
             SetFileSecurityW(

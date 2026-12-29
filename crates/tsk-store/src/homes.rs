@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::agents::{write_secret_bytes, CONFIG_TEMP_PREFIX};
+use crate::agents::{is_temp_name, write_secret_bytes};
 use crate::backup::with_lock_file_until;
 use crate::devices::{
     check_version, read, read_home, with_join_lock, write, write_home, HomeCredentials,
@@ -949,8 +949,8 @@ impl LockedRoot<'_> {
                 }
                 self.remove_slot(slot)?;
             }
-            Change::Replace { old, new } if lists(new) => self.remove_slot(old)?,
-            Change::Replace { old, new } if lists(old) => {
+            Change::Replace { old, new } if lists(new) && !lists(old) => self.remove_slot(old)?,
+            Change::Replace { old, new } if lists(old) && !lists(new) => {
                 match read_home(&self.0.slot_dir(new))?.filter(|_| self.is_closed(old)) {
                     Some(home) => {
                         self.put_in_place(old, new, &home)?;
@@ -959,6 +959,7 @@ impl LockedRoot<'_> {
                     None => self.remove_slot(new)?,
                 }
             }
+            // No replacement leaves both on the list, or neither: the note is damaged, or of before.
             Change::Replace { .. } => return Ok(()),
         }
         fs::remove_file(homes.join(PENDING_FILE))?;
@@ -972,8 +973,7 @@ impl LockedRoot<'_> {
 /// others may be writing now.
 fn sweep(dir: &Path, age: Option<Duration>) {
     for file in fs::read_dir(dir).into_iter().flatten().flatten() {
-        let is_temp = |name: &str| name.starts_with(CONFIG_TEMP_PREFIX);
-        if !is_temp(&file.file_name().to_string_lossy()) {
+        if !is_temp_name(&file.file_name().to_string_lossy()) {
             continue;
         }
         let modified = file.metadata().and_then(|file| file.modified());

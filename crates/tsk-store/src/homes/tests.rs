@@ -9,6 +9,7 @@ use std::thread;
 use serde_json::{json, Value};
 
 use super::*;
+use crate::agents::CONFIG_TEMP_PREFIX;
 use crate::domain::DomainState;
 use crate::runner::tests::TempDir;
 use crate::signing::OwnerKey;
@@ -1013,6 +1014,32 @@ fn a_home_is_never_removed_for_a_forget_that_did_not_begin() {
     assert_eq!(kept(&dir)[&Some("work".into())], had);
 }
 
+/// A note that was damaged, or put back from a backup, names Homes that are on the list.
+#[test]
+fn a_home_on_the_list_is_never_removed_for_a_replacement() {
+    let (dir, ..) = two_homes();
+    let root = ClientRoot::new(&dir.0);
+    let [devbox, work] = ["devbox", "work"].map(|called| slot_of(&dir, called).slot);
+    let slots = [devbox, work].map(|slot| root.slot_dir(slot));
+    let had = slots.each_ref().map(|slot| files(slot));
+    let gone = Uuid::new_v4();
+    for (old, new) in [(devbox, work), (work, devbox), (work, work), (gone, gone)] {
+        let note = locked(&dir, |homes| Ok(homes.note(Change::Replace { old, new })?));
+        note.expect("write");
+        let Paired::Named(registry) = root.paired().expect("read") else {
+            panic!("they have names");
+        };
+        assert_eq!(registry.homes.len(), 2);
+        assert_eq!(slots.each_ref().map(|slot| files(slot)), had, "{old} {new}");
+    }
+    // The next change puts its own note in that place.
+    locked(&dir, |homes| homes.forget("work")).expect("forget");
+    assert_eq!(
+        kept(&dir).into_keys().collect::<Vec<_>>(),
+        [Some("devbox".into())]
+    );
+}
+
 /// A newer tsk may list what this one has not heard of.
 #[test]
 fn a_list_of_a_newer_tsk_has_nothing_removed() {
@@ -1045,21 +1072,32 @@ fn a_list_of_a_newer_tsk_has_nothing_removed() {
 #[test]
 fn only_what_a_write_left_long_ago_is_swept_from_the_state_directory() {
     let dir = TempDir::new("sweep");
-    let [old, young, other] = ["1.2.3", "4.5.6", ""].map(|end| match end {
-        "" => dir.0.join("config.toml.old"),
-        end => dir.0.join(format!("{CONFIG_TEMP_PREFIX}{end}")),
-    });
-    for file in [&old, &young, &other] {
-        fs::write(file, "{").expect("write");
-    }
+    let temp = |end: &str| dir.0.join(format!("{CONFIG_TEMP_PREFIX}{end}"));
+    let (old, young) = (temp("1.2.3"), temp("4.5.6"));
+    let ends = [
+        "recovery",
+        "1.2",
+        "1.2.3.4",
+        "1.2.x",
+        "1..3",
+        "+1.2.3",
+        "1.2.3.bak",
+    ];
+    let mut own: Vec<_> = ends.map(temp).into();
+    own.push(dir.0.join("config.toml.old"));
     let long_ago = std::time::SystemTime::now() - STALE_AFTER * 2;
-    for file in [&old, &other] {
-        let file = fs::File::options().write(true).open(file).expect("open");
+    fs::write(&young, "{").expect("write");
+    for path in own.iter().chain([&old]) {
+        fs::write(path, "{").expect("write");
+        let file = fs::File::options().write(true).open(path).expect("open");
         file.set_modified(long_ago).expect("time");
     }
     locked(&dir, |_| Ok(())).expect("settle");
     assert!(!old.exists());
-    assert!(young.exists() && other.exists());
+    assert!(young.exists());
+    for path in own {
+        assert!(path.exists(), "{} is someone's own", path.display());
+    }
 }
 
 /// Someone may keep a copy beside the outbox, under a name that only begins like tsk's own.

@@ -407,7 +407,7 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   replaces `home.json` in one step. That file alone says which Homes there are: `settle` finishes or takes
   back what was noted by it. Without the note nothing of a Home is ever removed. With it a slot goes only
   when it was never listed, or once its own `home.json` is gone or the list leaves it out. Nothing goes
-  while `home.json` is of a newer tsk.
+  while `home.json` is of a newer tsk, nor for a note that the list contradicts.
 - A Home that goes (`forget`, or `--replace` by another one) loses its `home.json` first, while its send,
   spool and key locks are held. Whoever waits for those then finds no Home, and keeps nothing there that
   would be deleted. For the same reason `OwnerKey::read_or_make_of` never makes the directory again.

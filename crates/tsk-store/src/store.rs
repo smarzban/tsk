@@ -1385,16 +1385,19 @@ impl TaskStore {
         let unlocked = [
             crate::update::UPDATE_TEMP_PREFIX,
             crate::delivery::DELIVERY_TEMP_PREFIX,
-            crate::agents::CONFIG_TEMP_PREFIX,
             crate::backup::STATUS_TEMP_PREFIX,
         ];
+        let is_unlocked = |name: &str| {
+            unlocked.iter().any(|prefix| name.starts_with(prefix))
+                || crate::agents::is_temp_name(name)
+        };
         let stale_after = Duration::from_secs(60);
         for entry in entries.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if own.iter().any(|prefix| name.starts_with(prefix)) {
                 let _ = fs::remove_file(entry.path());
-            } else if unlocked.iter().any(|prefix| name.starts_with(prefix)) {
+            } else if is_unlocked(&name) {
                 let stale = entry
                     .metadata()
                     .and_then(|meta| meta.modified())
@@ -2855,8 +2858,8 @@ mod tests {
             crate::delivery::DELIVERY_TEMP_PREFIX,
             crate::agents::CONFIG_TEMP_PREFIX,
         ] {
-            let stale = dir.join(format!("{prefix}1.1"));
-            let fresh = dir.join(format!("{prefix}2.2"));
+            let stale = dir.join(format!("{prefix}1.1.1"));
+            let fresh = dir.join(format!("{prefix}2.2.2"));
             fs::write(&stale, b"stale").expect("seed stale");
             fs::write(&fresh, b"in flight").expect("seed fresh");
             // Windows needs a handle with write attributes to call SetFileTime.
@@ -2868,10 +2871,16 @@ mod tests {
                 .expect("age the stale temp");
             seeded.push((prefix, stale, fresh));
         }
+        let own = dir.join(".config.toml.tmp.recovery");
+        fs::write(&own, b"mine").expect("seed a copy");
+        let file = fs::OpenOptions::new().write(true).open(&own).expect("open");
+        file.set_modified(two_minutes_ago).expect("age the copy");
+        drop(file);
 
         TaskStore::new(&dir)
             .save(&DomainState::new())
             .expect("save");
+        assert_eq!(fs::read(&own).expect("someone's own copy stays"), b"mine");
 
         for (prefix, stale, fresh) in seeded {
             assert!(!stale.exists(), "{prefix}: a minute-old temp is an orphan");

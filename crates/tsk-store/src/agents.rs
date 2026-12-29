@@ -338,6 +338,15 @@ fn unique_tmp_path(dir: &Path) -> PathBuf {
     ))
 }
 
+/// Whether `name` is one that [`unique_tmp_path`] gives: the prefix and three numbers. Whatever else
+/// begins like that is someone's own.
+pub(crate) fn is_temp_name(name: &str) -> bool {
+    let numbers = name.strip_prefix(CONFIG_TEMP_PREFIX);
+    let is_number = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    numbers
+        .is_some_and(|numbers| numbers.split('.').count() == 3 && numbers.split('.').all(is_number))
+}
+
 /// `<state_dir>/config.toml`'s text, `None` when the file does not exist.
 pub(crate) fn read_config(state_dir: &Path) -> io::Result<Option<String>> {
     match fs::read_to_string(state_dir.join(CONFIG_FILE)) {
