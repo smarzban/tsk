@@ -34,7 +34,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - `tsk sync resolve`, or `settle sync conflict…` on the board, shows both versions of a conflict and keeps yours or Home's ([conflicts](https://gettsk.sh/docs/environments/#settle-a-conflict)).
 - A task added without Home is called `L-a3f2` until Home numbers it. Every command takes that name, also afterwards.
 - One machine can join several Homes: `tsk join --home work` adds one, and `tsk home` names and lists them ([several Homes](https://gettsk.sh/docs/environments/#several-homes)).
-- With several Homes, a command goes to the one that has the repository you are in. `--home work`, `work:T12`, or `TSK_HOME=work` names one ([which Home](https://gettsk.sh/docs/cli/#which-home)).
+- With several Homes, a command goes to the one that has your repository. `--home work`, `work:T12`, or `TSK_HOME=work` names one, and `tsk home default` covers the rest ([which Home](https://gettsk.sh/docs/cli/#which-home)).
 - `tsk list --all-homes` lists the tasks of every Home, and `tsk sync --all-homes` sends what waits for each.
 - `tsk capture` asks which Home a task is for when the directory does not tell.
 - `tsk` tries the addresses of a Home in order, then ssh. All addresses together have three seconds to connect.

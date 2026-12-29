@@ -368,13 +368,12 @@ fn an_approval_is_signed_with_the_key_of_its_home() {
     world.git("office", &app, &["branch", "trunk"]);
     let config = "[agent.claude]\ncommand = [\"never-on-home\"]\n";
     std::fs::write(world.state("office").join("config.toml"), config).expect("config");
-    // The office knows the laptop once it looked at the board.
-    two.ok_at("work", &["list"]);
     let at_office = |args: &[&str]| {
         let output = world.ready("office", args).output().expect("run tsk");
         said(&output, args)
     };
     at_office(&["add", "-p", &app, "-t", "for an agent"]);
+    // The office knows the laptop by name since it joined.
     let agent = ["--assignee", "claude", "--env", "laptop", "--base", "trunk"];
     at_office(&[&["edit", "T2"], &agent[..]].concat());
 
@@ -399,6 +398,10 @@ fn an_approval_is_signed_with_the_key_of_its_home() {
     );
     let digest = shown.lines().find_map(|line| line.strip_prefix("Digest: "));
     let digest = digest.expect("a digest");
+    // The digest is of that line too: with another one, a yes to this text is none.
+    two.ok(&["home", "rename", "work", "acme"]);
+    two.refused(&["approve", "acme:T2", "--confirm", digest], "task-changed");
+    two.ok(&["home", "rename", "acme", "work"]);
     two.ok(&["approve", "T2", "--home", "work", "--confirm", digest]);
     let board = world.load("office");
     let signed = board.task_by_number(2).expect("T2").approval.clone();

@@ -95,7 +95,7 @@ impl Routes {
     }
 
     /// `tsk` with `args` on a terminal of the laptop, in `directory`.
-    fn on_a_terminal(&self, directory: &str, args: &[&str], pin: Option<&str>) -> Session {
+    fn on_a_terminal(&self, directory: &str, args: &[&str], more: &[(&str, &str)]) -> Session {
         let there = self.world().0.join("laptop");
         let (home, state) = (there.join("home"), there.join("state"));
         std::fs::create_dir_all(&home).expect("home");
@@ -105,7 +105,7 @@ impl Routes {
             ("TSK_STATE_DIR", state.as_os_str()),
             ("PATH", path.as_ref()),
         ];
-        envs.extend(pin.map(|pin| ("TSK_HOME", OsStr::new(pin))));
+        envs.extend(more.iter().map(|(name, value)| (*name, OsStr::new(*value))));
         let root = scratch_root("routing");
         Session::spawn(root, directory.as_ref(), args, &envs, 30, 100)
     }
@@ -260,7 +260,7 @@ fn a_home_hears_of_no_directory_of_another_one() {
     let there = ["add", "--home", "personal", "-t", "lost", "-p", ledger];
     refused(&routes.at(&routes.outside(), &there), "other-home");
     // The board does the same, opened there for the Home that does not have it.
-    let mut board = routes.on_a_terminal(ledger, &[], Some("personal"));
+    let mut board = routes.on_a_terminal(ledger, &[], &[("TSK_HOME", "personal")]);
     board.output_until("at home");
     board.send(b"+");
     board.output_until("add to");
@@ -269,18 +269,33 @@ fn a_home_hears_of_no_directory_of_another_one() {
     eventually("saved", || saved("call the plumber"));
     board.send(b"\x11");
     assert!(board.wait_exit(WAIT).success());
-    let mut capture = routes.on_a_terminal(ledger, &["capture", "--home", "personal"], None);
+    let mut capture = routes.on_a_terminal(ledger, &["capture", "--home", "personal"], &[]);
     capture.output_until("cancel");
     capture.send(b"feed the cat\x1b[13;2u");
     assert!(capture.wait_exit(WAIT).success());
     assert!(saved("feed the cat"));
+    // A popup is told where the pane is, and is started elsewhere.
+    let outside = routes.outside();
+    let pane = json!({ "focused_pane_cwd": ledger }).to_string();
+    let pane = [("HERDR_PLUGIN_CONTEXT_JSON", &*pane)];
+    let popup = ["capture", "--home", "personal"];
+    let mut capture = routes.on_a_terminal(&outside, &popup, &pane);
+    capture.output_until("cancel");
+    capture.send(b"walk the dog\x1b[13;2u");
+    assert!(capture.wait_exit(WAIT).success());
+    assert!(saved("walk the dog"));
+    // Every Home is asked its own.
+    routes.ok(ledger, &["list", "--all-homes"]);
+    routes.ok(ledger, &["sync", "--all-homes"]);
 
     let heard = routes.world().words_to("board");
     assert!(heard.contains("buy milk") && heard.contains("feed the cat"));
     for word in [ledger, "ledger", "acme"] {
         assert!(!heard.contains(word), "{word}: {heard}");
     }
-    assert_eq!(routes.world().words_to("office"), "");
+    let heard = routes.world().words_to("office");
+    assert!(heard.contains("\"method\"") && !heard.contains(HERE));
+    assert!(!heard.contains(ledger), "{heard}");
 
     // The words would be there: a Home that is told of a repository hears just these.
     let canary = routes.canary.as_str();
@@ -362,7 +377,7 @@ fn a_quick_capture_goes_where_its_directory_belongs_or_asks() {
     let (ledger, canary) = (routes.ledger.as_str(), routes.canary.as_str());
     routes.listen();
     // Discarded, no Home has heard of it.
-    let mut asks = routes.on_a_terminal(canary, &["capture"], None);
+    let mut asks = routes.on_a_terminal(canary, &["capture"], &[]);
     let shown = asks.output_until("Esc discards");
     for word in [
         "Which Home is this for?",
@@ -376,7 +391,7 @@ fn a_quick_capture_goes_where_its_directory_belongs_or_asks() {
     assert!(asks.wait_exit(WAIT).success());
     routes.nobody_was_called(&"discarded");
 
-    let mut asks = routes.on_a_terminal(canary, &["capture"], None);
+    let mut asks = routes.on_a_terminal(canary, &["capture"], &[]);
     asks.output_until("Esc discards");
     asks.send(b"\x1b[B\r");
     asks.output_until("cancel");
@@ -387,13 +402,20 @@ fn a_quick_capture_goes_where_its_directory_belongs_or_asks() {
 
     // In a clone of what one of them has, nobody is asked. It has the last one as well by now.
     for (directory, title) in [(ledger, "the ledger"), (canary, "the canary")] {
-        let mut capture = routes.on_a_terminal(directory, &["capture"], None);
+        let mut capture = routes.on_a_terminal(directory, &["capture"], &[]);
         let shown = capture.output_until("cancel");
         assert!(!shown.contains("Which Home"), "{shown}");
         capture.send(format!("{title}\x1b[13;2u").as_bytes());
         assert!(capture.wait_exit(WAIT).success());
     }
+    let pane = json!({ "focused_pane_cwd": ledger }).to_string();
+    let pane = [("HERDR_PLUGIN_CONTEXT_JSON", &*pane)];
+    let mut popup = routes.on_a_terminal(&routes.outside(), &["capture"], &pane);
+    popup.output_until("cancel");
+    popup.send(b"the popup\x1b[13;2u");
+    assert!(popup.wait_exit(WAIT).success());
     let at_office = |title: &str| routes.scope("office", title);
+    assert_eq!(at_office("the popup"), at_office("close the books"));
     assert_eq!(at_office("the ledger"), at_office("close the books"));
     assert_eq!(at_office("the canary"), at_office("captured there"));
     assert_eq!(routes.two.titles("board"), ["at home"]);

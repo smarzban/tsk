@@ -400,10 +400,10 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   neither names a Home: `config.toml` is pushed by backups.
 - With named Homes, `home.json` in the state directory is a list with version 2, which an older tsk
   refuses. `read_home` fails there and never gives `None`: whoever began before would open a board.
-- `ClientRoot::resolve` is asked which Home a command is for, never the list itself. It refuses rather
-  than guess, and a `TSK_HOME` that names none never falls back to a board here. 
-- Which Home a command is for is found by `home/route.rs` before anything is asked, sent or run. It reads
-  the kept copies alone, without a lock (`spool::read_mirror`). Never open a session to find it: that sends
+- `ClientRoot::resolve` refuses rather than guess, and a `TSK_HOME` that names none never falls back to a
+  board here.
+- Which Home a command, a board or a quick capture is for is found by `home/route.rs` alone, before anything
+  is asked, sent or run. It reads the list of Homes and the kept copies, without a lock (`spool::read_mirror`). Never open a session to find it: that sends
   what waits, and tells a Home that has nothing to do with the command.
 - A repository that no Home has goes to none, also not to the default Home: a new task would tell that one
   where the repository is and what it is a clone of. A copy that cannot be read stops the guess.
