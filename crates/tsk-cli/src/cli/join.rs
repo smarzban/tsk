@@ -6,12 +6,16 @@ use std::time::Duration;
 
 use crate::cli::args::ArgCursor;
 use crate::cli::common;
+use crate::cli::home::offline::Keeper;
+use crate::cli::home::sync::Deaf;
+use crate::cli::home::{Client, Failure, ANSWER};
 use crate::cli::serve::HomeError;
 use crate::device::Secret;
 use crate::devices::{read_home, HomeCredentials, SshRoute};
 use crate::domain::EnvId;
 use crate::homes::{
-    self, ClientRoot, HomeName, HomeSlot, HomesError, LockedRoot, Paired, Target, HOME_ENV,
+    self, ClientRoot, HomeName, HomeSlot, HomesError, LockedRoot, Paired, ResolvedHome, Target,
+    HOME_ENV,
 };
 use crate::spool::{note_entry, Link};
 use crate::store::TaskStore;
@@ -153,6 +157,8 @@ pub struct Joined {
     pub name: Option<HomeName>,
     /// What the Home is called from now on that this machine had without a name.
     pub named: Option<HomeName>,
+    /// Why there is no copy of its board here yet, where that is so.
+    pub no_copy: Option<String>,
 }
 
 /// A stream to where a Home should be, and what ssh prints beside it.
@@ -184,7 +190,36 @@ pub fn run(
         (None, None) => Which::Only,
     };
     let state_dir = common::state_dir_or_default(state_dir);
-    join_as(route, &which, replace, &state_dir, code, open)
+    let mut joined = join_as(route, &which, replace, &state_dir, code, open)?;
+    if joined.paired {
+        let name = joined.name.as_ref().map(HomeName::as_str);
+        let home = ClientRoot::new(&state_dir).resolve(name);
+        joined.no_copy = match home {
+            Ok(Some(home)) => first_copy(&home, |own, deaf| Client::open(own, deaf)).err(),
+            Ok(None) => Some("this machine left it meanwhile".into()),
+            Err(error) => Some(HomeError::from(error).message().into()),
+        };
+    }
+    Ok(joined)
+}
+
+/// Get the board of `home` for the first time, over a link that `dial` opens. From then on this
+/// machine can tell which projects that Home has, also without a network. The code is used up by now
+/// and the machine is paired, so what fails here is only told: the next command gets it.
+pub(super) fn first_copy(
+    home: &ResolvedHome,
+    dial: impl FnOnce(&HomeCredentials, Deaf) -> Result<Client, HomeError>,
+) -> Result<(), String> {
+    let kept = dial(&home.credentials, Deaf)
+        .map_err(Failure::from)
+        .and_then(|client| {
+            let keeper = Keeper::new(&home.home_dir, &home.credentials);
+            Ok(keeper.board(&client, ANSWER)?.1)
+        });
+    match kept {
+        Ok(None) => Ok(()),
+        Ok(Some(failure)) | Err(failure) => Err(failure.message().to_string()),
+    }
 }
 
 /// Which Home of this machine a `tsk join` is about.
@@ -368,6 +403,7 @@ fn pair(
         paired: true,
         name: None,
         named,
+        no_copy: None,
     })
 }
 
@@ -415,6 +451,7 @@ fn add_route(
         paired: false,
         name: None,
         named: None,
+        no_copy: None,
     })
 }
 

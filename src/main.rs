@@ -103,7 +103,7 @@ fn main() -> ExitCode {
         // `capture --help` is reference text like every other verb's: the headless runner owns it.
         Surface::Capture if args.len() == 3 && args[2] == "--help" => headless_main(args),
         Surface::Capture => {
-            match tsk_tui::cli::router::capture_state_dir(args.get(2..).unwrap_or_default()) {
+            match tsk_tui::cli::router::capture_flags(args.get(2..).unwrap_or_default()) {
                 Ok(_) => board_main(args),
                 Err(reason) => {
                     eprint!("{}", tsk_tui::cli::presenter::capture_usage(&reason).stderr);

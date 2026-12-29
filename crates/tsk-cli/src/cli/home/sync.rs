@@ -233,7 +233,7 @@ impl Report {
 
 /// Nothing on this machine is Home's to ask for.
 #[derive(Clone)]
-struct Deaf;
+pub(in crate::cli) struct Deaf;
 
 impl Handler for Deaf {
     fn request(&self, _: &Peer, method: &str, _: Value) -> Result<Value, RpcError> {

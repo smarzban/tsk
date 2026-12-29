@@ -16,12 +16,12 @@ use crate::machines::{add, eventually, refused, said, text, WAIT};
 use crate::pty::{scratch_root, Session};
 
 /// A laptop, the Home `board` with the task `at home`, and the Home `office` with `at work`.
-struct Two {
-    homes: Homes,
+pub(crate) struct Two {
+    pub(crate) homes: Homes,
 }
 
 impl Two {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let homes = Homes::new();
         std::fs::create_dir_all(homes.0 .0.join("office")).expect("office");
         for (machine, title) in [("board", "at home"), ("office", "at work")] {
@@ -33,28 +33,28 @@ impl Two {
     }
 
     /// The laptop with `board` as its one Home, without a name.
-    fn joined() -> Self {
+    pub(crate) fn joined() -> Self {
         let two = Self::new();
         two.homes.paired("owner");
         two
     }
 
     /// The laptop with both: `board` is called `personal`, `office` is `work`.
-    fn both() -> Self {
+    pub(crate) fn both() -> Self {
         let two = Self::joined();
         two.ok(&["home", "name", "personal"]);
         two.pair_office("work");
         two
     }
 
-    fn pair_office(&self, name: &str) -> String {
+    pub(crate) fn pair_office(&self, name: &str) -> String {
         let code = self.homes.code_at("office", "laptop", "owner");
         let args = ["--ssh", "office", "--home", name];
         said(&self.homes.join(&args, &code), &args)
     }
 
     /// Run on the laptop, with `TSK_HOME` when `home` has a name for it.
-    fn at(&self, home: Option<&str>, args: &[&str]) -> Output {
+    pub(crate) fn at(&self, home: Option<&str>, args: &[&str]) -> Output {
         let mut command = self.homes.0.ready("laptop", args);
         if let Some(home) = home {
             command.env("TSK_HOME", home);
@@ -62,7 +62,7 @@ impl Two {
         command.stdin(Stdio::null()).output().expect("run tsk")
     }
 
-    fn ok(&self, args: &[&str]) -> String {
+    pub(crate) fn ok(&self, args: &[&str]) -> String {
         said(&self.at(None, args), args)
     }
 
@@ -70,11 +70,11 @@ impl Two {
         said(&self.at(Some(home), args), args)
     }
 
-    fn refused(&self, args: &[&str], code: &str) -> String {
+    pub(crate) fn refused(&self, args: &[&str], code: &str) -> String {
         refused(&self.at(None, args), code)
     }
 
-    fn state(&self) -> PathBuf {
+    pub(crate) fn state(&self) -> PathBuf {
         self.homes.0.state("laptop")
     }
 
@@ -110,13 +110,13 @@ impl Two {
         self.state().join("homes").join(slot)
     }
 
-    fn titles(&self, machine: &str) -> Vec<String> {
+    pub(crate) fn titles(&self, machine: &str) -> Vec<String> {
         let board = self.homes.0.load(machine);
         board.tasks().iter().map(|it| it.title.clone()).collect()
     }
 
     /// The laptop has no store, whatever was asked of it.
-    fn no_store_here(&self) {
+    pub(crate) fn no_store_here(&self) {
         for (path, _) in tree(&self.state()) {
             let name = path.file_name().expect("a name").to_string_lossy();
             assert!(
@@ -128,7 +128,7 @@ impl Two {
 }
 
 /// Every file under `dir` and what is in it.
-fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+pub(crate) fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut found = BTreeMap::new();
     for file in std::fs::read_dir(dir).expect("read") {
         let path = file.expect("file").path();
@@ -233,9 +233,9 @@ fn a_second_home_is_joined_beside_the_first_and_each_keeps_its_own() {
     two.no_store_here();
 }
 
-/// The default one is only noted: a command in a repository of the other would tell it of that.
+/// It stands in for a Home that nobody named, outside of repositories only.
 #[test]
-fn the_default_home_stands_in_for_none_yet() {
+fn the_default_home_stands_in_outside_of_repositories() {
     let two = Two::both();
     let is_default = || {
         let homes = two.listed();
@@ -243,15 +243,24 @@ fn the_default_home_stands_in_for_none_yet() {
         default.next().map(|home| home["name"].clone())
     };
     assert_eq!(is_default(), None, "no Home becomes it by itself");
+    two.refused(&["add", "-t", "whose?"], "home-required");
     assert_eq!(
         two.ok(&["home", "default", "work"]),
         "work is the default Home\n"
     );
     assert_eq!(is_default(), Some(json!("work")));
-    two.refused(&["add", "-t", "whose?"], "home-required");
+    two.ok(&["add", "-t", "file the report"]);
+    assert_eq!(two.titles("office"), ["at work", "file the report"]);
+    let code = two.homes.0.repository("laptop", "app", None);
+    let mut there = two.homes.0.ready("laptop", &["add", "-t", "whose?"]);
+    let there = there.current_dir(&code).output().expect("run tsk");
+    refused(&there, "unknown-home");
     two.refused(&["home", "default", "cellar"], "unknown-home");
     two.ok(&["home", "default", "--clear"]);
     assert_eq!(is_default(), None);
+    two.refused(&["add", "-t", "whose?"], "home-required");
+    assert_eq!(two.titles("office").len(), 2);
+    assert_eq!(two.titles("board"), ["at home"]);
 }
 
 #[test]
@@ -379,12 +388,18 @@ fn an_approval_is_signed_with_the_key_of_its_home() {
     let work = work.expect("a key").public();
     assert_ne!(work, stray);
 
-    let shown = refused(&two.at(Some("work"), &["approve", "T2"]), "needs-terminal");
-    let digest = shown.lines().find_map(|line| line.strip_prefix("Digest: "));
-    two.ok_at(
-        "work",
-        &["approve", "T2", "--confirm", digest.expect("a digest")],
+    // Nobody guesses whose key signs, and what is signed says which Home it is for.
+    two.refused(&["approve", "T2"], "home-required");
+    let shown = two.refused(&["approve", "work:T2"], "needs-terminal");
+    let home = format!("({})", two.home_id("work"));
+    let mut lines = shown.lines();
+    assert!(
+        lines.any(|line| line.starts_with("Home: ") && line.contains(&home)),
+        "{shown}"
     );
+    let digest = shown.lines().find_map(|line| line.strip_prefix("Digest: "));
+    let digest = digest.expect("a digest");
+    two.ok(&["approve", "T2", "--home", "work", "--confirm", digest]);
     let board = world.load("office");
     let signed = board.task_by_number(2).expect("T2").approval.clone();
     let signed = signed.expect("approved");

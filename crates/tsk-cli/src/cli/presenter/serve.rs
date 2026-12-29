@@ -145,7 +145,16 @@ pub fn joined(joined: &Joined) -> CliOutput {
             ));
         }
     }
-    printed(said)
+    let flag = joined.name.as_ref();
+    let flag = flag.map_or_else(String::new, |name| format!(" --home {name}"));
+    let stderr = joined.no_copy.as_ref().map(|why| {
+        let why = terminal_text(why);
+        format!("tsk join: no copy of its board is here yet: {why}; tsk list{flag} gets one\n")
+    });
+    CliOutput {
+        stderr: stderr.unwrap_or_default(),
+        ..printed(said)
+    }
 }
 
 pub fn serve_help() -> CliOutput {

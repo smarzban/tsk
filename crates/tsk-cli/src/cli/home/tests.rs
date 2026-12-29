@@ -981,7 +981,10 @@ fn a_way_that_leads_elsewhere_hides_no_revoke() {
         crate::cli::serve::revoke(&world.home, "laptop").expect("revoked");
         let way = world.way.clone();
         let dial = move |own: &HomeCredentials, bell| {
-            let mut ways = vec![(way.route(), elsewhere(code)), (way.route(), Ok(way.opened()))];
+            let mut ways = vec![
+                (way.route(), elsewhere(code)),
+                (way.route(), Ok(way.opened())),
+            ];
             if home_first {
                 ways.reverse();
             }

@@ -23,7 +23,7 @@ mod copy;
 mod everywhere;
 pub mod link;
 pub mod names;
-mod offline;
+pub(in crate::cli) mod offline;
 pub mod place;
 pub mod route;
 pub(crate) mod run;
@@ -41,7 +41,7 @@ pub(crate) use session::{HomeSession, Waited};
 pub(super) const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How long a command waits for an answer.
-const ANSWER: Duration = Duration::from_secs(60);
+pub(in crate::cli) const ANSWER: Duration = Duration::from_secs(60);
 
 impl From<HomesError> for HomeError {
     fn from(error: HomesError) -> Self {

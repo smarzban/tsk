@@ -321,10 +321,12 @@ fn a_worker_changes_only_what_is_its_own() {
     assert_eq!(joined.home().tasks().len(), 3);
 }
 
-/// A machine that never saw the board has nothing to show, and nothing to make a change on.
+/// A machine without a copy of the board has nothing to show, and nothing to make a change on.
 #[test]
 fn a_home_that_was_never_reached_is_said_and_nothing_is_saved() {
     let joined = Joined::new("editor");
+    // The copy that `tsk join` brought is gone.
+    std::fs::remove_file(joined.homes.0.state("laptop").join("mirror.json")).expect("a copy");
     joined.homes.0.reachable(false);
     for args in [
         &["list"][..],

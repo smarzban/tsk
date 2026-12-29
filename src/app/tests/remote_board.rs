@@ -14,6 +14,7 @@ use crate::app::bootstrap::model_elsewhere;
 use crate::app::runtime::board_session_env;
 use crate::app::session::{BoardEvents, BoardSession, SessionEnv, Step};
 use crate::cli::home::link::HomeLink;
+use crate::cli::home::place::Launch;
 use crate::cli::home::testing::{temp_dir, Cut, TestHome};
 use crate::device::Role;
 use crate::devices::HomeCredentials;
@@ -269,7 +270,8 @@ impl Laptop {
         let way = home.way.way(self.own.clone());
         let link = HomeLink::keeping(way, "box", &self.dir, &self.own);
         link.opened_within(WAIT);
-        RemoteBoardBackend::new(link, &self.dir, self.own.machine(), directory)
+        let place = directory.and_then(Launch::of);
+        RemoteBoardBackend::new(link, &self.dir, self.own.machine(), place)
     }
 
     fn open(&self, home: &HomeMachine) -> Seat<RemoteBoardBackend> {
@@ -751,7 +753,13 @@ fn what_waits_on_a_revoked_device_is_still_told() {
 
     let way = home.way.way(laptop.own.clone());
     let link = HomeLink::keeping(way, "box", &laptop.dir, &laptop.own);
-    let opened = open_over(link, laptop.own.machine(), laptop.dir.clone(), WAIT);
+    let opened = open_over(
+        link,
+        laptop.own.machine(),
+        laptop.dir.clone(),
+        Launch::here(),
+        WAIT,
+    );
     let why = opened.map(drop).expect_err("no board").to_string();
     assert!(why.contains("no longer lets this machine in"), "{why}");
     assert!(why.contains(told), "{why}");
@@ -1251,7 +1259,13 @@ fn a_board_opens_while_its_home_says_nothing() {
     };
     let open = || {
         let patience = Duration::from_millis(300);
-        open_over(link(), laptop.own.machine(), laptop.dir.clone(), patience)
+        open_over(
+            link(),
+            laptop.own.machine(),
+            laptop.dir.clone(),
+            Launch::here(),
+            patience,
+        )
     };
     let board = open().unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(home.way.held_boards(), 1, "it is asked for");
@@ -1318,7 +1332,13 @@ fn a_revoked_device_shows_no_board_without_a_network() {
 
     let way = home.way.way(laptop.own.clone());
     let link = HomeLink::keeping(way, "box", &laptop.dir, &laptop.own);
-    let opened = open_over(link, laptop.own.machine(), laptop.dir.clone(), WAIT);
+    let opened = open_over(
+        link,
+        laptop.own.machine(),
+        laptop.dir.clone(),
+        Launch::here(),
+        WAIT,
+    );
     let why = opened.map(drop).expect_err("no board").to_string();
     assert!(why.contains("no longer lets this machine in"), "{why}");
 }

@@ -131,14 +131,23 @@ exec /bin/sh -c "exec $*"
     }
 
     fn flag(&self, name: &str) -> PathBuf {
-        self.0.join(format!("board-{name}"))
+        self.flag_of("board", name)
+    }
+
+    fn flag_of(&self, machine: &str, name: &str) -> PathBuf {
+        self.0.join(format!("{machine}-{name}"))
     }
 
     /// Whether the board's machine can be reached.
     pub(crate) fn reachable(&self, reachable: bool) {
+        self.reachable_at("board", reachable);
+    }
+
+    pub(crate) fn reachable_at(&self, machine: &str, reachable: bool) {
+        let off = self.flag_of(machine, "is-off");
         match reachable {
-            true => std::fs::remove_file(self.flag("is-off")).expect("on"),
-            false => std::fs::write(self.flag("is-off"), "").expect("off"),
+            true => std::fs::remove_file(off).expect("on"),
+            false => std::fs::write(off, "").expect("off"),
         }
     }
 
@@ -152,12 +161,21 @@ exec /bin/sh -c "exec $*"
 
     /// Note what the links to the board ask from now on, for [`Self::heard`].
     pub(crate) fn listen(&self) {
-        std::fs::write(self.flag("is-heard"), "").expect("listen");
+        self.listen_to("board");
+    }
+
+    pub(crate) fn listen_to(&self, machine: &str) {
+        std::fs::write(self.flag_of(machine, "is-heard"), "").expect("listen");
+    }
+
+    /// Every word that `machine` was sent since [`Self::listen_to`].
+    pub(crate) fn words_to(&self, machine: &str) -> String {
+        std::fs::read_to_string(self.flag_of(machine, "heard")).unwrap_or_default()
     }
 
     /// The methods that were asked for since [`Self::listen`].
     pub(crate) fn heard(&self) -> Vec<String> {
-        let heard = std::fs::read_to_string(self.flag("heard")).unwrap_or_default();
+        let heard = self.words_to("board");
         let whole = heard.rsplit_once('\n').map_or("", |(whole, _)| whole);
         let asked = whole.lines().filter_map(|line| {
             let line: Value = serde_json::from_str(line).ok()?;

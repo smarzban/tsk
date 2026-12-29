@@ -12,6 +12,9 @@ use super::{Failure, HomeBoard, HomeError};
 use crate::homes::{ClientRoot, HomeName, HomesError, Paired, ResolvedHome, HOME_ENV};
 use crate::text::terminal_text;
 
+/// No Home is known by that name, or has that repository.
+pub const UNKNOWN: &str = "unknown-home";
+
 /// How the Home of a command was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum By {
@@ -44,7 +47,10 @@ pub enum Unrouted {
     Unclear {
         homes: Vec<HomeName>,
         code: &'static str,
-        message: String,
+        /// What stands in the way.
+        why: String,
+        /// How a command says which it is.
+        how: String,
     },
     Refused(HomeError),
 }
@@ -64,7 +70,9 @@ impl From<HomesError> for Unrouted {
 impl From<Unrouted> for HomeError {
     fn from(unrouted: Unrouted) -> Self {
         match unrouted {
-            Unrouted::Unclear { code, message, .. } => Self::refused(code, message),
+            Unrouted::Unclear { code, why, how, .. } => {
+                Self::refused(code, format!("{why}; {how}"))
+            }
             Unrouted::Refused(error) => error,
         }
     }
@@ -182,7 +190,7 @@ impl Routed {
         }
         if !self.names.contains(home) {
             return Err(HomeError::refused(
-                "unknown-home",
+                UNKNOWN,
                 format!("no Home here is called {home}"),
             ));
         }
@@ -220,7 +228,7 @@ pub fn route(
             };
             let name = terminal_text(name);
             return Err(refused(
-                "unknown-home",
+                UNKNOWN,
                 format!("no Home here is called {name}: {why}"),
             ));
         }
@@ -276,11 +284,13 @@ pub fn route(
         .iter()
         .map(|home| home.name.clone())
         .collect();
-    let unclear = |code: &'static str, message: String| Unrouted::Unclear {
+    let unclear = |(code, why, how): Unknown| Unrouted::Unclear {
         homes: names.clone(),
         code,
-        message,
+        why,
+        how,
     };
+    let several_homes = || format!("this machine has several Homes ({})", registry.names());
 
     let pinned = pin.and_then(|pin| registry.find(pin));
     let said = said.or(pinned.map(|home| (home, By::Pin)));
@@ -293,29 +303,21 @@ pub fn route(
         (Some(said), ..) => said,
         (None, [only], _) => (only, By::Only),
         (None, _, Needs::Said(how)) => {
-            return Err(unclear(
-                "home-required",
-                format!(
-                    "this machine has several Homes ({}); {how}",
-                    registry.names()
-                ),
-            ));
+            return Err(unclear(("home-required", several_homes(), how.into())));
         }
         (None, _, Needs::Any) => {
             let named = words.path.as_deref().map(Launch::named);
             let place = named.as_ref().or(launch.as_ref());
-            match by_place(&copies, place).map_err(|(code, why)| unclear(code, why))? {
+            match by_place(&copies, place).map_err(unclear)? {
                 Some(name) => (find(name.as_str())?, By::Place),
                 None => {
                     let default = registry.default.as_ref();
                     let default = default.and_then(|name| registry.find(name.as_str()));
-                    let why = || {
-                        format!(
-                            "this machine has several Homes ({}), and nothing here says which: use --home <name>, or set one for outside of repositories with tsk home default <name>",
-                            registry.names()
-                        )
-                    };
-                    let default = default.ok_or_else(|| unclear("home-required", why()));
+                    let default = default.ok_or_else(|| {
+                        let why = format!("{}, and nothing here says which", several_homes());
+                        let how = "use --home <name>, or set one for outside of repositories with tsk home default <name>";
+                        unclear(("home-required", why, how.into()))
+                    });
                     (default?, By::Default)
                 }
             }
@@ -346,12 +348,11 @@ pub fn route(
     Ok(Some(routed))
 }
 
-/// The one Home that has `place`, or `None` where the default one may stand in for it. The error is a
-/// code, and why nobody can tell.
-fn by_place(
-    copies: &[Copy],
-    place: Option<&Launch>,
-) -> Result<Option<HomeName>, (&'static str, String)> {
+/// A code, why nobody can tell which Home it is, and how a command says it.
+type Unknown = (&'static str, String, String);
+
+/// The one Home that has `place`, or `None` where the default one may stand in for it.
+fn by_place(copies: &[Copy], place: Option<&Launch>) -> Result<Option<HomeName>, Unknown> {
     let Some(launch) = place else {
         return Ok(None);
     };
@@ -362,32 +363,33 @@ fn by_place(
             Ok(true) => found.push(copy.name.clone()),
             Ok(false) => {}
             Err(why) => {
+                let why = terminal_text(&why);
                 return Err((
                     "home-unreadable",
+                    format!("the Home {why}, so nobody can tell whether it has {path}"),
                     format!(
-                        "the Home {}, so nobody can tell whether it has {path}; say which Home with --home <name>, and tsk list --home {} gets its board again",
-                        terminal_text(&why),
+                        "say which it is for with --home <name>; tsk list --home {} gets that board again",
                         copy.name
                     ),
-                ))
+                ));
             }
         }
     }
     match found.as_slice() {
         [only] => Ok(Some(only.clone())),
         [] if launch.in_git || launch.is_unclear => Err((
-            "unknown-home",
-            format!("no Home here has {path}; say which it is for with --home <name>, which tells that Home of it when you add a task"),
+            UNKNOWN,
+            format!("no Home here has {path}"),
+            "say which it is for with --home <name>, which tells that Home of it when you add a task"
+                .into(),
         )),
         [] => Ok(None),
         several => {
             let names: Vec<_> = several.iter().map(HomeName::as_str).collect();
             Err((
                 "ambiguous-home",
-                format!(
-                    "more than one Home has {path} ({}); say which with --home <name>",
-                    names.join(", ")
-                ),
+                format!("more than one Home has {path} ({})", names.join(", ")),
+                "say which it is for with --home <name>".into(),
             ))
         }
     }

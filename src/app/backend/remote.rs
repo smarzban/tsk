@@ -9,7 +9,8 @@ use std::time::Duration;
 use super::{BoardBackend, BoardStamp, LocalBoardBackend};
 use crate::app::bootstrap::launch_snapshot;
 use crate::cli::home::link::HomeLink;
-use crate::cli::home::place::{Known, Place};
+use crate::cli::home::place::{Known, Launch};
+use crate::cli::home::route::Routed;
 use crate::cli::home::sync::{About, Choice, Standing, Waiting};
 use crate::cli::home::{name_of, Failure};
 use crate::context::InvocationSnapshot;
@@ -33,42 +34,20 @@ pub struct RemoteBoardBackend {
     home_dir: PathBuf,
     /// What Home calls this device.
     here: EnvId,
-    /// Where the board was opened, when that is a directory of this device.
+    /// Where the board was opened, when that is a directory of this device that Home may hear of.
     place: Option<Launch>,
-}
-
-struct Launch {
-    place: Place,
-    in_git: bool,
-}
-
-impl Launch {
-    /// The project it is, when it is one or may become one.
-    fn project(&self, state: &DomainState, here: &EnvId) -> Option<String> {
-        let known = self.place.known(state, here) != Known::No;
-        match self.place.scope(state, here) {
-            TaskScope::Project { path } if known || self.in_git => Some(path),
-            _ => None,
-        }
-    }
 }
 
 impl RemoteBoardBackend {
     /// The board at the other end of `link`, shown on the device `here`, whose state directory is
-    /// `state_dir`, from `directory`.
+    /// `state_dir`. It was opened in `place`, if Home may hear of that.
     pub fn new(
         link: HomeLink,
         state_dir: impl Into<PathBuf>,
         here: EnvId,
-        directory: Option<&Path>,
+        place: Option<Launch>,
     ) -> Self {
         let state_dir = state_dir.into();
-        let place = directory.and_then(|directory| {
-            let repository = Place::of_repository(directory);
-            let in_git = repository.is_some();
-            let place = repository.or_else(|| Place::named(&directory.to_string_lossy()))?;
-            Some(Launch { place, in_git })
-        });
         Self {
             link,
             machine_dir: state_dir.clone(),
@@ -279,30 +258,33 @@ pub(in crate::app) struct BoardElsewhere {
     pub(in crate::app) domain: DomainState,
 }
 
-/// Open the board of `home`, or the one that is kept here when it is out of reach. Refuses when there
-/// is none.
-pub(in crate::app) fn open_elsewhere(home: ResolvedHome) -> Result<BoardElsewhere, Box<dyn Error>> {
+/// Open the board of the Home that `routed` leads to, or the one that is kept here when it is out of
+/// reach. Refuses when there is none.
+pub(in crate::app) fn open_elsewhere(routed: Routed) -> Result<BoardElsewhere, Box<dyn Error>> {
     let ResolvedHome {
         machine_dir,
         home_dir,
         credentials,
         ..
-    } = home;
+    } = routed.home;
     let here = credentials.machine();
     let name = name_of(&credentials);
     let link = HomeLink::keeping(credentials.clone(), &name, &home_dir, &credentials);
-    let BoardElsewhere { backend, domain } = open_over(link, here, home_dir, OPEN_PATIENCE)?;
+    let BoardElsewhere { backend, domain } =
+        open_over(link, here, home_dir, routed.launch, OPEN_PATIENCE)?;
     Ok(BoardElsewhere {
         backend: backend.with_settings_in(machine_dir),
         domain,
     })
 }
 
-/// [`open_elsewhere`] over `link`, on the device `here`. Past `patience` it opens without it.
+/// [`open_elsewhere`] over `link`, on the device `here` and from `place`. Past `patience` it opens
+/// without it.
 pub(in crate::app) fn open_over(
     link: HomeLink,
     here: EnvId,
     state_dir: PathBuf,
+    place: Option<Launch>,
     patience: Duration,
 ) -> Result<BoardElsewhere, Box<dyn Error>> {
     let name = link.name().to_string();
@@ -312,11 +294,10 @@ pub(in crate::app) fn open_over(
         // It goes on being opened, and the board follows once it is.
         link.wait_no_longer();
     }
-    let directory = launch_snapshot().this_repo;
     // What Home said last counts, also when nobody answers now.
     let said = link.latest().err().filter(|failure| !failure.may_pass());
     let failed = said.or_else(|| link.failed());
-    let backend = RemoteBoardBackend::new(link, state_dir, here, directory.as_deref());
+    let backend = RemoteBoardBackend::new(link, state_dir, here, place);
     match backend.latest() {
         Ok(domain) => Ok(BoardElsewhere { backend, domain }),
         Err(_) => {
