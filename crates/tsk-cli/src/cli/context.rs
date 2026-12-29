@@ -1,6 +1,7 @@
 //! Who gives a command, where, and on which board: everything a verb would otherwise read from
 //! its process. On a machine that was joined to a Home the same verbs work on the board there.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -15,6 +16,7 @@ use crate::domain::{
 };
 use crate::repository::{adopt_project, project_of_directory};
 use crate::scope::{resolve_flag_scope, resolve_permissive_project_path, ProjectResolveError};
+use crate::signing::OwnerKey;
 use crate::store::{TaskStore, TrashLine};
 
 pub struct InvocationContext {
@@ -101,6 +103,23 @@ impl InvocationContext {
     /// The state directory to use where the command line asks for `asked`.
     pub(crate) fn state_dir(&self, asked: Option<PathBuf>) -> PathBuf {
         common::state_dir_or_default(asked)
+    }
+
+    /// The owner's key for the board. With a Home it is that Home's own, and no other one ever stands
+    /// in for it.
+    pub(crate) fn owner_key(&self, asked: Option<PathBuf>) -> io::Result<Option<OwnerKey>> {
+        match self.home() {
+            Some(home) => OwnerKey::read_of(home.home_dir(), home.home_id()),
+            None => OwnerKey::read(&self.state_dir(asked)),
+        }
+    }
+
+    /// [`Self::owner_key`], made now when there is none.
+    pub(crate) fn make_owner_key(&self, asked: Option<PathBuf>) -> io::Result<OwnerKey> {
+        match self.home() {
+            Some(home) => OwnerKey::read_or_make_of(home.home_dir(), home.home_id()),
+            None => OwnerKey::read_or_make(&self.state_dir(asked)),
+        }
     }
 
     pub(crate) fn store(&self, asked: Option<PathBuf>) -> TaskStore {

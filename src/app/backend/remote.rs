@@ -13,8 +13,8 @@ use crate::cli::home::place::{Known, Place};
 use crate::cli::home::sync::{About, Choice, Standing, Waiting};
 use crate::cli::home::{name_of, Failure};
 use crate::context::InvocationSnapshot;
-use crate::devices::HomeCredentials;
 use crate::domain::{DomainState, EnvId, Present, TaskScope};
+use crate::homes::ResolvedHome;
 use crate::scope::remote_project_key;
 use crate::store::StoreError;
 use crate::text::terminal_text;
@@ -29,7 +29,8 @@ const QUIET: Duration = Duration::from_secs(1);
 /// The board of Home, shown on a device.
 pub struct RemoteBoardBackend {
     link: HomeLink,
-    state_dir: PathBuf,
+    machine_dir: PathBuf,
+    home_dir: PathBuf,
     /// What Home calls this device.
     here: EnvId,
     /// Where the board was opened, when that is a directory of this device.
@@ -61,6 +62,7 @@ impl RemoteBoardBackend {
         here: EnvId,
         directory: Option<&Path>,
     ) -> Self {
+        let state_dir = state_dir.into();
         let place = directory.and_then(|directory| {
             let repository = Place::of_repository(directory);
             let in_git = repository.is_some();
@@ -69,9 +71,19 @@ impl RemoteBoardBackend {
         });
         Self {
             link,
-            state_dir: state_dir.into(),
+            machine_dir: state_dir.clone(),
+            home_dir: state_dir,
             here,
             place,
+        }
+    }
+
+    /// The same, with the settings of this machine in another directory than what belongs to that
+    /// Home.
+    pub(in crate::app) fn with_settings_in(self, machine_dir: PathBuf) -> Self {
+        Self {
+            machine_dir,
+            ..self
         }
     }
 
@@ -105,8 +117,12 @@ impl BoardBackend for RemoteBoardBackend {
         None
     }
 
-    fn state_dir(&self) -> &Path {
-        &self.state_dir
+    fn machine_dir(&self) -> &Path {
+        &self.machine_dir
+    }
+
+    fn home_dir(&self) -> &Path {
+        &self.home_dir
     }
 
     fn env_id(&self) -> Option<EnvId> {
@@ -263,16 +279,23 @@ pub(in crate::app) struct BoardElsewhere {
     pub(in crate::app) domain: DomainState,
 }
 
-/// Open the board that `credentials` lead to, or the one that is kept here when it is out of reach.
-/// Refuses when there is none.
-pub(in crate::app) fn open_elsewhere(
-    credentials: HomeCredentials,
-    state_dir: PathBuf,
-) -> Result<BoardElsewhere, Box<dyn Error>> {
+/// Open the board of `home`, or the one that is kept here when it is out of reach. Refuses when there
+/// is none.
+pub(in crate::app) fn open_elsewhere(home: ResolvedHome) -> Result<BoardElsewhere, Box<dyn Error>> {
+    let ResolvedHome {
+        machine_dir,
+        home_dir,
+        credentials,
+        ..
+    } = home;
     let here = credentials.machine();
     let name = name_of(&credentials);
-    let link = HomeLink::keeping(credentials.clone(), &name, &state_dir, &credentials);
-    open_over(link, here, state_dir, OPEN_PATIENCE)
+    let link = HomeLink::keeping(credentials.clone(), &name, &home_dir, &credentials);
+    let BoardElsewhere { backend, domain } = open_over(link, here, home_dir, OPEN_PATIENCE)?;
+    Ok(BoardElsewhere {
+        backend: backend.with_settings_in(machine_dir),
+        domain,
+    })
 }
 
 /// [`open_elsewhere`] over `link`, on the device `here`. Past `patience` it opens without it.

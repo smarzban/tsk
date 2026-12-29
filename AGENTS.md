@@ -75,7 +75,7 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | `src/open.rs` | the shell-free system opener for artifacts, behind the `Opener` seam in `SessionEnv` so tests never launch a browser |
 | `src/guides.rs`, `src/announcements.rs`, `src/announcements/catalog.toml` | seeded notice tasks (kept in root so only full board open seeds them, and `parity-pty-smoke.py` reads them directly) |
 | `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `approval` (what the owner signs), `artifact`, `block`, `due`, `env`, `events`, `handle`, `index`, `made`, `origin`, `project`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `device` (a paired device's role, and the secret type that never shows), `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
-| `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `repository` (a worktree's main checkout, and `origin`), `delivery`, `devices` (Home's `devices.json` and `pairing.json`, a device's `home.json`), `signing` (the owner's key), `runner` (what a machine that runs agents keeps, and the doors on Home), `backup/`, `agents` (`config.toml` profiles), `spool` (a device's `mirror.json`, `outbox.jsonl`, `aliases.json`, `refusal.json` and `retry.json`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
+| `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `repository` (a worktree's main checkout, and `origin`), `delivery`, `devices` (Home's `devices.json` and `pairing.json`, a device's `home.json`), `homes` (a device's named Homes: which there are, which one a command is for, and every change to that), `signing` (the owner's key), `runner` (what a machine that runs agents keeps, and the doors on Home), `backup/`, `agents` (`config.toml` profiles), `spool` (a device's `mirror.json`, `outbox.jsonl`, `aliases.json`, `refusal.json` and `retry.json`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
 | `crates/tsk-transport/src/` | the link to tsk on another machine: `frame` (JSON lines), `message` (hello, requests), `connection` (both ways at once, `heartbeat`), `child`, `ssh` (the one command line), `auth` (a device and its Home prove themselves), `upgrade/` (the link over HTTPS: `dial`, `listen`, `tls`, `head`) |
 | `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, `claim`, launch, `record`, launcher, naming, cleanup, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`, `exec/` for the machine an operation runs on, with the runner in `exec/server.rs` and the way to it in `exec/door.rs`), `git_base` |
 | `crates/tsk-cli/src/` | `cli/` (headless verbs, `context` for who runs one and where, `serve/` and `join` for paired devices, with `serve/rpc/` for what each role may ask, change and see and `serve/runner.rs` for a runner that is connected, `runner` and `approve` for agents on other machines, `home/` for the verbs on a device that has joined, with and without a link (`offline`), `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
@@ -372,8 +372,8 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   connection, and never blocks a caller past its timeout.
 - A verb reads who runs it, from where and on which board from its `InvocationContext`, never
   from the process.
-- `home.json` in the state directory is what makes a machine a joined device. With it no command and
-  no board opens a store here, not even an empty one (`cli::home::joined` is asked first), and one
+- `home.json` or anything kept in `homes/` is what makes a machine a joined device. With it no command and
+  no board opens a store here, not even an empty one (`cli::home::resolve` is asked first), and one
   that cannot be read is an error. `backup`, `clean`, `dispatch`, `restore`, `trash` and
   `list --deleted` refuse there.
 - A verb on a device is the verb of Home on a copy (`HomeSession`). `Made` is what it changed and
@@ -394,6 +394,32 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   seen on (`board_version`), which Home compares under the lock. One that is there is not sent.
 - An undo entry of a title or of a name on the assignee picker has a `nonce`: without a revision, the
   same thing undone and done again would be the same entry to whoever saw the first.
+- A named Home has a directory of its own (`homes/<slot>/`), laid out like the state directory of a device
+  with one Home. `HomeSession`, `HomeLink`, `Keeper` and `OwnerKey` get that directory and know of no
+  other. `config.toml` and `update.json` stay in the state directory (`BoardBackend::machine_dir`), and
+  neither names a Home: `config.toml` is pushed by backups.
+- With named Homes, `home.json` in the state directory is a list with version 2, which an older tsk
+  refuses. `read_home` fails there and never gives `None`: whoever began before would open a board.
+- `ClientRoot::resolve` is asked which Home a command is for, never the list itself. It refuses rather
+  than guess, and a `TSK_HOME` that names none never falls back to a board here. The default Home routes
+  nothing: a command in a repository of another Home would tell the default one of it.
+- Every change to the Homes goes through `ClientRoot::locked`. It writes `homes/pending.json` first, and
+  replaces `home.json` in one step. That file alone says which Homes there are: `settle` finishes or takes
+  back what was noted by it. Without the note nothing of a Home is ever removed. With it a slot goes only
+  when it was never listed, or once its own `home.json` is gone or the list leaves it out. Nothing goes
+  while `home.json` is of a newer tsk, nor for a note that the list contradicts.
+- A Home that goes (`forget`, or `--replace` by another one) loses its `home.json` first, while its send,
+  spool and key locks are held. Whoever waits for those then finds no Home, and keeps nothing there that
+  would be deleted. For the same reason `OwnerKey::read_or_make_of` never makes the directory again.
+- Another Home by the same name gets a new `homes/<slot>/`, also when nobody can read which Home it was. In
+  the old one it would sign with the key of the one before.
+- The entries of `homes/` are synced before `home.json` lists a slot. On Windows `homes/` and each slot
+  have an access list of their own (`fsperm::ensure_owner_only_dir`).
+- Giving the unnamed Home a name copies its files under the send, spool and key locks, so a change is
+  in the copy or is refused, never in an outbox that nobody reads.
+- `TaskStore` makes no `tsk.json` on a joined machine, under the lock that `tsk join` holds as it writes
+  `home.json`. Of a machine with named Homes `backup::run` pushes nothing.
+- A machine with `runner.json` has one Home, without a name: its approvals and dispatches are of that one.
 - `tsk join` writes `home.json` under the store's lock and only while there is no `tsk.json`
   (`TaskStore::while_there_is_no_board`): the code may take minutes to type.
 - Whoever only ran out of time waiting for a board on its way never ends the link (`Shared::fetch`).

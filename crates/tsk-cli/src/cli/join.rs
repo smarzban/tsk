@@ -8,8 +8,11 @@ use crate::cli::args::ArgCursor;
 use crate::cli::common;
 use crate::cli::serve::HomeError;
 use crate::device::Secret;
-use crate::devices::{read_home, with_join_lock, write_home, HomeCredentials, SshRoute};
+use crate::devices::{read_home, HomeCredentials, SshRoute};
 use crate::domain::EnvId;
+use crate::homes::{
+    self, ClientRoot, HomeName, HomeSlot, HomesError, LockedRoot, Paired, Target, HOME_ENV,
+};
 use crate::spool::{note_entry, Link};
 use crate::store::TaskStore;
 use crate::transport::{
@@ -61,6 +64,8 @@ impl std::fmt::Display for Route {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FlagJoin {
     pub route: Option<Route>,
+    /// `--home`: what the Home is called on this machine.
+    pub home: Option<HomeName>,
     /// `--replace`: pair anew, whatever this machine was paired with.
     pub replace: bool,
     pub state_dir: Option<PathBuf>,
@@ -86,6 +91,12 @@ pub fn parse(args: &[String]) -> Result<FlagJoin, String> {
         if let Some(value) = cursor.take_value_flag("--tsk")? {
             if tsk.replace(value).is_some() {
                 return Err("--tsk given more than once".into());
+            }
+            continue;
+        }
+        if let Some(value) = cursor.take_value_flag("--home")? {
+            if parsed.home.replace(HomeName::parse(&value)?).is_some() {
+                return Err("--home given more than once".into());
             }
             continue;
         }
@@ -138,6 +149,10 @@ pub struct Joined {
     pub route: String,
     /// False when this machine was paired before and only the route was looked at.
     pub paired: bool,
+    /// What that Home is called here, when it has a name.
+    pub name: Option<HomeName>,
+    /// What the Home is called from now on that this machine had without a name.
+    pub named: Option<HomeName>,
 }
 
 /// A stream to where a Home should be, and what ssh prints beside it.
@@ -147,9 +162,11 @@ pub(super) struct Opened {
     pub(super) timeout: Duration,
 }
 
-/// Join by `route`. The code is asked for at a terminal, or read from `stdin`.
+/// Join by `route`. The code is asked for at a terminal, or read from `stdin`. It is for the Home
+/// `name`, else for the one that `TSK_HOME` has for every command, which has to be here already.
 pub fn run(
     route: &Route,
+    name: Option<HomeName>,
     replace: bool,
     state_dir: Option<PathBuf>,
     stdin: &mut impl Read,
@@ -161,12 +178,42 @@ pub fn run(
         }
         read_code(stdin)
     };
+    let which = match (name, homes::pinned()) {
+        (Some(name), _) => Which::Named(name),
+        (None, Some(pin)) => Which::Pinned(pin),
+        (None, None) => Which::Only,
+    };
     let state_dir = common::state_dir_or_default(state_dir);
-    join(route, replace, &state_dir, code, open)
+    join_as(route, &which, replace, &state_dir, code, open)
 }
 
+/// Which Home of this machine a `tsk join` is about.
+pub(super) enum Which {
+    /// The only one it has, or gets.
+    Only,
+    /// The one by that name, or a new one.
+    Named(HomeName),
+    /// The one by the name that `TSK_HOME` has. It is said for every command alike, so a new Home is
+    /// not made by it.
+    Pinned(String),
+}
+
+/// [`join_as`], without a name.
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn join(
     route: &Route,
+    replace: bool,
+    state_dir: &Path,
+    code: impl FnOnce() -> Result<PairingCode, HomeError>,
+    open: impl FnOnce(&Route) -> Result<Opened, HomeError>,
+) -> Result<Joined, HomeError> {
+    join_as(route, &Which::Only, replace, state_dir, code, open)
+}
+
+/// Join by `route`, as `which` Home of this machine.
+pub(super) fn join_as(
+    route: &Route,
+    which: &Which,
     replace: bool,
     state_dir: &Path,
     code: impl FnOnce() -> Result<PairingCode, HomeError>,
@@ -176,19 +223,83 @@ pub(super) fn join(
     if TaskStore::new(state_dir).has_board() {
         return Err(has_a_board(state_dir, ""));
     }
+    let root = ClientRoot::new(state_dir);
     // Also shows, before a code is used up, that this directory can be written to.
-    let joined = with_join_lock(state_dir, || {
-        match read_home(state_dir).map_err(HomeError::store)? {
-            Some(home) if !replace => add_route(route, home, state_dir, open),
-            _ => pair(route, state_dir, code, open),
+    root.locked(|homes| {
+        let target = target(homes, which, route)?;
+        if let Target::Named(home) = &target {
+            if replace {
+                homes.may_replace(home)?;
+            }
         }
-    });
-    joined.map_err(|error| match error.kind() {
-        std::io::ErrorKind::WouldBlock => {
-            HomeError::refused("busy", "another tsk join is running on this machine")
+        let known = match &target {
+            Target::New(_) => None,
+            Target::Unnamed => read_home(state_dir).map_err(HomeError::store)?,
+            // One that is damaged can still be paired anew.
+            Target::Named(_) if replace => None,
+            Target::Named(home) => Some(root.at(home)?.credentials),
+        };
+        let mut joined = match known {
+            Some(home) if !replace => add_route(route, home, homes, &target, open)?,
+            _ => pair(route, homes, &target, code, open)?,
+        };
+        joined.name = match target {
+            Target::Unnamed => None,
+            Target::Named(home) => Some(home.name),
+            Target::New(name) => Some(name),
+        };
+        Ok(joined)
+    })
+}
+
+/// The Home that `which` stands for, or that it is a new one. What would refuse a new one
+/// is asked now, and not once its code is used up.
+fn target(homes: &LockedRoot<'_>, which: &Which, route: &Route) -> Result<Target, HomeError> {
+    let registry = match homes.paired()? {
+        Paired::Named(registry) => Some(registry),
+        Paired::No | Paired::Unnamed(_) => None,
+    };
+    let find = |name: &str| {
+        registry
+            .as_ref()
+            .and_then(|known| known.find(name).cloned())
+    };
+    let name = match which {
+        Which::Named(name) => name,
+        Which::Pinned(name) => {
+            return find(name).map(Target::Named).ok_or_else(|| {
+                let name = crate::text::terminal_text(name);
+                HomeError::refused(
+                    "unknown-home",
+                    format!("{HOME_ENV} is {name}, and no Home here is called that; --home <name> pairs this machine with a new one"),
+                )
+            });
         }
-        _ => HomeError::store(error),
-    })?
+        Which::Only => {
+            return match registry.map(|registry| registry.homes) {
+                None => Ok(Target::Unnamed),
+                Some(homes) => match <[HomeSlot; 1]>::try_from(homes) {
+                    Ok([only]) => Ok(Target::Named(only)),
+                    Err(_) => Err(HomeError::refused(
+                        "home-required",
+                        "this machine has several Homes; say which one this is with --home <name>",
+                    )),
+                },
+            }
+        }
+    };
+    if let Some(home) = find(name.as_str()) {
+        return Ok(Target::Named(home));
+    }
+    homes.may_have_names()?;
+    let leads_there = |home: &HomeCredentials| match route {
+        Route::Https(url) => home.urls.contains(&url.to_string()),
+        Route::Ssh(route) => home.ssh.as_ref() == Some(route),
+    };
+    match homes.known()?.iter().find(|(_, home)| leads_there(home)) {
+        Some((known, _)) => Err(homes::is_known(known.as_ref()).into()),
+        None => Ok(Target::New(name.clone())),
+    }
 }
 
 fn has_a_board(state_dir: &Path, more: &str) -> HomeError {
@@ -201,18 +312,11 @@ fn has_a_board(state_dir: &Path, more: &str) -> HomeError {
     )
 }
 
-/// Keep `credentials`, unless a board was made here meanwhile: the code may take minutes to type.
-/// False when there is one.
-fn keep(state_dir: &Path, credentials: &HomeCredentials) -> std::io::Result<bool> {
-    let store = TaskStore::new(state_dir);
-    let kept = store.while_there_is_no_board(|| write_home(state_dir, credentials))?;
-    Ok(kept.is_some())
-}
-
 /// Become a device of the Home that made the code.
 fn pair(
     route: &Route,
-    state_dir: &Path,
+    homes: &LockedRoot<'_>,
+    target: &Target,
     code: impl FnOnce() -> Result<PairingCode, HomeError>,
     open: impl FnOnce(&Route) -> Result<Opened, HomeError>,
 ) -> Result<Joined, HomeError> {
@@ -244,20 +348,26 @@ fn pair(
     };
     remember(&mut credentials, route);
     let revoke = format!("; end it on Home with tsk serve revoke {}", device.name);
-    let kept = keep(state_dir, &credentials).map_err(|error| {
-        HomeError::Store(format!(
-            "this machine was paired, but could not keep its token: {error}{revoke}"
-        ))
-    })?;
-    if !kept {
-        let more = format!(". It was paired and keeps nothing of that{revoke}");
-        return Err(has_a_board(state_dir, &more));
-    }
+    let nothing_kept = format!(". It was paired and keeps nothing of that{revoke}");
+    // A board may have been made here meanwhile: the code may take minutes to type.
+    let named = homes
+        .keep(target, &credentials)
+        .map_err(|error| match error {
+            HomesError::HasBoard => has_a_board(homes.dir(), &nothing_kept),
+            HomesError::Refused { code, message } => {
+                HomeError::refused(code, format!("{message}{nothing_kept}"))
+            }
+            HomesError::Io(error) => HomeError::Store(format!(
+                "this machine was paired, but could not keep its token: {error}{revoke}"
+            )),
+        })?;
     Ok(Joined {
         device,
         home: home.id,
         route: route.to_string(),
         paired: true,
+        name: None,
+        named,
     })
 }
 
@@ -266,23 +376,45 @@ fn pair(
 fn add_route(
     route: &Route,
     mut credentials: HomeCredentials,
-    state_dir: &Path,
+    homes: &LockedRoot<'_>,
+    target: &Target,
     open: impl FnOnce(&Route) -> Result<Opened, HomeError>,
 ) -> Result<Joined, HomeError> {
-    let (streams, home, device) = enter(route, &credentials, open)?;
+    let entered = enter(route, &credentials, open).map_err(|error| match (error, target) {
+        (HomeError::Refused { code: "wrong-home", .. }, Target::Named(home)) => {
+            HomeError::refused(
+                "home-exists",
+                format!(
+                    "the Home called {name} here is not the one that answers there; give that one another name with --home, or --replace {name} by it",
+                    name = home.name
+                ),
+            )
+        }
+        (error, _) => error,
+    });
+    let (streams, home, device) = entered?;
     streams.end();
     remember(&mut credentials, route);
     credentials.name.clone_from(&device.name);
-    if !keep(state_dir, &credentials).map_err(HomeError::store)? {
-        return Err(has_a_board(state_dir, ""));
-    }
+    homes
+        .keep(target, &credentials)
+        .map_err(|error| match error {
+            HomesError::HasBoard => has_a_board(homes.dir(), ""),
+            error => error.into(),
+        })?;
     // It was let in just now, whatever it was told before.
-    note_entry(state_dir, &Link::of(&credentials), None).map_err(HomeError::store)?;
+    let dir = match target {
+        Target::Named(home) => homes.slot_dir(home.slot),
+        Target::Unnamed | Target::New(_) => homes.dir().to_path_buf(),
+    };
+    note_entry(&dir, &Link::of(&credentials), None).map_err(HomeError::store)?;
     Ok(Joined {
         device,
         home: home.id,
         route: route.to_string(),
         paired: false,
+        name: None,
+        named: None,
     })
 }
 
@@ -397,7 +529,7 @@ fn refusal(error: &AuthError, pairing: bool, said: Option<&Said>) -> HomeError {
             ),
             "other-home" => refused(
                 "wrong-home",
-                "another Home answers there than the one this machine is paired with; --replace leaves the first for it",
+                "another Home answers there than the one this machine is paired with; tsk join --home <name> pairs it beside that one, and --replace leaves the first for it",
             ),
             "board-restored" => refused(
                 "board-restored",

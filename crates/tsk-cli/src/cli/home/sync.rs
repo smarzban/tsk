@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use super::offline::{conflict_of, is_about, touched_by, view_of, Keeper, Sent, CONFLICT};
-use super::{joined, name_of, Client, Failure, ANSWER};
+use super::{name_of, resolve, Client, Failure, ANSWER};
 use crate::cli::args::ArgCursor;
 use crate::cli::common;
 use crate::cli::serve::rpc::can_be_sent;
@@ -224,12 +224,13 @@ fn refused(code: &str, message: impl Into<String>) -> Failure {
 /// Do what `tsk sync` was asked for.
 pub fn run(input: &FlagSync) -> Result<Report, Failure> {
     let state_dir = common::state_dir_or_default(input.state_dir.clone());
-    let credentials = joined(&state_dir)?.ok_or_else(|| {
+    let home = resolve(&state_dir)?.ok_or_else(|| {
         refused(
             "not-joined",
             "this machine works on a board of its own: nothing waits to be sent",
         )
     })?;
+    let (state_dir, credentials) = (home.home_dir, home.credentials);
     let keeper = Keeper::new(&state_dir, &credentials);
     let name = name_of(&credentials);
     let mut dropped = None;

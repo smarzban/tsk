@@ -185,6 +185,16 @@ impl HomeSession {
         })
     }
 
+    /// The Home it began with.
+    pub(crate) fn home_id(&self) -> &EnvId {
+        &self.home
+    }
+
+    /// Where everything of this Home is on this machine.
+    pub(crate) fn home_dir(&self) -> &std::path::Path {
+        &self.state_dir
+    }
+
     /// What Home can say of a base, which it asks the machine of the task about.
     pub(crate) fn knows_base(
         &self,

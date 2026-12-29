@@ -145,8 +145,13 @@ esac
 
     /// Someone at a terminal of Home makes a code.
     pub(crate) fn code(&self, name: &str, role: &str) -> String {
+        self.code_at("board", name, role)
+    }
+
+    /// The same on the Home `machine`.
+    pub(crate) fn code_at(&self, machine: &str, name: &str, role: &str) -> String {
         let args = ["serve", "pair", "--name", name, "--role", role];
-        let root = self.0 .0.join("board");
+        let root = self.0 .0.join(machine);
         let output = run_with_tty_stdin_and_piped_output(&root, &root, &args, 24, 80);
         let shown = text(&output.stdout);
         assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));

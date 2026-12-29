@@ -121,9 +121,9 @@ pub fn run(args: impl IntoIterator<Item = impl AsRef<str>>) -> Result<(), Box<dy
         false => default_state_dir(),
     };
     // A device of another machine's board opens no store of its own, not even an empty one.
-    let joined = crate::cli::home::joined(&state_dir);
-    if let Some(credentials) = joined.map_err(|error| error.message().to_string())? {
-        return run_elsewhere(credentials, state_dir, quick_capture);
+    let joined = crate::cli::home::resolve(&state_dir);
+    if let Some(home) = joined.map_err(|error| error.message().to_string())? {
+        return run_elsewhere(home, quick_capture);
     }
     match quick_capture {
         true => run_capture(state_dir),
@@ -145,12 +145,11 @@ fn run_capture(state_dir: PathBuf) -> Result<(), Box<dyn Error>> {
 
 /// The board of Home, or a quick capture onto it.
 fn run_elsewhere(
-    credentials: crate::devices::HomeCredentials,
-    state_dir: PathBuf,
+    home: crate::homes::ResolvedHome,
     quick_capture: bool,
 ) -> Result<(), Box<dyn Error>> {
     crate::scope::with_projects_elsewhere(true, || {
-        let mut board = backend::open_elsewhere(credentials, state_dir)?;
+        let mut board = backend::open_elsewhere(home)?;
         let mut model = bootstrap::model_elsewhere(&board, !quick_capture);
         if quick_capture {
             let snapshot = board.backend.snapshot(&board.domain);

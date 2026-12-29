@@ -12,6 +12,7 @@ use crate::cli::join::Joined;
 use crate::cli::serve::{HomeError, NewPairing};
 use crate::cli::CliOutput;
 use crate::devices::{Device, Revoked, PAIRING_ATTEMPTS, PAIRING_LIFETIME};
+use crate::homes::HOME_ENV;
 use crate::text::terminal_text;
 
 pub fn serve_usage(reason: &str) -> CliOutput {
@@ -135,7 +136,16 @@ pub fn joined(joined: &Joined) -> CliOutput {
     } else {
         format!("{route} leads to {home}, where this machine is {device}")
     };
-    printed(format!("{}\n", terminal_text(&line)))
+    let mut said = format!("{}\n", terminal_text(&line));
+    if let Some(name) = joined.name.as_ref().filter(|_| joined.paired) {
+        said.push_str(&format!("this machine calls it {name}\n"));
+        if let Some(named) = &joined.named {
+            said.push_str(&format!(
+                "the Home it had before is called {named} now; tsk home rename {named} <name> changes that\n"
+            ));
+        }
+    }
+    printed(said)
 }
 
 pub fn serve_help() -> CliOutput {
@@ -224,7 +234,7 @@ pub fn serve_help() -> CliOutput {
 pub fn join_help() -> CliOutput {
     help(HelpDoc {
         usage: lines(JOIN_USAGE),
-        purpose: format!("Pair this machine with the board that tsk serve offers on another one. It asks for the code that tsk serve pair shows there, or reads it from stdin. A code takes {PAIRING_ATTEMPTS} tries. On a paired machine it checks the route and keeps it as one more."),
+        purpose: format!("Pair this machine with the board that tsk serve offers on another one. It asks for the code that tsk serve pair shows there, or reads it from stdin. A code takes {PAIRING_ATTEMPTS} tries. On a paired machine it checks the route and keeps it as one more; with --home it pairs with another Home beside that one. {HOME_ENV}=<name> stands for --home, but only for a Home that is here already."),
         groups: vec![
             group(
                 "Arguments",
@@ -242,8 +252,12 @@ pub fn join_help() -> CliOutput {
                         "with --ssh: tsk there, when ssh does not find it on PATH",
                     ),
                     (
+                        "--home <name>",
+                        "what this machine calls that Home, beside others it has",
+                    ),
+                    (
                         "--replace",
-                        "pair anew and forget the Home this machine had",
+                        "pair anew and forget the Home this machine had; with --home, that one. The same Home keeps your approval key",
                     ),
                     ("--state-dir <dir>", "use another state directory"),
                 ],
@@ -252,6 +266,7 @@ pub fn join_help() -> CliOutput {
         examples: vec![
             "tsk join https://devbox.example.ts.net:18443".into(),
             "tsk join --ssh sam@devbox".into(),
+            "tsk join https://office.example.ts.net:18443 --home work".into(),
         ],
         refusals: vec![
             "invalid-code: what was typed is no pairing code".into(),
@@ -259,6 +274,12 @@ pub fn join_help() -> CliOutput {
             "no-pairing: no code is open there, or it is used up".into(),
             "revoked: that Home no longer lets this machine in".into(),
             "wrong-home: not the Home this machine is paired with".into(),
+            "home-exists: with --home, that Home or that name is here already".into(),
+            "home-required: several Homes are here; say which with --home".into(),
+            format!("unknown-home: {HOME_ENV} names no Home here; --home pairs a new one"),
+            "changes-waiting: with --replace, changes for the old Home are only here".into(),
+            "inside-a-home: --state-dir is where a named Home is kept".into(),
+            "runner-enrolled: with --home, this machine runs agents for its Home".into(),
             "board-restored: the board there was restored; pair again".into(),
             "runner-code: the code is for tsk runner enroll, on a joined machine".into(),
             "redirected, not-secure, unreachable: no safe way to the address".into(),

@@ -5,6 +5,7 @@ mod error;
 mod help;
 mod help_board;
 mod help_tasks;
+mod home;
 mod human;
 mod json;
 mod list_human;
@@ -36,6 +37,7 @@ pub use help_tasks::{
     artifacts_help, checks_help, clean_help, dispatch_help, edit_help, reply_help, status_help,
     steps_help,
 };
+pub use home::{home_done, home_help, home_usage};
 pub use human::status_name;
 pub use human::{
     added, archived, archived_many, artifacts, checks, checks_many, cleaned, cleaned_merged,

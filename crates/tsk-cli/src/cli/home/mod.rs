@@ -14,12 +14,14 @@ use crate::cli::serve::rpc::{Changed, Replayed};
 pub use crate::cli::serve::HomeError;
 use crate::devices::{read_home, HomeCredentials};
 use crate::domain::Present;
+use crate::homes::{self, ClientRoot, HomesError, ResolvedHome};
 use crate::transport::{
     connect, race, CallError, ConnectError, Connection, Handler, Hello, LinkUrl,
 };
 
 mod copy;
 pub mod link;
+pub mod names;
 mod offline;
 pub mod place;
 pub(crate) mod run;
@@ -38,8 +40,28 @@ pub(super) const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a command waits for an answer.
 const ANSWER: Duration = Duration::from_secs(60);
 
-/// The Home that the machine with `state_dir` was joined to. A file that cannot be read is an
-/// error: without it a second, empty board would open here.
+/// The Home to work with on the machine with `state_dir`: the one that `TSK_HOME` names, else the
+/// only one. `None` when it has joined none, and works on a board of its own.
+pub fn resolve(state_dir: &Path) -> Result<Option<ResolvedHome>, HomeError> {
+    let pin = homes::pinned();
+    Ok(ClientRoot::new(state_dir).resolve(pin.as_deref())?)
+}
+
+impl From<HomesError> for HomeError {
+    fn from(error: HomesError) -> Self {
+        match error {
+            HomesError::Refused { code, message } => Self::refused(code, message),
+            HomesError::HasBoard => Self::refused(
+                "has-a-board",
+                "this machine has a board of its own beside the Home it joined; move that away first",
+            ),
+            HomesError::Io(error) => Self::store(error),
+        }
+    }
+}
+
+/// The Home whose files are in `state_dir`. A file that cannot be read is an error: without it a
+/// second, empty board would open here.
 pub fn joined(state_dir: &Path) -> Result<Option<HomeCredentials>, HomeError> {
     read_home(state_dir).map_err(HomeError::store)
 }

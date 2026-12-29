@@ -5,11 +5,11 @@ use std::path::Path;
 use std::rc::Rc;
 
 use super::session::{HomeSession, Setback};
-use super::{joined, Failure};
+use super::{resolve, Failure};
 use crate::cli::context::InvocationContext;
 use crate::cli::{args, list, parser, presenter, run_in, verb_help_requested, CliOutput};
-use crate::devices::HomeCredentials;
 use crate::domain::actor_from_env;
+use crate::homes::{ClientRoot, ResolvedHome};
 use crate::scope::with_projects_elsewhere;
 
 /// How often a command runs again because someone else changed what it was changing.
@@ -52,18 +52,24 @@ pub(crate) fn run(
         return None;
     }
     let state_dir = args::scan_state_dir(args);
-    let credentials = match joined(&state_dir) {
-        Ok(credentials) => credentials?,
-        Err(error) => return Some(presenter::home_rejected(verb, &error)),
+    // First: which of several Homes it is for makes no difference to these.
+    let only_there = home_only || reaches_an_agent(args) || reads_the_trash(args);
+    let is_joined = match ClientRoot::new(&state_dir).is_joined() {
+        Ok(is_joined) => is_joined,
+        Err(error) => return Some(presenter::home_rejected(verb, &error.into())),
     };
-    if home_only || reaches_an_agent(args) || reads_the_trash(args) {
+    if is_joined && only_there {
         return Some(refuse(
             verb,
             "home-only",
             "agents, worktrees, backups and the trash are on the board's own machine; run it there",
         ));
     }
-    let output = on_home(args, &credentials, stdin, stdin_is_tty, terminal_width);
+    let home = match resolve(&state_dir) {
+        Ok(home) => home?,
+        Err(error) => return Some(presenter::home_rejected(verb, &error)),
+    };
+    let output = on_home(args, &home, stdin, stdin_is_tty, terminal_width);
     Some(output.unwrap_or_else(|failure| presenter::home_failed(verb, &failure)))
 }
 
@@ -105,7 +111,7 @@ fn with_notes(mut output: CliOutput, notes: &[String]) -> CliOutput {
 
 fn on_home(
     args: &[String],
-    credentials: &HomeCredentials,
+    home: &ResolvedHome,
     stdin: &mut impl Read,
     stdin_is_tty: bool,
     terminal_width: Option<usize>,
@@ -128,7 +134,7 @@ fn on_home(
         })?;
     }
     let verb = args.get(1).map_or("", String::as_str);
-    let session = HomeSession::open(credentials, args::scan_state_dir(args))?;
+    let session = HomeSession::open(&home.credentials, home.home_dir.clone())?;
     let session = Rc::new(session);
     if session.is_offline() && verb == "watch" {
         return Err(Failure::Away("nobody tells what changes there".into()));

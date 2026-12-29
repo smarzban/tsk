@@ -467,6 +467,15 @@ impl TaskStore {
         &self.path
     }
 
+    fn check_not_joined(&self) -> Result<(), StoreError> {
+        match crate::homes::is_joined_dir(&self.path) {
+            true => Err(StoreError::Joined {
+                directory: self.path.clone(),
+            }),
+            false => Ok(()),
+        }
+    }
+
     /// Live document path (`tsk.json` under the state directory).
     pub fn state_file(&self) -> PathBuf {
         self.path.join(STATE_FILE)
@@ -1033,6 +1042,10 @@ impl TaskStore {
             return Err(StoreError::Io(io::Error::other("injected save failure")));
         }
         check_supported(state.format_version(), supported)?;
+        // Under the lock that `tsk join` takes too: of the two, the one that comes later is refused.
+        if !self.state_file().exists() {
+            self.check_not_joined()?;
+        }
         // Locked persistence boundary: every save path and locked_transition lands here,
         // after number assignment and any merge-undo union.
         state.prune_undo_for_persistence();
@@ -1144,6 +1157,7 @@ impl TaskStore {
         // then loads the restored document.
         let _presence = BoardPresence { file: presence };
         let _guard = self.lock_exclusive().map_err(RestoreError::Store)?;
+        self.check_not_joined().map_err(RestoreError::Store)?;
         self.sweep_orphan_temps();
         let file = self.state_file();
         let trash = self.load_trash_unlocked().unwrap_or_default();
@@ -1371,16 +1385,19 @@ impl TaskStore {
         let unlocked = [
             crate::update::UPDATE_TEMP_PREFIX,
             crate::delivery::DELIVERY_TEMP_PREFIX,
-            crate::agents::CONFIG_TEMP_PREFIX,
             crate::backup::STATUS_TEMP_PREFIX,
         ];
+        let is_unlocked = |name: &str| {
+            unlocked.iter().any(|prefix| name.starts_with(prefix))
+                || crate::agents::is_temp_name(name)
+        };
         let stale_after = Duration::from_secs(60);
         for entry in entries.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if own.iter().any(|prefix| name.starts_with(prefix)) {
                 let _ = fs::remove_file(entry.path());
-            } else if unlocked.iter().any(|prefix| name.starts_with(prefix)) {
+            } else if is_unlocked(&name) {
                 let stale = entry
                     .metadata()
                     .and_then(|meta| meta.modified())
@@ -1813,6 +1830,10 @@ pub enum StoreError {
     Missing {
         directory: PathBuf,
     },
+    /// The machine with `directory` works on other machines' boards: no board is made there.
+    Joined {
+        directory: PathBuf,
+    },
     /// The store is on another machine, which is out of reach. Says so in one line.
     Away(String),
     /// The store is on another machine, which did not take the changes, and why.
@@ -1837,6 +1858,11 @@ impl std::fmt::Display for StoreError {
                 "{STATE_FILE} is missing from {} but {BACKUP_FILE}, the copy before the last save, is there: copy {BACKUP_FILE} to {STATE_FILE} to recover it, or move {BACKUP_FILE} away to start an empty board",
                 directory.display()
             ),
+            StoreError::Joined { directory } => write!(
+                f,
+                "this machine works on another machine's board, so {} gets none of its own",
+                directory.display()
+            ),
             StoreError::Away(reason) | StoreError::NotTaken(reason) => f.write_str(reason),
         }
     }
@@ -1850,6 +1876,7 @@ impl std::error::Error for StoreError {
             StoreError::UnsupportedFormat { .. }
             | StoreError::Restored
             | StoreError::Missing { .. }
+            | StoreError::Joined { .. }
             | StoreError::Away(_)
             | StoreError::NotTaken(_) => None,
         }
@@ -2825,14 +2852,15 @@ mod tests {
         fs::create_dir_all(&dir).expect("mkdir");
         let two_minutes_ago = SystemTime::now() - Duration::from_secs(120);
         let mut seeded = Vec::new();
-        // Both unlocked writers, each with one stale and one fresh temp.
-        for prefix in [
-            crate::update::UPDATE_TEMP_PREFIX,
-            crate::delivery::DELIVERY_TEMP_PREFIX,
-            crate::agents::CONFIG_TEMP_PREFIX,
+        // Each unlocked writer with one stale and one fresh temp, named the way it names them: only
+        // that of `config.toml` has a third number.
+        for (prefix, stale, fresh) in [
+            (crate::update::UPDATE_TEMP_PREFIX, "1.1", "2.2"),
+            (crate::delivery::DELIVERY_TEMP_PREFIX, "1.1", "2.2"),
+            (crate::agents::CONFIG_TEMP_PREFIX, "1.1.1", "2.2.2"),
         ] {
-            let stale = dir.join(format!("{prefix}1.1"));
-            let fresh = dir.join(format!("{prefix}2.2"));
+            let stale = dir.join(format!("{prefix}{stale}"));
+            let fresh = dir.join(format!("{prefix}{fresh}"));
             fs::write(&stale, b"stale").expect("seed stale");
             fs::write(&fresh, b"in flight").expect("seed fresh");
             // Windows needs a handle with write attributes to call SetFileTime.
@@ -2844,10 +2872,16 @@ mod tests {
                 .expect("age the stale temp");
             seeded.push((prefix, stale, fresh));
         }
+        let own = dir.join(".config.toml.tmp.recovery");
+        fs::write(&own, b"mine").expect("seed a copy");
+        let file = fs::OpenOptions::new().write(true).open(&own).expect("open");
+        file.set_modified(two_minutes_ago).expect("age the copy");
+        drop(file);
 
         TaskStore::new(&dir)
             .save(&DomainState::new())
             .expect("save");
+        assert_eq!(fs::read(&own).expect("someone's own copy stays"), b"mine");
 
         for (prefix, stale, fresh) in seeded {
             assert!(!stale.exists(), "{prefix}: a minute-old temp is an orphan");

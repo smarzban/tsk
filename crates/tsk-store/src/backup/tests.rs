@@ -2492,3 +2492,35 @@ fn backup_git_runs_untranslated() {
         .get_envs()
         .any(|(key, value)| key == "LC_ALL" && value == Some(std::ffi::OsStr::new("C"))));
 }
+
+/// Of a machine with named Homes nothing is pushed at all, whatever else is in its directory. The
+/// test before this one has what a machine with one Home, or a board of its own, never pushes.
+#[test]
+fn nothing_of_a_machine_with_named_homes_is_ever_pushed() {
+    const CANARY: &str = "c4nary";
+    let secret = format!(r#"{{ "{CANARY}": "/work/{CANARY}/repo" }}"#);
+    let slot = "homes/0e2c1a52-6f1b-4a53-9c51-0b1f4f6d9a01";
+    let list = r#"{ "version": 2, "default": null, "homes": [] }"#;
+    for list in [Some(list), None] {
+        let root = TempDir::new("canary");
+        let remote = bare_repo(&root.0);
+        let state = state_with_target(&root.0, &remote, "");
+        fs::create_dir_all(state.join(slot)).expect("directory");
+        for file in ["home.json", "mirror.json", "outbox.jsonl", "owner-key.json"] {
+            fs::write(state.join(slot).join(file), &secret).expect("write");
+        }
+        if let Some(list) = list {
+            fs::write(state.join("home.json"), list).expect("write");
+        }
+        // One that somebody left there is no board of this machine either.
+        write_store(&state, CANARY);
+        for mode in [RunMode::Now, RunMode::Due(Trigger::Save), RunMode::One(0)] {
+            run(&state, mode, at(DAY)).expect_err("nothing to back up here");
+        }
+        assert_eq!(commits(&remote), 0, "{list:?}");
+        assert!(
+            !state.join(REPOS_DIR).exists(),
+            "nor is it on the way there"
+        );
+    }
+}

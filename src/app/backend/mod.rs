@@ -35,8 +35,12 @@ pub trait BoardBackend {
     /// cleanup, a reply to an agent) takes this one, so no board shown elsewhere can start it.
     fn local_store(&self) -> Option<&LocalBoardBackend>;
 
-    /// This machine's state directory.
-    fn state_dir(&self) -> &Path;
+    /// Where the settings of this machine are, whichever board it shows.
+    fn machine_dir(&self) -> &Path;
+
+    /// Where what belongs to this board alone is on this machine, like the owner's key for it. With
+    /// several Homes each has its own.
+    fn home_dir(&self) -> &Path;
 
     /// This machine's id, when it has one.
     fn env_id(&self) -> Option<EnvId>;
@@ -89,7 +93,11 @@ impl BoardBackend for LocalBoardBackend {
         Some(self)
     }
 
-    fn state_dir(&self) -> &Path {
+    fn machine_dir(&self) -> &Path {
+        self.path()
+    }
+
+    fn home_dir(&self) -> &Path {
         self.path()
     }
 
