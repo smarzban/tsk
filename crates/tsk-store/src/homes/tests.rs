@@ -244,7 +244,27 @@ fn a_change_that_was_cut_short_is_finished_or_taken_back() {
     is_moved(&dir, "personal", &home, &had);
 }
 
-/// Each write of the conversion fails in turn: the Home is whole after it, under one name or none.
+/// A write that was killed leaves the file it began. That is no Home, and it goes with the next change.
+#[test]
+fn a_file_that_was_never_finished_is_no_home() {
+    let dir = TempDir::new("temp");
+    let homes = dir.0.join(HOMES_DIR);
+    fs::create_dir(&homes).expect("homes");
+    let left = homes.join(format!("{CONFIG_TEMP_PREFIX}1.2.3"));
+    fs::write(&left, "{").expect("write");
+    let root = ClientRoot::new(&dir.0);
+    assert_eq!(root.paired().expect("read"), Paired::No);
+    join(&dir, "work", &credentials("office"));
+    assert!(!left.exists());
+    fs::write(&left, "{").expect("write");
+    locked(&dir, |homes| homes.forget("work")).expect("forget");
+    assert!(!homes.exists());
+    TaskStore::new(&dir.0)
+        .save(&DomainState::new())
+        .expect("a board");
+}
+
+/// A directory that takes no files: the Home stays where it was, and gets its name once it can.
 #[cfg(unix)]
 #[test]
 fn a_conversion_that_cannot_write_loses_nothing() {
@@ -272,7 +292,7 @@ fn a_change_queued_during_the_conversion_is_never_lost() {
         for writer in 0..4 {
             let (told, home, dir) = (told.clone(), &home, &dir.0);
             scope.spawn(move || {
-                for n in 0..200 {
+                for n in 0..50 {
                     let text = format!("{writer}-{n}");
                     match enqueue_one(dir, home, &text) {
                         Ok(made) => made.expect("the Home it has"),

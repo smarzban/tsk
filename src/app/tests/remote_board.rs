@@ -2141,7 +2141,8 @@ fn the_board_of_a_named_home_signs_with_the_key_of_that_home_alone() {
         "[board]\ngroup = \"nonsense\"\n",
     )
     .expect("write");
-    let backend = || laptop.backend(&home).with_settings_in(machine.clone());
+    // Its machine is on the board from now on.
+    drop(laptop.open(&home));
     let id = home.change(|state| {
         let origin = ProvenanceOrigin::Manual;
         let created = state.create("greet", None, project("/w/app"), origin, None);
@@ -2153,7 +2154,8 @@ fn the_board_of_a_named_home_signs_with_the_key_of_that_home_alone() {
         id
     });
     crate::signing::OwnerKey::read_or_make(&machine).expect("key");
-    let mut here = laptop.seat(backend(), Opener::new(|_| Ok(())));
+    let backend = laptop.backend(&home).with_settings_in(machine.clone());
+    let mut here = laptop.seat(backend, Opener::new(|_| Ok(())));
     here.shows("nonsense");
     let app = Some(PathBuf::from("/w/app"));
     here.session.model.set_selected_project(app);

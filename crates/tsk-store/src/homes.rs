@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::agents::write_secret_bytes;
+use crate::agents::{write_secret_bytes, CONFIG_TEMP_PREFIX};
 use crate::backup::with_lock_file_until;
 use crate::devices::{read, read_home, with_join_lock, write, write_home, HomeCredentials};
 use crate::devices::{HOME_FILE, NAMED_VERSION, VERSION};
@@ -263,22 +263,20 @@ pub(crate) fn has_named_homes(state_dir: &Path) -> bool {
     head.is_some_and(|head| head.version == NAMED_VERSION) || has_slots(state_dir)
 }
 
-/// Whether anything is kept in `homes/`. Locks alone are nothing: a command that was running while
-/// its Home was forgotten may leave them.
+/// Whether `homes/` has a directory with anything in it. Locks alone are nothing: a command that was
+/// running while its Home was forgotten may leave them. Nor is a file beside the directories: a write
+/// that was cut short leaves one.
 fn has_slots(state_dir: &Path) -> bool {
     let is_kept = |entry: io::Result<fs::DirEntry>| {
-        entry.is_ok_and(|entry| !entry.file_name().to_string_lossy().ends_with(".lock"))
+        entry.map_or(true, |entry| {
+            !entry.file_name().to_string_lossy().ends_with(".lock")
+        })
     };
     let holds = |entry: io::Result<fs::DirEntry>| {
-        let Ok(entry) = entry else {
-            return true;
-        };
-        match entry.file_type() {
-            Ok(kind) if kind.is_dir() => {
-                fs::read_dir(entry.path()).map_or(true, |mut files| files.any(is_kept))
-            }
-            _ => is_kept(Ok(entry)),
-        }
+        entry.map_or(true, |entry| match entry.file_type() {
+            Ok(kind) if kind.is_file() => false,
+            _ => fs::read_dir(entry.path()).map_or(true, |mut files| files.any(is_kept)),
+        })
     };
     match fs::read_dir(state_dir.join(HOMES_DIR)) {
         Ok(mut entries) => entries.any(holds),
@@ -732,6 +730,13 @@ impl LockedRoot<'_> {
     /// Finish the change that was noted, or take it back: whichever `home.json` says it is.
     fn settle(&self) -> io::Result<()> {
         let homes = self.0.homes_dir();
+        // Only whoever has the lock writes there, so whoever began one of these is gone.
+        for file in fs::read_dir(&homes).into_iter().flatten().flatten() {
+            let name = file.file_name();
+            if name.to_string_lossy().starts_with(CONFIG_TEMP_PREFIX) {
+                let _ = fs::remove_file(file.path());
+            }
+        }
         let Some(pending) = read::<Pending>(&homes, PENDING_FILE)? else {
             return Ok(());
         };
