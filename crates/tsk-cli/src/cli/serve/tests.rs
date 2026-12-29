@@ -736,7 +736,7 @@ fn a_runner_is_enrolled_only_while_nobody_joins() {
         let done = crate::cli::runner::enroll(&laptop.0, &mut typed, false);
         (done.map(drop), typed.position())
     };
-    let (refused, read) = with_join_lock(&laptop.0, || enroll()).expect("the first one has it");
+    let (refused, read) = with_join_lock(&laptop.0, enroll).expect("the first one has it");
     assert_eq!(code_of(refused), "busy");
     assert_eq!(read, 0, "it asked for the code");
     assert_eq!(code_of(enroll().0), "invalid-code");

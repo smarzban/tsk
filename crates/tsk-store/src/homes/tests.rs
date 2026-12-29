@@ -779,7 +779,7 @@ fn a_change_that_is_cut_off_anywhere_is_whole_or_was_never_made() {
 /// hold it back. Neither is there and gone.
 #[test]
 fn nothing_is_kept_of_a_home_that_is_being_forgotten() {
-    type Leave = dyn Fn(&TempDir) -> Result<Option<String>, HomesError>;
+    type Leave<'a> = &'a dyn Fn(&TempDir) -> Result<Option<String>, HomesError>;
     let forget = |dir: &TempDir| locked(dir, |homes| homes.forget("work"));
     let cellar = credentials("cellar");
     let replace = |dir: &TempDir| {
@@ -787,7 +787,7 @@ fn nothing_is_kept_of_a_home_that_is_being_forgotten() {
         let done = locked(dir, |homes| homes.keep(&Target::Named(work), &cellar));
         done.map(|_| None)
     };
-    let ops: [&Leave; 2] = [&forget, &replace];
+    let ops: [Leave; 2] = [&forget, &replace];
     for run in ops {
         let (dir, _, office) = two_homes();
         let slot = ClientRoot::new(&dir.0).slot_dir(slot_of(&dir, "work").slot);
