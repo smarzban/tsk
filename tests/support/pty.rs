@@ -34,6 +34,7 @@ fn clear_host_env(command: &mut Command, root: &Path) {
     command.env("HOME", root.join("home"));
     for key in [
         "TSK_AGENT",
+        "TSK_HOME",
         "PI_CODING_AGENT_DIR",
         "PI_CONFIG_DIR",
         "PI_PROFILE",

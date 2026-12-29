@@ -8,8 +8,8 @@
 //! existing stricter mode (a file an admin locked to `0400`, a read-only
 //! directory) is left as it is. No permission is claimed on other platforms:
 //! there these helpers compile down to plain create/copy. The one exception is
-//! [`create_owner_only_file`], for a file that holds a secret: on Windows it
-//! gets an access list of its own.
+//! [`create_owner_only_file`] and [`ensure_owner_only_dir`], for what holds a
+//! secret: on Windows those get an access list of their own.
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -60,6 +60,18 @@ pub fn ensure_private_dir(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     tighten_private_dir(path)?;
     Ok(())
+}
+
+/// [`ensure_private_dir`] for a directory that holds secrets: on Windows, too, nobody but this user can
+/// open it, list it or remove what is in it, whatever the one above grants. What is made in there
+/// begins with the same.
+pub fn ensure_owner_only_dir(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        reject_reparse_ancestors(path)?;
+        owner_only::ensure_dir(path)?;
+    }
+    ensure_private_dir(path)
 }
 
 #[cfg(unix)]

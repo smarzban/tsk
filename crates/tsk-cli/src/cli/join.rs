@@ -162,8 +162,8 @@ pub(super) struct Opened {
     pub(super) timeout: Duration,
 }
 
-/// Join by `route`. The code is asked for at a terminal, or read from `stdin`. The Home gets the
-/// name `name`, or the one that `TSK_HOME` has for every command.
+/// Join by `route`. The code is asked for at a terminal, or read from `stdin`. It is for the Home
+/// `name`, else for the one that `TSK_HOME` has for every command, which has to be here already.
 pub fn run(
     route: &Route,
     name: Option<HomeName>,
@@ -178,14 +178,24 @@ pub fn run(
         }
         read_code(stdin)
     };
-    let name = match (name, homes::pinned()) {
-        (None, Some(pin)) => Some(HomeName::parse(&pin).map_err(|why| {
-            HomeError::refused("unknown-home", format!("{HOME_ENV} names no Home: {why}"))
-        })?),
-        (name, _) => name,
+    let which = match (name, homes::pinned()) {
+        (Some(name), _) => Which::Named(name),
+        (None, Some(pin)) => Which::Pinned(pin),
+        (None, None) => Which::Only,
     };
     let state_dir = common::state_dir_or_default(state_dir);
-    join_as(route, name.as_ref(), replace, &state_dir, code, open)
+    join_as(route, &which, replace, &state_dir, code, open)
+}
+
+/// Which Home of this machine a `tsk join` is about.
+pub(super) enum Which {
+    /// The only one it has, or gets.
+    Only,
+    /// The one by that name, or a new one.
+    Named(HomeName),
+    /// The one by the name that `TSK_HOME` has. It is said for every command alike, so a new Home is
+    /// not made by it.
+    Pinned(String),
 }
 
 /// [`join_as`], without a name.
@@ -197,14 +207,13 @@ pub(super) fn join(
     code: impl FnOnce() -> Result<PairingCode, HomeError>,
     open: impl FnOnce(&Route) -> Result<Opened, HomeError>,
 ) -> Result<Joined, HomeError> {
-    join_as(route, None, replace, state_dir, code, open)
+    join_as(route, &Which::Only, replace, state_dir, code, open)
 }
 
-/// Join by `route`: the Home called `name` when there is one, or a new one by that name. Without a
-/// name it is the only Home of this machine.
+/// Join by `route`, as `which` Home of this machine.
 pub(super) fn join_as(
     route: &Route,
-    name: Option<&HomeName>,
+    which: &Which,
     replace: bool,
     state_dir: &Path,
     code: impl FnOnce() -> Result<PairingCode, HomeError>,
@@ -217,7 +226,12 @@ pub(super) fn join_as(
     let root = ClientRoot::new(state_dir);
     // Also shows, before a code is used up, that this directory can be written to.
     root.locked(|homes| {
-        let target = target(homes, name, route)?;
+        let target = target(homes, which, route)?;
+        if let Target::Named(home) = &target {
+            if replace {
+                homes.may_replace(home)?;
+            }
+        }
         let known = match &target {
             Target::New(_) => None,
             Target::Unnamed => read_home(state_dir).map_err(HomeError::store)?,
@@ -238,30 +252,43 @@ pub(super) fn join_as(
     })
 }
 
-/// Which Home of this machine `name` stands for, or that it is a new one. What would refuse a new one
+/// The Home that `which` stands for, or that it is a new one. What would refuse a new one
 /// is asked now, and not once its code is used up.
-fn target(
-    homes: &LockedRoot<'_>,
-    name: Option<&HomeName>,
-    route: &Route,
-) -> Result<Target, HomeError> {
+fn target(homes: &LockedRoot<'_>, which: &Which, route: &Route) -> Result<Target, HomeError> {
     let registry = match homes.paired()? {
         Paired::Named(registry) => Some(registry),
         Paired::No | Paired::Unnamed(_) => None,
     };
-    let Some(name) = name else {
-        return match registry.map(|registry| registry.homes) {
-            None => Ok(Target::Unnamed),
-            Some(homes) => match <[HomeSlot; 1]>::try_from(homes) {
-                Ok([only]) => Ok(Target::Named(only)),
-                Err(_) => Err(HomeError::refused(
-                    "home-required",
-                    "this machine has several Homes; say which one this is with --home <name>",
-                )),
-            },
-        };
+    let find = |name: &str| {
+        registry
+            .as_ref()
+            .and_then(|known| known.find(name).cloned())
     };
-    if let Some(home) = registry.and_then(|known| known.find(name.as_str()).cloned()) {
+    let name = match which {
+        Which::Named(name) => name,
+        Which::Pinned(name) => {
+            return find(name).map(Target::Named).ok_or_else(|| {
+                let name = crate::text::terminal_text(name);
+                HomeError::refused(
+                    "unknown-home",
+                    format!("{HOME_ENV} is {name}, and no Home here is called that; --home <name> pairs this machine with a new one"),
+                )
+            });
+        }
+        Which::Only => {
+            return match registry.map(|registry| registry.homes) {
+                None => Ok(Target::Unnamed),
+                Some(homes) => match <[HomeSlot; 1]>::try_from(homes) {
+                    Ok([only]) => Ok(Target::Named(only)),
+                    Err(_) => Err(HomeError::refused(
+                        "home-required",
+                        "this machine has several Homes; say which one this is with --home <name>",
+                    )),
+                },
+            }
+        }
+    };
+    if let Some(home) = find(name.as_str()) {
         return Ok(Target::Named(home));
     }
     homes.may_have_names()?;

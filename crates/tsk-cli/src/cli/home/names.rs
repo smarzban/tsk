@@ -117,6 +117,7 @@ pub enum Done {
 
 pub fn run(action: HomeAction, state_dir: Option<PathBuf>) -> Result<Done, HomeError> {
     let root = ClientRoot::new(common::state_dir_or_default(state_dir));
+    root.check_is_machine_dir()?;
     if action == HomeAction::List {
         return Ok(Done::Listed(list(&root)?));
     }

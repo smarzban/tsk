@@ -179,7 +179,9 @@ fn home(state_dir: &Path) -> Result<HomeCredentials, HomeError> {
 /// A machine that runs agents has one Home, without a name: its approvals and dispatches are all of
 /// that one.
 pub fn check_one_home(state_dir: &Path) -> Result<(), HomeError> {
-    match ClientRoot::new(state_dir).paired()? {
+    let root = ClientRoot::new(state_dir);
+    root.check_is_machine_dir()?;
+    match root.paired()? {
         Paired::Named(_) => Err(HomeError::refused(
             "named-homes",
             "a machine with named Homes runs no agents; pair another state directory for that, with --state-dir",

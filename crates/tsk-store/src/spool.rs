@@ -70,7 +70,13 @@ pub(crate) fn is_kept_of_a_home(name: &str) -> bool {
         RETRY_FILE,
     ]
     .contains(&name)
-        || name.starts_with(SET_ASIDE_PREFIX)
+        || is_set_aside(name)
+}
+
+/// Whether the file `name` is an outbox that an earlier link left. Nothing else that somebody keeps
+/// under such a name is.
+fn is_set_aside(name: &str) -> bool {
+    name.starts_with(SET_ASIDE_PREFIX) && name.ends_with(".jsonl")
 }
 
 /// What a copy and the changes made on it belong to.
@@ -264,8 +270,9 @@ pub struct SetAside {
 fn outboxes(state_dir: &Path) -> io::Result<Vec<String>> {
     let mut files = Vec::new();
     for file in fs::read_dir(state_dir)? {
-        let name = file?.file_name().to_string_lossy().into_owned();
-        if name == OUTBOX_FILE || name.starts_with(SET_ASIDE_PREFIX) && name.ends_with(".jsonl") {
+        let file = file?;
+        let name = file.file_name().to_string_lossy().into_owned();
+        if (name == OUTBOX_FILE || is_set_aside(&name)) && !file.path().is_dir() {
             files.push(name);
         }
     }

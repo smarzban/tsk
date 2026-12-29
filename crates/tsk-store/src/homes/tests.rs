@@ -1,6 +1,8 @@
 //! Which Homes a machine has, and that nothing of one is lost or mixed up on the way to a name.
 
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::mpsc::channel;
 use std::thread;
 
@@ -191,25 +193,25 @@ fn a_name_takes_everything_of_the_home_along_and_nothing_of_the_machine() {
 #[test]
 fn a_change_that_was_cut_short_is_finished_or_taken_back() {
     // Before `home.json` lists the copy, the files in the state directory are what counts.
-    let (dir, home, had) = one_home();
+    let (dir, home, _) = one_home();
     let slot = Uuid::new_v4();
     let root = ClientRoot::new(&dir.0);
     let staged = locked(&dir, |homes| {
-        homes.note(slot, true)?;
+        homes.note(Change::Name { slot })?;
         let to = homes.make_slot(slot)?;
         write_home(&to, &home)?;
         fs::write(to.join("outbox.jsonl"), "half")?;
         Ok(to)
     });
     let staged = staged.expect("stage");
-    enqueue_one(&dir.0, &home, "made after the crash").expect("write");
+    let made = enqueue_one(&dir.0, &home, "made after the crash").expect("write");
+    assert_eq!(made, Some(()));
+    let had = files(&dir.0);
     let found = root.resolve(None).expect("read").expect("a Home");
     assert_eq!((found.name, found.home_dir), (None, dir.0.clone()));
     assert!(!staged.exists() && !dir.0.join(HOMES_DIR).exists());
-    let now = files(&dir.0);
-    assert!(had.iter().all(|(file, was)| now[file].starts_with(was)
-        || file == "outbox.jsonl"
-        || file == "aliases.json"));
+    assert!(had.contains_key("outbox.jsonl") && had.contains_key("aliases.json"));
+    assert_eq!(files(&dir.0), had);
 
     // After it, the copy is, and what is left beside it goes.
     let (dir, home, had) = one_home();
@@ -220,7 +222,8 @@ fn a_change_that_was_cut_short_is_finished_or_taken_back() {
         let Paired::Named(registry) = homes.paired()? else {
             panic!("it has a name");
         };
-        homes.note(registry.homes[0].slot, true)?;
+        let slot = registry.homes[0].slot;
+        homes.note(Change::Name { slot })?;
         for (file, was) in left.iter().filter(|(file, _)| had.contains_key(*file)) {
             fs::write(dir.0.join(file), was)?;
         }
@@ -234,7 +237,7 @@ fn a_change_that_was_cut_short_is_finished_or_taken_back() {
     // A new Home that never got into the list is gone, and the others are not.
     let slot = Uuid::new_v4();
     let staged = locked(&dir, |homes| {
-        homes.note(slot, false)?;
+        homes.note(Change::Join { slot })?;
         let to = homes.make_slot(slot)?;
         write_home(&to, &credentials("office"))?;
         Ok(to)
@@ -264,18 +267,17 @@ fn a_file_that_was_never_finished_is_no_home() {
         .expect("a board");
 }
 
-/// A directory that takes no files: the Home stays where it was, and gets its name once it can.
-#[cfg(unix)]
+/// A file is where the directory should be: the Home stays where it was, and gets its name once it can.
 #[test]
 fn a_conversion_that_cannot_write_loses_nothing() {
-    use std::os::unix::fs::PermissionsExt;
     let (dir, home, had) = one_home();
-    let homes_dir = dir.0.join(HOMES_DIR);
-    fs::create_dir(&homes_dir).expect("homes");
-    fs::set_permissions(&homes_dir, fs::Permissions::from_mode(0o500)).expect("mode");
+    let before = files(&dir.0);
+    let obstacle = dir.0.join(HOMES_DIR);
+    fs::write(&obstacle, "in the way").expect("write");
     let named = locked(&dir, |homes| homes.name(&name("personal")));
     assert!(matches!(named, Err(HomesError::Io(_))), "{named:?}");
-    fs::set_permissions(&homes_dir, fs::Permissions::from_mode(0o700)).expect("mode");
+    fs::remove_file(&obstacle).expect("remove");
+    assert_eq!(files(&dir.0), before);
     let root = ClientRoot::new(&dir.0);
     let found = root.resolve(None).expect("read").expect("a Home");
     assert_eq!((found.name, found.home_dir), (None, dir.0.clone()));
@@ -288,7 +290,7 @@ fn a_conversion_that_cannot_write_loses_nothing() {
 fn a_change_queued_during_the_conversion_is_never_lost() {
     let (dir, home, _) = one_home();
     let (told, hears) = channel();
-    thread::scope(|scope| {
+    let first = thread::scope(|scope| {
         for writer in 0..4 {
             let (told, home, dir) = (told.clone(), &home, &dir.0);
             scope.spawn(move || {
@@ -306,14 +308,15 @@ fn a_change_queued_during_the_conversion_is_never_lost() {
             });
         }
         drop(told);
-        hears.recv().expect("one was queued");
+        let first = hears.recv().expect("one was queued");
         locked(&dir, |homes| homes.name(&name("personal"))).expect("name");
+        first
     });
     let found = ClientRoot::new(&dir.0).resolve(None).expect("read");
     let spool = read_spool(&found.expect("a Home").home_dir).expect("read");
     let spool = spool.expect("a link");
     let kept: Vec<_> = spool.outbox.undelivered().collect();
-    for text in hears.iter() {
+    for text in [first].into_iter().chain(hears) {
         let is_it = |change: &&&spool::QueuedChange| change.change["reply"] == json!(text);
         assert_eq!(kept.iter().filter(is_it).count(), 1, "{text}");
     }
@@ -554,10 +557,11 @@ fn a_list_that_is_ambiguous_is_refused() {
     join(&dir, "work", &credentials("office"));
     let path = dir.0.join(HOME_FILE);
     let list: Value = serde_json::from_slice(&fs::read(&path).expect("read")).expect("json");
-    let edits: [fn(&mut Value); 5] = [
+    let edits: [fn(&mut Value); 6] = [
         |list| list["homes"] = json!([]),
         |list| list["homes"][0]["name"] = json!("work"),
         |list| list["homes"][0]["slot"] = list["homes"][1]["slot"].clone(),
+        |list| list["homes"][0]["home_id"] = list["homes"][1]["home_id"].clone(),
         |list| list["default"] = json!("cellar"),
         |list| list["homes"][0]["slot"] = json!("../../elsewhere"),
     ];
@@ -590,4 +594,541 @@ fn nobody_else_can_read_what_is_kept_of_a_home() {
     join(&dir, "work", &credentials("office"));
     check(&dir.0.join(HOMES_DIR));
     check(&dir.0.join(HOME_FILE));
+}
+
+type Hook = Box<dyn FnMut(&'static str) -> io::Result<()>>;
+
+thread_local! {
+    static AT: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    /// The steps of a change, and the directories that were synced between them.
+    static DONE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// What [`super::step`] is in tests: the hook of this thread may end the change there.
+pub(super) fn step(at: &'static str) -> io::Result<()> {
+    DONE.with_borrow_mut(|done| done.push(at.into()));
+    // Out of its place meanwhile: a hook may come by another step.
+    let Some(mut hook) = AT.take() else {
+        return Ok(());
+    };
+    let done = hook(at);
+    AT.set(Some(hook));
+    done
+}
+
+pub(super) fn synced(dir: &Path) {
+    let name = dir.file_name().expect("a name").to_string_lossy();
+    DONE.with_borrow_mut(|done| done.push(format!("synced {name}")));
+}
+
+/// Run `body` with `hook` at each of its steps.
+fn with_hook<T>(
+    hook: impl FnMut(&'static str) -> io::Result<()> + 'static,
+    body: impl FnOnce() -> T,
+) -> T {
+    AT.set(Some(Box::new(hook)));
+    let done = body();
+    AT.set(None);
+    done
+}
+
+/// Run `body`, cut off after its step `last`, counted from none. The step it was, unless it had fewer.
+fn cut_after<T>(last: usize, body: impl FnOnce() -> T) -> (Option<&'static str>, T) {
+    let cut = Rc::new(Cell::new(None));
+    let (at_cut, mut steps) = (cut.clone(), 0);
+    let hook = move |at| {
+        steps += 1;
+        if steps <= last {
+            return Ok(());
+        }
+        // Nothing runs after a crash, also no step that would come later.
+        at_cut.set(at_cut.get().or(Some(at)));
+        Err(io::Error::other("cut off"))
+    };
+    let done = with_hook(hook, body);
+    (cut.get(), done)
+}
+
+fn copy_all(from: &Path, to: &Path) {
+    for file in fs::read_dir(from).expect("read") {
+        let file = file.expect("file");
+        let to = to.join(file.file_name());
+        match file.path().is_dir() {
+            true => {
+                fs::create_dir(&to).expect("directory");
+                copy_all(&file.path(), &to);
+            }
+            false => drop(fs::copy(file.path(), to).expect("copy")),
+        }
+    }
+}
+
+type Kept = BTreeMap<Option<String>, BTreeMap<String, Vec<u8>>>;
+
+/// What is kept of each Home, by its name. Checks that nothing else is there.
+fn kept(dir: &TempDir) -> Kept {
+    let root = ClientRoot::new(&dir.0);
+    let homes = match root.paired().expect("read") {
+        Paired::No => Vec::new(),
+        Paired::Unnamed(_) => vec![(None, dir.0.clone())],
+        Paired::Named(registry) => {
+            let homes = registry.homes.iter().map(|home| {
+                let found = root.at(home).expect("a whole Home");
+                (Some(home.name.to_string()), found.home_dir)
+            });
+            homes.collect()
+        }
+    };
+    let homes_dir = dir.0.join(HOMES_DIR);
+    let mut left: Vec<_> = fs::read_dir(&homes_dir).into_iter().flatten().collect();
+    left.retain(|file| {
+        let path = file.as_ref().expect("file").path();
+        !homes.iter().any(|(_, dir)| *dir == path)
+    });
+    assert!(left.is_empty(), "{left:?}");
+    if homes.iter().all(|(name, _)| name.is_some()) {
+        assert!(!files(&dir.0)
+            .keys()
+            .any(|name| spool::is_kept_of_a_home(name)));
+        assert!(!dir.0.join(OWNER_KEY_FILE).exists());
+    }
+    homes
+        .into_iter()
+        .map(|(name, dir)| (name, files(&dir)))
+        .collect()
+}
+
+fn slot_of(dir: &TempDir, called: &str) -> HomeSlot {
+    let Paired::Named(registry) = ClientRoot::new(&dir.0).paired().expect("read") else {
+        panic!("they have names");
+    };
+    registry.find(called).expect(called).clone()
+}
+
+/// `devbox` with nothing that waits, and `work` with a key of its own.
+fn two_homes() -> (TempDir, HomeCredentials, HomeCredentials) {
+    let (dir, home, _) = one_home();
+    let office = credentials("office");
+    join(&dir, "work", &office);
+    let work = ClientRoot::new(&dir.0).slot_dir(slot_of(&dir, "work").slot);
+    OwnerKey::read_or_make(&work).expect("key");
+    (dir, home, office)
+}
+
+/// Every change is cut off at every step it has. What is there then is all of what was before, or all
+/// of what should be, and nothing beside it.
+#[test]
+fn a_change_that_is_cut_off_anywhere_is_whole_or_was_never_made() {
+    let unnamed = one_home().0;
+    let named = two_homes().0;
+    let last = TempDir::new("last");
+    join(&last, "work", &credentials("office"));
+    let (attic, cellar) = (credentials("attic"), credentials("cellar"));
+    let change = |dir: &TempDir, op: &str| {
+        let work = (op == "replace").then(|| slot_of(dir, "work"));
+        locked(dir, |homes| match op {
+            "name" => homes.name(&name("personal")),
+            "join" => homes.keep(&Target::New(name("attic")), &attic).map(drop),
+            "replace" => homes
+                .keep(&Target::Named(work.expect("work")), &cellar)
+                .map(drop),
+            _ => homes.forget("work").map(drop),
+        })
+    };
+    let changes = [
+        ("name", &unnamed),
+        ("join", &unnamed),
+        ("join", &named),
+        ("replace", &named),
+        ("forget", &named),
+        ("forget", &last),
+    ];
+    for (op, start) in changes {
+        let copy = || {
+            let dir = TempDir::new("cut");
+            copy_all(&start.0, &dir.0);
+            dir
+        };
+        let (before, whole) = (kept(start), copy());
+        change(&whole, op).expect(op);
+        let after = kept(&whole);
+        // A name for the Home that had none is whole by itself, also when a join gave it.
+        let mut halfway = after.clone();
+        halfway.remove(&Some("attic".into()));
+        let mut cuts = Vec::new();
+        loop {
+            let dir = copy();
+            let (Some(at), done) = cut_after(cuts.len(), || change(&dir, op)) else {
+                break;
+            };
+            assert!(done.is_err(), "{op} went on after {at}");
+            let now = kept(&dir);
+            let is_whole = now == before || now == after || now == halfway;
+            assert!(is_whole, "{op} cut after {at}: {:?}", now.keys());
+            assert!(at != "listed" || now != before, "{op} is made by then");
+            cuts.push(at);
+        }
+        assert!(
+            cuts.contains(&"noted") && cuts.contains(&"listed"),
+            "{op}: {cuts:?}"
+        );
+    }
+}
+
+/// Whoever wanted to keep a change or to make a key as the Home went, is told so or comes in time to
+/// hold it back. Neither is there and gone.
+#[test]
+fn nothing_is_kept_of_a_home_that_is_being_forgotten() {
+    let forget = |dir: &TempDir| locked(dir, |homes| homes.forget("work"));
+    let cellar = credentials("cellar");
+    let replace = |dir: &TempDir| {
+        let work = slot_of(dir, "work");
+        let done = locked(dir, |homes| homes.keep(&Target::Named(work), &cellar));
+        done.map(|_| None)
+    };
+    let ops: [&dyn Fn(&TempDir) -> Result<Option<String>, HomesError>; 2] = [&forget, &replace];
+    for run in ops {
+        let (dir, _, office) = two_homes();
+        let slot = ClientRoot::new(&dir.0).slot_dir(slot_of(&dir, "work").slot);
+        fs::remove_file(slot.join(OWNER_KEY_FILE)).expect("remove");
+        let (told, hears) = channel();
+        let (at, home) = (slot.clone(), office.clone());
+        let hook = move |step| {
+            let keep =
+                |told: &std::sync::mpsc::Sender<bool>, dir: &Path, home: &HomeCredentials| {
+                    let queued = enqueue_one(dir, home, "too late");
+                    told.send(matches!(queued, Ok(Some(())))).expect("send");
+                    let key = OwnerKey::read_or_make_of(dir, &home.home_id);
+                    told.send(key.is_ok()).expect("send");
+                };
+            match step {
+                // They wait for the locks until those are free.
+                "noted" => {
+                    for _ in 0..2 {
+                        let (told, at, home) = (told.clone(), at.clone(), home.clone());
+                        thread::spawn(move || keep(&told, &at, &home));
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
+                // The files are all still there.
+                "released" => keep(&told, &at, &home),
+                _ => {}
+            }
+            Ok(())
+        };
+        with_hook(hook, || run(&dir)).expect("done");
+        for _ in 0..6 {
+            let kept = hears
+                .recv_timeout(Duration::from_secs(30))
+                .expect("an answer");
+            assert!(!kept, "it was kept, and is gone");
+        }
+        assert!(!slot.join(HOME_FILE).exists() && !slot.join(OWNER_KEY_FILE).exists());
+        assert!(!slot.join("outbox.jsonl").exists());
+    }
+
+    // One that came right before is seen, and holds it back.
+    let (dir, _, office) = two_homes();
+    let slot = ClientRoot::new(&dir.0).slot_dir(slot_of(&dir, "work").slot);
+    let made = enqueue_one(&slot, &office, "in time").expect("write");
+    assert_eq!(made, Some(()));
+    assert_eq!(code(forget(&dir)), "changes-waiting");
+    assert_eq!(code(replace(&dir)), "changes-waiting");
+}
+
+/// A crash right after the note changed nothing: that Home still works, and keeps what is made there.
+#[test]
+fn a_change_made_after_a_forget_that_never_began_stays() {
+    let (dir, _, office) = two_homes();
+    let slot = ClientRoot::new(&dir.0).slot_dir(slot_of(&dir, "work").slot);
+    let (at, _) = cut_after(0, || locked(&dir, |homes| homes.forget("work")));
+    assert_eq!(at, Some("noted"));
+    let made = enqueue_one(&slot, &office, "after the crash").expect("write");
+    assert_eq!(made, Some(()));
+    let had = files(&slot);
+    assert_eq!(kept(&dir)[&Some("work".into())], had);
+}
+
+#[test]
+fn a_key_is_made_only_where_its_home_is() {
+    let (dir, _, office) = two_homes();
+    let slot = ClientRoot::new(&dir.0).slot_dir(slot_of(&dir, "work").slot);
+    let key = OwnerKey::read_or_make_of(&slot, &office.home_id).expect("key");
+    let read = OwnerKey::read_of(&slot, &office.home_id).expect("read");
+    assert_eq!(read.expect("a key").public(), key.public());
+    let other = credentials("attic").home_id;
+    assert!(OwnerKey::read_of(&slot, &other).is_err());
+    assert!(OwnerKey::read_or_make_of(&slot, &other).is_err());
+    locked(&dir, |homes| homes.forget("work")).expect("forget");
+    assert!(OwnerKey::read_or_make_of(&slot, &office.home_id).is_err());
+    assert!(OwnerKey::read_of(&slot, &office.home_id).is_err());
+    assert!(!slot.exists(), "nor is its directory made again");
+    kept(&dir);
+}
+
+#[test]
+fn another_home_by_the_same_name_gets_nothing_of_the_one_before() {
+    let (dir, home, office) = two_homes();
+    let root = ClientRoot::new(&dir.0);
+    let work = slot_of(&dir, "work");
+    let replace = |credentials: &HomeCredentials| {
+        let work = slot_of(&dir, "work");
+        locked(&dir, |homes| {
+            homes.keep(&Target::Named(work), credentials).map(drop)
+        })
+    };
+    // Paired anew with the same Home it stays, with its key.
+    let had = files(&root.slot_dir(work.slot));
+    let again = HomeCredentials {
+        device_id: Uuid::new_v4(),
+        ..office.clone()
+    };
+    replace(&again).expect("the same Home");
+    assert_eq!(slot_of(&dir, "work"), work);
+    let now = files(&root.slot_dir(work.slot));
+    assert_eq!(now[OWNER_KEY_FILE], had[OWNER_KEY_FILE]);
+    assert_eq!(root.at(&work).expect("read").credentials, again);
+
+    let attic = credentials("attic");
+    replace(&attic).expect("another Home");
+    let new = slot_of(&dir, "work");
+    assert_ne!(new.slot, work.slot);
+    assert_eq!(new.home_id, attic.home_id);
+    assert!(!root.slot_dir(work.slot).exists());
+    let there: Vec<_> = files(&root.slot_dir(new.slot)).into_keys().collect();
+    assert_eq!(there, [HOME_FILE]);
+
+    // Without its credentials nobody can tell whose the rest is, so it is not taken for the same.
+    OwnerKey::read_or_make(&root.slot_dir(new.slot)).expect("key");
+    fs::write(root.slot_dir(new.slot).join(HOME_FILE), "{ damaged").expect("write");
+    replace(&attic).expect("anew");
+    let anew = slot_of(&dir, "work");
+    assert_ne!(anew.slot, new.slot);
+    assert!(!root.slot_dir(anew.slot).join(OWNER_KEY_FILE).exists());
+
+    // Changes that wait are lost with neither.
+    let devbox = slot_of(&dir, "devbox");
+    let may = || locked(&dir, |homes| homes.may_replace(&devbox));
+    may().expect("it may be the same Home");
+    let cellar = credentials("cellar");
+    let replace = |new: &HomeCredentials| {
+        locked(&dir, |homes| {
+            homes.keep(&Target::Named(devbox.clone()), new).map(drop)
+        })
+    };
+    let had = kept(&dir);
+    assert_eq!(code(replace(&cellar)), "changes-waiting");
+    assert_eq!(kept(&dir), had);
+    fs::write(root.slot_dir(devbox.slot).join(HOME_FILE), "{ damaged").expect("write");
+    assert_eq!(code(may()), "changes-waiting");
+    assert_eq!(code(replace(&home)), "changes-waiting");
+    assert_eq!(slot_of(&dir, "devbox"), devbox);
+}
+
+/// Someone copied `home.json` of one Home over that of another.
+#[test]
+fn credentials_of_another_home_are_not_used_for_the_one_listed() {
+    let (dir, ..) = two_homes();
+    let root = ClientRoot::new(&dir.0);
+    let slot = |called: &str| root.slot_dir(slot_of(&dir, called).slot).join(HOME_FILE);
+    fs::copy(slot("devbox"), slot("work")).expect("copy");
+    let found = root.resolve(Some("work"));
+    let said = match found {
+        Err(HomesError::Io(error)) => error.to_string(),
+        other => panic!("{other:?}"),
+    };
+    assert!(said.contains("another Home than the one listed"), "{said}");
+    root.resolve(Some("devbox")).expect("read").expect("a Home");
+}
+
+#[test]
+fn the_directory_of_a_home_is_no_machine_of_its_own() {
+    let (dir, ..) = two_homes();
+    let slot = ClientRoot::new(&dir.0).slot_dir(slot_of(&dir, "work").slot);
+    let before = files(&slot);
+    let within = |dir: &Path| ClientRoot::new(dir).locked(|_| Ok::<_, HomesError>(()));
+    assert_eq!(code(within(&slot)), "inside-a-home");
+    assert_eq!(files(&slot), before);
+    #[cfg(unix)]
+    {
+        let link = dir.0.join("link");
+        std::os::unix::fs::symlink(&slot, &link).expect("link");
+        assert_eq!(code(within(&link)), "inside-a-home");
+    }
+    // One that only looks like it is a machine as any other.
+    let other = dir
+        .0
+        .join("elsewhere")
+        .join(HOMES_DIR)
+        .join(Uuid::new_v4().to_string());
+    fs::create_dir_all(&other).expect("directory");
+    write_home(&other, &credentials("attic")).expect("write");
+    within(&other).expect("a machine");
+}
+
+/// The copy may be all there is of that Home: `home.json` was lost after it.
+#[test]
+fn a_copy_is_never_removed_without_the_list_that_leaves_it_out() {
+    let (dir, home, _) = one_home();
+    let slot = Uuid::new_v4();
+    let staged = locked(&dir, |homes| {
+        homes.note(Change::Name { slot })?;
+        let to = homes.make_slot(slot)?;
+        for file in taken_over(&dir.0)? {
+            fs::copy(dir.0.join(&file), to.join(file))?;
+        }
+        write_home(&to, &home)?;
+        Ok(to)
+    });
+    let staged = staged.expect("stage");
+    let had = files(&staged);
+    fs::remove_file(dir.0.join(HOME_FILE)).expect("remove");
+    let root = ClientRoot::new(&dir.0);
+    for _ in 0..2 {
+        assert!(root.paired().is_err());
+        let settled = locked(&dir, |homes| homes.paired().map(drop));
+        assert!(settled.is_err(), "nothing else is done here meanwhile");
+        assert_eq!(files(&staged), had);
+    }
+}
+
+/// A newer tsk may list what this one has not heard of.
+#[test]
+fn a_list_of_a_newer_tsk_has_nothing_removed() {
+    let (dir, ..) = two_homes();
+    let slot = slot_of(&dir, "work").slot;
+    let homes = LockedRoot(&ClientRoot::new(&dir.0)).0.homes_dir();
+    let changes = [
+        Change::Name { slot },
+        Change::Join { slot },
+        Change::Forget { slot },
+        Change::Replace {
+            old: slot,
+            new: Uuid::new_v4(),
+        },
+    ];
+    let newer = json!({ "version": NAMED_VERSION + 1, "homes": [] });
+    fs::write(dir.0.join(HOME_FILE), newer.to_string()).expect("write");
+    let root = ClientRoot::new(&dir.0);
+    let had = files(&root.slot_dir(slot));
+    for change in changes {
+        let version = VERSION;
+        write(&homes, PENDING_FILE, &Pending { version, change }).expect("write");
+        assert!(LockedRoot(&root).settle().is_err(), "{change:?}");
+        assert!(root.paired().is_err());
+        assert_eq!(files(&root.slot_dir(slot)), had, "{change:?}");
+        assert!(homes.join(PENDING_FILE).exists());
+    }
+}
+
+#[test]
+fn only_what_a_write_left_long_ago_is_swept_from_the_state_directory() {
+    let dir = TempDir::new("sweep");
+    let [old, young, other] = ["1.2.3", "4.5.6", ""].map(|end| match end {
+        "" => dir.0.join("config.toml.old"),
+        end => dir.0.join(format!("{CONFIG_TEMP_PREFIX}{end}")),
+    });
+    for file in [&old, &young, &other] {
+        fs::write(file, "{").expect("write");
+    }
+    let long_ago = std::time::SystemTime::now() - STALE_AFTER * 2;
+    for file in [&old, &other] {
+        let file = fs::File::options().write(true).open(file).expect("open");
+        file.set_modified(long_ago).expect("time");
+    }
+    locked(&dir, |_| Ok(())).expect("settle");
+    assert!(!old.exists());
+    assert!(young.exists() && other.exists());
+}
+
+/// Someone may keep a copy beside the outbox, under a name that only begins like tsk's own.
+#[test]
+fn only_an_outbox_is_taken_for_one() {
+    let (dir, home, had) = one_home();
+    let foreign = dir.0.join("outbox-recovery.bak");
+    fs::write(&foreign, "mine").expect("write");
+    let directory = dir.0.join("outbox-mine.jsonl");
+    fs::create_dir(&directory).expect("directory");
+    fs::write(directory.join("note"), "mine").expect("write");
+    locked(&dir, |homes| homes.name(&name("personal"))).expect("name");
+    assert_eq!(fs::read(&foreign).expect("read"), b"mine");
+    assert_eq!(fs::read(directory.join("note")).expect("read"), b"mine");
+    fs::remove_file(&foreign).expect("remove");
+    is_moved(&dir, "personal", &home, &had);
+
+    // Nor do they count as changes that wait.
+    let (dir, ..) = two_homes();
+    let slot = ClientRoot::new(&dir.0).slot_dir(slot_of(&dir, "work").slot);
+    fs::write(slot.join("outbox-recovery.bak"), "mine").expect("write");
+    fs::create_dir(slot.join("outbox-mine.jsonl")).expect("directory");
+    assert_eq!(spool::unsent(&slot).expect("read"), []);
+}
+
+/// What `home.json` lists has to be there after a power cut, too.
+#[test]
+fn a_directory_is_on_the_disk_before_it_is_listed() {
+    let done = |change: &dyn Fn()| {
+        DONE.set(Vec::new());
+        change();
+        DONE.take()
+    };
+    let is_first = |done: &[String], dir: &TempDir| {
+        let at = |step: &str| done.iter().position(|it| it == step);
+        let root = dir.0.file_name().expect("a name").to_string_lossy();
+        for synced in ["synced homes".to_string(), format!("synced {root}")] {
+            let synced = at(&synced).unwrap_or_else(|| panic!("{synced}: {done:?}"));
+            assert!(synced < at("listed").expect("listed"), "{done:?}");
+            assert!(
+                at("copied").is_none_or(|copied| copied < synced),
+                "{done:?}"
+            );
+        }
+    };
+    let (dir, ..) = one_home();
+    let named = done(&|| locked(&dir, |homes| homes.name(&name("personal"))).expect("name"));
+    is_first(&named, &dir);
+    let joined = done(&|| drop(join(&dir, "work", &credentials("office"))));
+    is_first(&joined, &dir);
+    let work = slot_of(&dir, "work");
+    let attic = credentials("attic");
+    let replaced = done(&|| {
+        let work = Target::Named(work.clone());
+        locked(&dir, |homes| homes.keep(&work, &attic).map(drop)).expect("replace");
+    });
+    is_first(&replaced, &dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn nobody_else_is_let_in_to_what_is_kept_of_a_home() {
+    use crate::fsperm::owner_only::who_may_open;
+    let (dir, ..) = one_home();
+    // One that was made before, with the list of the directory above.
+    fs::create_dir(dir.0.join(HOMES_DIR)).expect("homes");
+    let (own_list, ..) = who_may_open(&dir.0.join(HOMES_DIR)).expect("access list");
+    assert!(!own_list);
+    join(&dir, "work", &credentials("office"));
+    let slot = |called: &str| ClientRoot::new(&dir.0).slot_dir(slot_of(&dir, called).slot);
+    let mut paths = vec![
+        dir.0.join(HOME_FILE),
+        dir.0.join(HOMES_DIR),
+        slot("work"),
+        slot("work").join(HOME_FILE),
+        slot("devbox"),
+    ];
+    paths.extend(
+        files(&slot("devbox"))
+            .keys()
+            .map(|file| slot("devbox").join(file)),
+    );
+    assert_eq!(paths.len(), 13);
+    for path in paths {
+        let who = who_may_open(&path).expect("access list");
+        assert_eq!(who, (true, true, vec![true]), "{}", path.display());
+    }
+    // What tsk makes there without a list of its own has that one too.
+    let lock = slot("work").join("later.lock");
+    drop(crate::fsperm::create_new_private_file(&lock).expect("create"));
+    let (_, _, allows) = who_may_open(&lock).expect("access list");
+    assert_eq!(allows, [true]);
 }

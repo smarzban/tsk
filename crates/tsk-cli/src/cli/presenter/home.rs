@@ -118,6 +118,7 @@ pub fn home_help() -> CliOutput {
             "changes-waiting: with forget, changes are here that no board has".into(),
             "runner-enrolled: this machine runs agents for its Home".into(),
             "has-a-board: this machine has a board of its own".into(),
+            "inside-a-home: --state-dir is where a named Home is kept".into(),
             "busy: another tsk uses those files; try again".into(),
         ],
         exit: exit_line("done", Some("refused"), true),

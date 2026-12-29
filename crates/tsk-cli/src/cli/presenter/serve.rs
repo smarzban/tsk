@@ -12,6 +12,7 @@ use crate::cli::join::Joined;
 use crate::cli::serve::{HomeError, NewPairing};
 use crate::cli::CliOutput;
 use crate::devices::{Device, Revoked, PAIRING_ATTEMPTS, PAIRING_LIFETIME};
+use crate::homes::HOME_ENV;
 use crate::text::terminal_text;
 
 pub fn serve_usage(reason: &str) -> CliOutput {
@@ -233,7 +234,7 @@ pub fn serve_help() -> CliOutput {
 pub fn join_help() -> CliOutput {
     help(HelpDoc {
         usage: lines(JOIN_USAGE),
-        purpose: format!("Pair this machine with the board that tsk serve offers on another one. It asks for the code that tsk serve pair shows there, or reads it from stdin. A code takes {PAIRING_ATTEMPTS} tries. On a paired machine it checks the route and keeps it as one more; with --home it pairs with another Home beside that one."),
+        purpose: format!("Pair this machine with the board that tsk serve offers on another one. It asks for the code that tsk serve pair shows there, or reads it from stdin. A code takes {PAIRING_ATTEMPTS} tries. On a paired machine it checks the route and keeps it as one more; with --home it pairs with another Home beside that one. {HOME_ENV}=<name> stands for --home, but only for a Home that is here already."),
         groups: vec![
             group(
                 "Arguments",
@@ -256,7 +257,7 @@ pub fn join_help() -> CliOutput {
                     ),
                     (
                         "--replace",
-                        "pair anew and forget the Home this machine had; with --home, that one",
+                        "pair anew and forget the Home this machine had; with --home, that one. The same Home keeps your approval key",
                     ),
                     ("--state-dir <dir>", "use another state directory"),
                 ],
@@ -275,6 +276,9 @@ pub fn join_help() -> CliOutput {
             "wrong-home: not the Home this machine is paired with".into(),
             "home-exists: with --home, that Home or that name is here already".into(),
             "home-required: several Homes are here; say which with --home".into(),
+            format!("unknown-home: {HOME_ENV} names no Home here; --home pairs a new one"),
+            "changes-waiting: with --replace, changes for the old Home are only here".into(),
+            "inside-a-home: --state-dir is where a named Home is kept".into(),
             "runner-enrolled: with --home, this machine runs agents for its Home".into(),
             "board-restored: the board there was restored; pair again".into(),
             "runner-code: the code is for tsk runner enroll, on a joined machine".into(),

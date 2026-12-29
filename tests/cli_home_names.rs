@@ -9,6 +9,7 @@ use std::process::{Output, Stdio};
 
 use serde_json::{json, Value};
 use tsk_tui::domain::TaskScope;
+use tsk_tui::signing::{verify, OwnerKey};
 
 use crate::cli_serve::Homes;
 use crate::machines::{add, eventually, refused, said, text, WAIT};
@@ -82,6 +83,23 @@ impl Two {
         serde_json::from_str(&listed).expect("a JSON array")
     }
 
+    fn home_id(&self, name: &str) -> String {
+        let homes = self.listed();
+        let home = homes.iter().find(|home| home["name"] == name);
+        home.expect(name)["home"].as_str().expect("an id").into()
+    }
+
+    /// `tsk join` with `TSK_HOME=home`, and `typed` as the code.
+    fn join_at(&self, home: &str, args: &[&str], typed: &str) -> Output {
+        let mut command = self.homes.0.ready("laptop", &[&["join"], args].concat());
+        command.env("TSK_HOME", home).stdin(Stdio::piped());
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = command.spawn().expect("run tsk");
+        // One that refuses early does not read it.
+        let _ = writeln!(child.stdin.take().expect("stdin"), "{typed}");
+        child.wait_with_output().expect("end")
+    }
+
     /// Where the Home called `name` is on the laptop.
     fn slot(&self, name: &str) -> PathBuf {
         let list = std::fs::read(self.state().join("home.json")).expect("a list");
@@ -143,10 +161,9 @@ fn a_second_home_is_joined_beside_the_first_and_each_keeps_its_own() {
     let before = tree(&two.state());
     let said = two.pair_office("work");
     let lines: Vec<_> = said.lines().collect();
-    assert!(
-        lines[0].starts_with("joined office-") || lines[0].starts_with("joined "),
-        "{said}"
-    );
+    let office = two.home_id("work");
+    let joined = format!("joined {office} as laptop ");
+    assert!(lines[0].starts_with(&joined), "{joined}: {said}");
     assert_eq!(lines[1], "this machine calls it work");
     assert!(
         lines[2].starts_with("the Home it had before is called "),
@@ -298,6 +315,134 @@ fn a_home_is_never_here_twice() {
     two.ok_at("work", &["list"]);
 }
 
+/// `TSK_HOME` is set for every command alike, so it never makes a Home. `--home` does, and wins.
+#[test]
+fn a_join_goes_by_the_pin_only_to_a_home_that_is_here() {
+    let two = Two::joined();
+    let office = ["--ssh", "office"];
+    let code = two.homes.code_at("office", "laptop", "owner");
+    let before = tree(&two.state());
+    for pin in ["missing", "BAD!"] {
+        let said = refused(&two.join_at(pin, &office, &code), "unknown-home");
+        let names_it = said.contains(&format!("TSK_HOME is {pin}"));
+        assert!(names_it && said.contains("--home <name>"), "{said}");
+    }
+    let mut now = tree(&two.state());
+    now.retain(|path, _| before.contains_key(path));
+    assert_eq!(now, before);
+    assert_eq!(two.listed().len(), 1);
+
+    // The code is still good.
+    two.ok(&["home", "name", "personal"]);
+    let wins = two.join_at(
+        "personal",
+        &[&office[..], &["--home", "work"]].concat(),
+        &code,
+    );
+    assert!(said(&wins, &["join"]).contains("this machine calls it work"));
+    let tsk = two.homes.0 .0.join("remote-bin/tsk");
+    let other_way = ["--ssh", "office", "--tsk", tsk.to_str().expect("utf-8")];
+    let added = said(&two.join_at("work", &other_way, ""), &["join"]);
+    assert!(added.contains("leads to"), "{added}");
+    let kept = |home: &str| std::fs::read_to_string(two.slot(home).join("home.json"));
+    assert!(kept("work").expect("read").contains("remote-bin/tsk"));
+    assert!(!kept("personal").expect("read").contains("remote-bin/tsk"));
+    refused(&two.join_at("personal", &office, ""), "home-exists");
+}
+
+/// The key that the owner signs with for `work` is its own, whatever lies in the state directory.
+#[test]
+fn an_approval_is_signed_with_the_key_of_its_home() {
+    let two = Two::both();
+    let world = &two.homes.0;
+    let app = world.repository("office", "app", None);
+    world.git("office", &app, &["branch", "trunk"]);
+    let config = "[agent.claude]\ncommand = [\"never-on-home\"]\n";
+    std::fs::write(world.state("office").join("config.toml"), config).expect("config");
+    // The office knows the laptop once it looked at the board.
+    two.ok_at("work", &["list"]);
+    let at_office = |args: &[&str]| {
+        let output = world.ready("office", args).output().expect("run tsk");
+        said(&output, args)
+    };
+    at_office(&["add", "-p", &app, "-t", "for an agent"]);
+    let agent = ["--assignee", "claude", "--env", "laptop", "--base", "trunk"];
+    at_office(&[&["edit", "T2"], &agent[..]].concat());
+
+    let elsewhere = world.0.join("stray");
+    let stray = OwnerKey::read_or_make(&elsewhere).expect("key").public();
+    let file = "owner-key.json";
+    std::fs::copy(elsewhere.join(file), two.state().join(file)).expect("copy");
+    refused(&two.at(Some("work"), &["approve", "T2"]), "no-key");
+    two.ok_at("work", &["approve", "--key"]);
+    let work = OwnerKey::read(&two.slot("work")).expect("read");
+    let work = work.expect("a key").public();
+    assert_ne!(work, stray);
+
+    let shown = refused(&two.at(Some("work"), &["approve", "T2"]), "needs-terminal");
+    let digest = shown.lines().find_map(|line| line.strip_prefix("Digest: "));
+    two.ok_at(
+        "work",
+        &["approve", "T2", "--confirm", digest.expect("a digest")],
+    );
+    let board = world.load("office");
+    let signed = board.task_by_number(2).expect("T2").approval.clone();
+    let signed = signed.expect("approved");
+    verify(&signed, &[work]).expect("signed for work");
+    assert!(verify(&signed, &[stray]).is_err());
+}
+
+/// Nobody can read which Home that was: it is paired anew in a place of its own.
+#[test]
+fn a_home_whose_credentials_are_damaged_is_paired_anew() {
+    let two = Two::both();
+    two.ok_at("work", &["approve", "--key"]);
+    let old = two.slot("work");
+    std::fs::write(old.join("home.json"), "{ damaged").expect("write");
+    let homes = two.listed();
+    let names: Vec<_> = homes.iter().map(|home| &home["name"]).collect();
+    assert_eq!(names, ["personal", "work"]);
+    let has_error = |home: &Value| home.get("error").is_some_and(|error| !error.is_null());
+    assert!(!has_error(&homes[0]) && has_error(&homes[1]), "{homes:?}");
+    assert_eq!(two.at(Some("work"), &["list"]).status.code(), Some(3));
+    assert!(two.ok_at("personal", &["list"]).contains("at home"));
+
+    let mut revoke = two.homes.0.ready("office", &["serve", "revoke", "laptop"]);
+    said(&revoke.output().expect("run tsk"), &["serve", "revoke"]);
+    let code = two.homes.code_at("office", "laptop", "owner");
+    let anew = ["--ssh", "office", "--home", "work", "--replace"];
+    said(&two.homes.join(&anew, &code), &anew);
+    assert!(two.ok_at("work", &["list"]).contains("at work"));
+    assert_ne!(two.slot("work"), old);
+    assert!(!old.exists() && !two.slot("work").join("owner-key.json").exists());
+    assert!(two.listed().iter().all(|home| !has_error(home)));
+}
+
+/// The directory of a Home reads like the state directory of a machine with one. It is none.
+#[test]
+fn no_home_is_joined_or_named_inside_of_another() {
+    let two = Two::both();
+    let slot = two.slot("work");
+    let before = tree(&two.state());
+    let within = ["--state-dir", slot.to_str().expect("utf-8")];
+    let join = ["--ssh", "board", "--home", "inner"];
+    refused(
+        &two.homes.join(&[&join[..], &within].concat(), ""),
+        "inside-a-home",
+    );
+    for args in [
+        &["home", "name", "inner"][..],
+        &["home", "list"],
+        &["home", "forget", "work"],
+        &["runner", "enroll"],
+        &["runner", "start"],
+        &["runner", "status"],
+    ] {
+        two.refused(&[args, &within].concat(), "inside-a-home");
+    }
+    assert_eq!(tree(&two.state()), before);
+}
+
 /// A code that is refused changes nothing: the first Home keeps its place, without a name.
 #[test]
 fn a_join_that_fails_leaves_the_machine_as_it_was() {
@@ -436,6 +581,10 @@ fn a_machine_that_runs_agents_keeps_its_one_home_without_a_name() {
 #[test]
 fn the_board_opens_on_the_home_that_is_named() {
     let two = Two::both();
+    // The settings are the machine's, and hold for each of its boards.
+    let config = "[board]\ngroup = \"upside-down\"\n";
+    std::fs::write(two.state().join("config.toml"), config).expect("write");
+    assert!(!two.slot("work").join("config.toml").exists());
     let there = two.homes.0 .0.join("laptop");
     let (home, state) = (there.join("home"), there.join("state"));
     let path = format!("{}:/usr/bin:/bin", two.homes.0 .0.join("bin").display());
@@ -446,7 +595,7 @@ fn the_board_opens_on_the_home_that_is_named() {
         ("TSK_HOME", "work".as_ref()),
     ];
     let mut board = Session::spawn(scratch_root("named"), &home, &[], &envs, 30, 100);
-    board.output_until("at work");
+    board.output_until("upside-down");
     board.send(b"+");
     board.output_until("add to");
     board.send(b"typed at work\r");

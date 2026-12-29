@@ -724,6 +724,24 @@ fn only_one_join_runs_at_a_time() {
     }
 }
 
+/// It gets a token for the one Home here, which must not get a name or another one beside it by then.
+#[test]
+fn a_runner_is_enrolled_only_while_nobody_joins() {
+    let (home, laptop) = (Dir::new(), Dir::new());
+    let board = Board::open(&home.0, quiet()).expect("board");
+    let code = home.pair("laptop", Role::Editor);
+    joins(&laptop, &board, URL, false, &code.shown()).expect("joined");
+    let enroll = || {
+        let mut typed = io::Cursor::new("no code\n");
+        let done = crate::cli::runner::enroll(&laptop.0, &mut typed, false);
+        (done.map(drop), typed.position())
+    };
+    let (refused, read) = with_join_lock(&laptop.0, || enroll()).expect("the first one has it");
+    assert_eq!(code_of(refused), "busy");
+    assert_eq!(read, 0, "it asked for the code");
+    assert_eq!(code_of(enroll().0), "invalid-code");
+}
+
 #[test]
 fn a_log_prints_in_order_and_only_what_a_terminal_takes() {
     #[derive(Clone, Default)]

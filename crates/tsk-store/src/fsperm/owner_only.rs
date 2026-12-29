@@ -1,4 +1,4 @@
-//! A new file on Windows that only the user who makes it can open. The usual ones take over what
+//! A new file or directory on Windows that only the user who makes it can open. The usual ones take over what
 //! the directory grants, which may be more people than that.
 
 use std::fs::{self, File};
@@ -10,14 +10,16 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Security::{
-    AddAccessAllowedAce, GetLengthSid, GetTokenInformation, InitializeAcl,
-    InitializeSecurityDescriptor, SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
-    SetSecurityDescriptorOwner, TokenUser, ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, PSID,
-    SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER,
+    AddAccessAllowedAceEx, GetLengthSid, GetTokenInformation, InitializeAcl,
+    InitializeSecurityDescriptor, SetFileSecurityW, SetSecurityDescriptorControl,
+    SetSecurityDescriptorDacl, SetSecurityDescriptorOwner, TokenUser, ACCESS_ALLOWED_ACE, ACL,
+    ACL_REVISION, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, OBJECT_INHERIT_ACE,
+    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES,
+    SECURITY_DESCRIPTOR, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, GetVolumeInformationByHandleW, CREATE_NEW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL,
-    FILE_READ_ATTRIBUTES,
+    CreateDirectoryW, CreateFileW, GetVolumeInformationByHandleW, CREATE_NEW, FILE_ALL_ACCESS,
+    FILE_ATTRIBUTE_NORMAL, FILE_READ_ATTRIBUTES,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -103,7 +105,12 @@ fn volume_flags(file: &File) -> io::Result<u32> {
     Ok(flags)
 }
 
-fn create_listed(path: &Path) -> io::Result<File> {
+/// Give `body` a descriptor that lets in this user alone, takes nothing over from the directory, and has
+/// `flags` on its one entry.
+fn with_descriptor<T>(
+    flags: u32,
+    body: impl FnOnce(*mut core::ffi::c_void) -> io::Result<T>,
+) -> io::Result<T> {
     let user = User::current()?;
     // SAFETY: the SID is valid while `user` is.
     let sid_length = unsafe { GetLengthSid(user.sid()) } as usize;
@@ -117,9 +124,10 @@ fn create_listed(path: &Path) -> io::Result<File> {
     // `descriptor`, which only points to them.
     unsafe {
         check(InitializeAcl(acl, (list.len() * 8) as u32, ACL_REVISION))?;
-        check(AddAccessAllowedAce(
+        check(AddAccessAllowedAceEx(
             acl,
             ACL_REVISION,
+            flags,
             FILE_ALL_ACCESS,
             user.sid(),
         ))?;
@@ -137,29 +145,71 @@ fn create_listed(path: &Path) -> io::Result<File> {
             SE_DACL_PROTECTED,
         ))?;
     }
-    let attributes = SECURITY_ATTRIBUTES {
+    body(descriptor_at)
+}
+
+fn attributes(descriptor: *mut core::ffi::c_void) -> SECURITY_ATTRIBUTES {
+    SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: descriptor_at,
+        lpSecurityDescriptor: descriptor,
         bInheritHandle: 0,
-    };
-    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    // SAFETY: `name` ends in a NUL, and everything `attributes` points to is alive.
-    let file = unsafe {
-        CreateFileW(
-            name.as_ptr(),
-            GENERIC_WRITE | FILE_READ_ATTRIBUTES,
-            0,
-            &attributes,
-            CREATE_NEW,
-            FILE_ATTRIBUTE_NORMAL,
-            null::<core::ffi::c_void>() as HANDLE,
-        )
-    };
-    if file == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
     }
-    // SAFETY: a fresh handle that nothing else owns.
-    Ok(unsafe { File::from_raw_handle(file) })
+}
+
+/// `path` as the system takes it, with the NUL at its end.
+fn wide(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain([0]).collect()
+}
+
+fn create_listed(path: &Path) -> io::Result<File> {
+    let name = wide(path);
+    with_descriptor(0, |descriptor| {
+        let attributes = attributes(descriptor);
+        // SAFETY: `name` ends in a NUL, and everything `attributes` points to is alive.
+        let file = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                GENERIC_WRITE | FILE_READ_ATTRIBUTES,
+                0,
+                &attributes,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                null::<core::ffi::c_void>() as HANDLE,
+            )
+        };
+        if file == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a fresh handle that nothing else owns.
+        Ok(unsafe { File::from_raw_handle(file) })
+    })
+}
+
+/// Have the directory `path`, made with those above it when it is missing. This user alone may use it,
+/// from the first moment on when it is made here. What is made in it takes that over.
+pub(super) fn ensure_dir(path: &Path) -> io::Result<()> {
+    if let Some(above) = path.parent() {
+        fs::create_dir_all(above)?;
+    }
+    let name = wide(path);
+    with_descriptor(CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE, |descriptor| {
+        let attributes = attributes(descriptor);
+        // SAFETY: `name` ends in a NUL, and everything `attributes` points to is alive.
+        match check(unsafe { CreateDirectoryW(name.as_ptr(), &attributes) }) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            made => return made,
+        }
+        // SAFETY: the same.
+        check(unsafe {
+            SetFileSecurityW(
+                name.as_ptr(),
+                OWNER_SECURITY_INFORMATION
+                    | DACL_SECURITY_INFORMATION
+                    | PROTECTED_DACL_SECURITY_INFORMATION,
+                descriptor,
+            )
+        })
+    })
 }
 
 /// Who may open `path`, as a test sees it: whether the list takes nothing over, whether this user
@@ -168,8 +218,7 @@ fn create_listed(path: &Path) -> io::Result<File> {
 pub(crate) fn who_may_open(path: &Path) -> io::Result<(bool, bool, Vec<bool>)> {
     use windows_sys::Win32::Security::{
         EqualSid, GetAce, GetFileSecurityW, GetSecurityDescriptorControl,
-        GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, DACL_SECURITY_INFORMATION,
-        OWNER_SECURITY_INFORMATION,
+        GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
     };
     const ACCESS_ALLOWED: u8 = 0;
 

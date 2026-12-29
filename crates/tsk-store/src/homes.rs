@@ -20,10 +20,12 @@ use uuid::Uuid;
 
 use crate::agents::{write_secret_bytes, CONFIG_TEMP_PREFIX};
 use crate::backup::with_lock_file_until;
-use crate::devices::{read, read_home, with_join_lock, write, write_home, HomeCredentials};
+use crate::devices::{
+    check_version, read, read_home, with_join_lock, write, write_home, HomeCredentials,
+};
 use crate::devices::{HOME_FILE, NAMED_VERSION, VERSION};
 use crate::domain::EnvId;
-use crate::fsperm::ensure_private_dir;
+use crate::fsperm::ensure_owner_only_dir;
 use crate::runner::RUNNER_FILE;
 use crate::signing::{OWNER_KEY_FILE, OWNER_KEY_LOCK};
 use crate::spool::{self, Unsent, SEND_LOCK_FILE, SPOOL_LOCK_FILE};
@@ -37,6 +39,9 @@ pub const HOMES_DIR: &str = "homes";
 
 /// In there: the change that is being made.
 const PENDING_FILE: &str = "pending.json";
+
+/// How old a file is that a write to the state directory left behind. A younger one may be under way.
+const STALE_AFTER: Duration = Duration::from_secs(60);
 
 /// How long a change waits for commands that use the files it moves. One of them may be waiting for
 /// its Home to answer.
@@ -199,10 +204,13 @@ impl Registry {
         )
     }
 
-    /// Whether each Home can be told from the others, by its name and by its directory.
+    /// Whether each Home can be told from the others, by its name and its directory, and none is there
+    /// twice.
     fn is_sound(&self) -> bool {
         let alone = |home: &HomeSlot| {
-            let same = |other: &&HomeSlot| other.name == home.name || other.slot == home.slot;
+            let same = |other: &&HomeSlot| {
+                other.name == home.name || other.slot == home.slot || other.home_id == home.home_id
+            };
             self.homes.iter().filter(same).count() == 1
         };
         let default = self.default.as_ref();
@@ -240,15 +248,27 @@ struct Head {
     version: u32,
 }
 
-/// A change to the Homes that is under way.
+/// `homes/pending.json`: the change to the Homes that is under way.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Pending {
     version: u32,
-    /// The directory that is made or removed.
-    slot: Uuid,
-    /// It takes over the files of the Home that had no name.
-    takes_over: bool,
+    change: Change,
+}
+
+/// What is under way. Each says by itself what a crash in the middle of it leaves to be done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+enum Change {
+    /// The Home that had no name moves from the state directory to `slot`.
+    Name { slot: Uuid },
+    /// A new Home gets `slot`.
+    Join { slot: Uuid },
+    /// The Home in `slot` goes. It begins with the end of its `home.json`: whoever still works with
+    /// that Home finds that it has none, and keeps nothing more there.
+    Forget { slot: Uuid },
+    /// Another Home, in `new`, gets the name of the one in `old`, which goes the same way.
+    Replace { old: Uuid, new: Uuid },
 }
 
 /// Whether the files in `state_dir` are those of a machine that works on other machines' boards. No
@@ -278,10 +298,60 @@ fn has_slots(state_dir: &Path) -> bool {
             _ => fs::read_dir(entry.path()).map_or(true, |mut files| files.any(is_kept)),
         })
     };
-    match fs::read_dir(state_dir.join(HOMES_DIR)) {
+    let homes = state_dir.join(HOMES_DIR);
+    if fs::metadata(&homes).is_ok_and(|homes| homes.is_file()) {
+        return false;
+    }
+    match fs::read_dir(homes) {
         Ok(mut entries) => entries.any(holds),
         Err(error) => error.kind() != io::ErrorKind::NotFound,
     }
+}
+
+/// Fail where `state_dir` is not that of a machine but the directory of one of its named Homes: a
+/// machine in there would have Homes inside of a Home, which goes with it.
+fn check_is_machine_dir(state_dir: &Path) -> Result<(), HomesError> {
+    let real = fs::canonicalize(state_dir).unwrap_or_else(|_| state_dir.to_path_buf());
+    let homes = real.parent();
+    let is_slot = homes.and_then(Path::file_name) == Some(HOMES_DIR.as_ref())
+        && real
+            .file_name()
+            .is_some_and(|name| Uuid::parse_str(&name.to_string_lossy()).is_ok());
+    let Some(machine) = homes.and_then(Path::parent).filter(|_| is_slot) else {
+        return Ok(());
+    };
+    let head = read::<Head>(machine, HOME_FILE).ok().flatten();
+    let is_listed = head.is_some_and(|head| head.version == NAMED_VERSION);
+    match is_listed || homes.is_some_and(|homes| homes.join(PENDING_FILE).exists()) {
+        false => Ok(()),
+        true => Err(refused(
+            "inside-a-home",
+            format!(
+                "that is where a named Home is kept; the state directory of this machine is {}",
+                machine.display()
+            ),
+        )),
+    }
+}
+
+/// Between two steps of a change. A test ends the process there, as far as the files can tell.
+#[cfg(not(test))]
+fn step(_: &'static str) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(test)]
+use tests::step;
+
+/// Have the entries of `dir` on the disk before anything names them. Elsewhere the system does not
+/// offer that, and [`crate::fsperm::replace_file`] writes through.
+fn sync_entries(dir: &Path) -> io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    crate::fsperm::sync_dir(dir)?;
+    #[cfg(test)]
+    tests::synced(dir);
+    let _ = dir;
+    Ok(())
 }
 
 /// The state directory of a machine that may have joined Homes.
@@ -310,7 +380,8 @@ impl ClientRoot {
 
     /// What this machine has joined. A change that was cut short is settled first.
     pub fn paired(&self) -> Result<Paired, HomesError> {
-        if self.homes_dir().join(PENDING_FILE).try_exists()? {
+        let pending = self.homes_dir().join(PENDING_FILE);
+        if pending.symlink_metadata().is_ok() {
             // Whoever holds the lock makes that change now, and `home.json` is whole at any time.
             let _ = with_join_lock(&self.dir, || LockedRoot(self).settle());
         }
@@ -332,13 +403,17 @@ impl ClientRoot {
             let home = read_home(&self.dir)?;
             return Ok(home.map_or(Paired::No, |home| Paired::Unnamed(Box::new(home))));
         }
+        Ok(Paired::Named(self.list()?))
+    }
+
+    /// The list of named Homes, where `home.json` is one.
+    fn list(&self) -> io::Result<Registry> {
         let registry = read::<Registry>(&self.dir, HOME_FILE)?.filter(Registry::is_sound);
-        let registry = registry.ok_or_else(|| {
+        registry.ok_or_else(|| {
             io::Error::other(format!(
                 "{HOME_FILE} does not list the Homes as tsk writes it"
             ))
-        })?;
-        Ok(Paired::Named(registry))
+        })
     }
 
     /// Whether this machine works on other machines' boards, whichever.
@@ -397,6 +472,14 @@ impl ClientRoot {
         let credentials = read_home(&home_dir)?.ok_or_else(|| {
             io::Error::other(format!("{HOME_FILE} of the Home {} is missing", home.name))
         })?;
+        // Its copy and its key would be used for whichever Home these lead to.
+        if credentials.home_id != home.home_id {
+            return Err(io::Error::other(format!(
+                "{HOME_FILE} of the Home {} is of another Home than the one listed; tsk join --home {0} --replace pairs it anew",
+                home.name
+            ))
+            .into());
+        }
         Ok(ResolvedHome {
             name: Some(home.name.clone()),
             machine_dir: self.dir.clone(),
@@ -405,12 +488,18 @@ impl ClientRoot {
         })
     }
 
+    /// Fail in the directory of one named Home, which is not that of a machine.
+    pub fn check_is_machine_dir(&self) -> Result<(), HomesError> {
+        check_is_machine_dir(&self.dir)
+    }
+
     /// Run `body` as the only one that changes the Homes of this machine, or fail at once while
     /// another does. What was cut short before is settled first.
     pub fn locked<T, E: From<HomesError>>(
         &self,
         body: impl FnOnce(&LockedRoot<'_>) -> Result<T, E>,
     ) -> Result<T, E> {
+        self.check_is_machine_dir()?;
         let root = LockedRoot(self);
         let done = with_join_lock(&self.dir, || {
             root.settle().map_err(HomesError::from)?;
@@ -514,13 +603,59 @@ impl LockedRoot<'_> {
             }
             Target::Named(home) => {
                 self.is_new(credentials, Some(home.slot))?;
-                self.note(home.slot, false)?;
-                write_home(&self.0.slot_dir(home.slot), credentials)?;
-                self.settle()?;
+                match self.is_of(home, credentials) {
+                    true => write_home(&self.0.slot_dir(home.slot), credentials)?,
+                    false => self.replace(home, credentials)?,
+                }
                 Ok(None)
             }
             Target::New(name) => self.add(name, credentials),
         })
+    }
+
+    /// Whether what is kept of `home` is certainly of the Home that `credentials` are for. Its copy,
+    /// and the key that the owner signs with for it, are for no other.
+    fn is_of(&self, home: &HomeSlot, credentials: &HomeCredentials) -> bool {
+        let kept = self.0.at(home);
+        kept.is_ok_and(|kept| kept.credentials.home_id == credentials.home_id)
+    }
+
+    /// Whether a pairing in the place of `home` would be refused whichever Home it is with: its files do
+    /// not say which it was, and changes wait there.
+    pub fn may_replace(&self, home: &HomeSlot) -> Result<(), HomesError> {
+        let dir = self.0.slot_dir(home.slot);
+        match self.0.at(home) {
+            Err(_) if dir.is_dir() => nothing_waits(home.name.as_str(), &dir),
+            _ => Ok(()),
+        }
+    }
+
+    /// Give the name of `home` to the Home of `credentials`, with a directory of its own. Nothing that is
+    /// kept of the one before gets there.
+    fn replace(&self, home: &HomeSlot, credentials: &HomeCredentials) -> Result<(), HomesError> {
+        let (old, new) = (home.slot, Uuid::new_v4());
+        let dir = self.0.slot_dir(old);
+        self.while_unused(&dir, || {
+            nothing_waits(home.name.as_str(), &dir)?;
+            self.note(Change::Replace { old, new })?;
+            self.fill_slot(new, credentials)?;
+            self.close(old)?;
+            self.put_in_place(old, new, credentials)?;
+            Ok(())
+        })?;
+        step("released")?;
+        self.settle()?;
+        Ok(())
+    }
+
+    fn put_in_place(&self, old: Uuid, new: Uuid, credentials: &HomeCredentials) -> io::Result<()> {
+        let mut registry = self.0.list()?;
+        for home in registry.homes.iter_mut().filter(|home| home.slot == old) {
+            home.slot = new;
+            home.home_id = credentials.home_id.clone();
+        }
+        self.write(&registry)?;
+        step("listed")
     }
 
     fn add(
@@ -542,14 +677,15 @@ impl LockedRoot<'_> {
             return Err(name_is_taken(name));
         }
         let slot = Uuid::new_v4();
-        self.note(slot, false)?;
-        write_home(&self.make_slot(slot)?, credentials)?;
+        self.note(Change::Join { slot })?;
+        self.fill_slot(slot, credentials)?;
         registry.homes.push(HomeSlot {
             name: name.clone(),
             slot,
             home_id: credentials.home_id.clone(),
         });
         self.write(&registry)?;
+        step("listed")?;
         self.settle()?;
         Ok(named)
     }
@@ -587,12 +723,13 @@ impl LockedRoot<'_> {
         let dir = &self.0.dir;
         self.while_unused(dir, || {
             let slot = Uuid::new_v4();
-            self.note(slot, true)?;
+            self.note(Change::Name { slot })?;
             let to = self.make_slot(slot)?;
             for file in taken_over(dir)? {
                 write_secret_bytes(&to, &file, &fs::read(dir.join(&file))?)?;
+                step("copied")?;
             }
-            write_home(&to, home)?;
+            self.fill_slot(slot, home)?;
             let mut registry = Registry::new();
             registry.homes.push(HomeSlot {
                 name: name.clone(),
@@ -600,6 +737,7 @@ impl LockedRoot<'_> {
                 home_id: home.home_id.clone(),
             });
             self.write(&registry)?;
+            step("listed")?;
             self.settle()?;
             Ok(registry)
         })
@@ -678,32 +816,51 @@ impl LockedRoot<'_> {
     /// Remove all that is kept of the Home called `name`, unless changes wait there that are nowhere
     /// else. Gives back what Home calls this device, when that can still be read.
     pub fn forget(&self, name: &str) -> Result<Option<String>, HomesError> {
-        let mut registry = self.registry()?;
+        let registry = self.registry()?;
         let home = registry.find(name).ok_or_else(|| registry.unknown(name))?;
         let (slot, dir) = (home.slot, self.0.slot_dir(home.slot));
         let device = read_home(&dir).ok().flatten().map(|home| home.name);
         self.while_unused(&dir, || {
-            if let Some(unsent) = spool::unsent(&dir)?.first() {
-                return Err(still_waits(name, &dir, unsent));
-            }
-            self.note(slot, false)?;
-            registry.homes.retain(|home| home.slot != slot);
-            if registry
-                .default
-                .as_ref()
-                .is_some_and(|known| known.as_str() == name)
-            {
-                registry.default = None;
-            }
-            match registry.homes.is_empty() {
-                true => fs::remove_file(self.0.dir.join(HOME_FILE))?,
-                false => self.write(&registry)?,
-            }
+            nothing_waits(name, &dir)?;
+            self.note(Change::Forget { slot })?;
+            self.close(slot)?;
+            self.unlist(slot)?;
             Ok(())
         })?;
+        step("released")?;
         // Only now: Windows removes no directory that has an open lock in it.
         self.settle()?;
         Ok(device)
+    }
+
+    /// Take its credentials from `slot`, while nobody uses it. From then on whoever waited for its locks,
+    /// or comes later, finds no Home there and keeps nothing.
+    fn close(&self, slot: Uuid) -> io::Result<()> {
+        let dir = self.0.slot_dir(slot);
+        remove_if_there(&dir.join(HOME_FILE))?;
+        sync_entries(&dir)?;
+        step("closed")
+    }
+
+    fn is_closed(&self, slot: Uuid) -> bool {
+        let home = self.0.slot_dir(slot).join(HOME_FILE).symlink_metadata();
+        home.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    }
+
+    /// Have `home.json` list `slot` no more. It goes with the last one.
+    fn unlist(&self, slot: Uuid) -> io::Result<()> {
+        let mut registry = self.0.list()?;
+        let default = registry.default.take();
+        registry.homes.retain(|home| home.slot != slot);
+        registry.default = default.filter(|name| registry.find(name.as_str()).is_some());
+        match registry.homes.is_empty() {
+            true => {
+                remove_if_there(&self.0.dir.join(HOME_FILE))?;
+                sync_entries(&self.0.dir)?;
+            }
+            false => self.write(&registry)?,
+        }
+        step("listed")
     }
 
     fn write(&self, registry: &Registry) -> io::Result<()> {
@@ -712,67 +869,95 @@ impl LockedRoot<'_> {
 
     fn make_slot(&self, slot: Uuid) -> io::Result<PathBuf> {
         let dir = self.0.slot_dir(slot);
-        ensure_private_dir(&dir)?;
+        ensure_owner_only_dir(&dir)?;
         Ok(dir)
     }
 
-    fn note(&self, slot: Uuid, takes_over: bool) -> io::Result<()> {
-        let homes = self.0.homes_dir();
-        ensure_private_dir(&homes)?;
-        let pending = Pending {
-            version: VERSION,
-            slot,
-            takes_over,
-        };
-        write(&homes, PENDING_FILE, &pending)
+    /// Write `credentials` to `slot`, as the last of its files, and have all of it on the disk: what is
+    /// listed after that is there whatever happens.
+    fn fill_slot(&self, slot: Uuid, credentials: &HomeCredentials) -> io::Result<()> {
+        write_home(&self.make_slot(slot)?, credentials)?;
+        sync_entries(&self.0.homes_dir())?;
+        sync_entries(&self.0.dir)?;
+        step("filled")
     }
 
-    /// Finish the change that was noted, or take it back: whichever `home.json` says it is.
+    fn remove_slot(&self, slot: Uuid) -> io::Result<()> {
+        let mut tries = 0;
+        loop {
+            match fs::remove_dir_all(self.0.slot_dir(slot)) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+                // Whoever comes too late takes a lock there, looks for the Home and goes again.
+                Err(_) if tries < 10 => std::thread::sleep(Duration::from_millis(20)),
+                done => return done,
+            }
+            tries += 1;
+        }
+    }
+
+    fn note(&self, change: Change) -> io::Result<()> {
+        let homes = self.0.homes_dir();
+        ensure_owner_only_dir(&homes)?;
+        let version = VERSION;
+        write(&homes, PENDING_FILE, &Pending { version, change })?;
+        step("noted")
+    }
+
+    /// Finish the change that was noted, or take it back: whichever the files say it is. Where they say
+    /// neither, nothing is removed and the note stays.
     fn settle(&self) -> io::Result<()> {
         let homes = self.0.homes_dir();
+        sweep(&self.0.dir, Some(STALE_AFTER));
         // Only whoever has the lock writes there, so whoever began one of these is gone.
-        for file in fs::read_dir(&homes).into_iter().flatten().flatten() {
-            let name = file.file_name();
-            if name.to_string_lossy().starts_with(CONFIG_TEMP_PREFIX) {
-                let _ = fs::remove_file(file.path());
-            }
+        sweep(&homes, None);
+        if !homes.is_dir() {
+            return Ok(());
         }
         let Some(pending) = read::<Pending>(&homes, PENDING_FILE)? else {
             return Ok(());
         };
-        crate::devices::check_version(PENDING_FILE, pending.version)?;
-        let slot = self.0.slot_dir(pending.slot);
-        let registry = match read::<Head>(&self.0.dir, HOME_FILE)? {
-            Some(Head { version }) if version == NAMED_VERSION => {
-                read::<Registry>(&self.0.dir, HOME_FILE)?
-            }
-            // The copy may be all that is left of that Home.
-            None if pending.takes_over => return Ok(()),
-            _ => None,
+        check_version(PENDING_FILE, pending.version)?;
+        let registry = match read::<Head>(&self.0.dir, HOME_FILE)?.map(|head| head.version) {
+            Some(NAMED_VERSION) => Some(self.0.list()?),
+            Some(VERSION) | None => None,
+            // Of a newer tsk, which may list what this one would remove.
+            Some(newer) => return check_version(HOME_FILE, newer),
         };
-        let listed = registry.filter(|known| known.homes.iter().any(|it| it.slot == pending.slot));
-        match listed {
-            Some(_) if pending.takes_over => {
+        let is_unnamed = registry.is_none() && self.0.dir.join(HOME_FILE).try_exists()?;
+        let lists = |slot| {
+            let mut homes = registry.iter().flat_map(|registry| &registry.homes);
+            homes.any(|home| home.slot == slot)
+        };
+        match pending.change {
+            Change::Name { slot } if lists(slot) => {
                 for file in taken_over(&self.0.dir)? {
                     fs::remove_file(self.0.dir.join(file))?;
                 }
             }
-            // It may have been paired anew, with another Home.
-            Some(mut registry) => {
-                let now = read_home(&slot)?.map(|home| home.home_id);
-                let mut homes = registry.homes.iter_mut();
-                let listed = homes.find(|home| home.slot == pending.slot);
-                if let (Some(listed), Some(now)) = (listed, now) {
-                    if listed.home_id != now {
-                        listed.home_id = now;
-                        self.write(&registry)?;
+            Change::Name { slot } if is_unnamed => self.remove_slot(slot)?,
+            // The copy may be all that is left of that Home.
+            Change::Name { .. } => return Ok(()),
+            Change::Join { slot } if lists(slot) => {}
+            Change::Join { slot } => self.remove_slot(slot)?,
+            // It never began, and changes may have been made since. Once it is off the list it did.
+            Change::Forget { slot } if lists(slot) && !self.is_closed(slot) => {}
+            Change::Forget { slot } => {
+                if lists(slot) {
+                    self.unlist(slot)?;
+                }
+                self.remove_slot(slot)?;
+            }
+            Change::Replace { old, new } if lists(new) => self.remove_slot(old)?,
+            Change::Replace { old, new } if lists(old) => {
+                match read_home(&self.0.slot_dir(new))?.filter(|_| self.is_closed(old)) {
+                    Some(home) => {
+                        self.put_in_place(old, new, &home)?;
+                        self.remove_slot(old)?;
                     }
+                    None => self.remove_slot(new)?,
                 }
             }
-            None => match fs::remove_dir_all(&slot) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                _ => {}
-            },
+            Change::Replace { .. } => return Ok(()),
         }
         fs::remove_file(homes.join(PENDING_FILE))?;
         // It is empty after the last one, and not before.
@@ -781,12 +966,46 @@ impl LockedRoot<'_> {
     }
 }
 
+/// Remove what writes to `dir` that were cut short left there: each, or those older than `age`, where
+/// others may be writing now.
+fn sweep(dir: &Path, age: Option<Duration>) {
+    for file in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let is_temp = |name: &str| name.starts_with(CONFIG_TEMP_PREFIX);
+        if !is_temp(&file.file_name().to_string_lossy()) {
+            continue;
+        }
+        let modified = file.metadata().and_then(|file| file.modified());
+        let since = modified.ok().and_then(|at| at.elapsed().ok());
+        if age.is_none_or(|age| since.is_some_and(|since| since > age)) {
+            let _ = fs::remove_file(file.path());
+        }
+    }
+}
+
+fn remove_if_there(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Fail when `dir`, of the Home called `name`, has changes that are nowhere else.
+fn nothing_waits(name: &str, dir: &Path) -> Result<(), HomesError> {
+    match spool::unsent(dir)?.first() {
+        Some(unsent) => Err(still_waits(name, dir, unsent)),
+        None => Ok(()),
+    }
+}
+
 /// The files in `dir` that belong to a Home, but for its credentials and the locks.
 fn taken_over(dir: &Path) -> io::Result<Vec<String>> {
     let mut files = Vec::new();
     for file in fs::read_dir(dir)? {
-        let name = file?.file_name().to_string_lossy().into_owned();
-        if name == OWNER_KEY_FILE || spool::is_kept_of_a_home(&name) {
+        let file = file?;
+        let name = file.file_name().to_string_lossy().into_owned();
+        let is_ours = name == OWNER_KEY_FILE || spool::is_kept_of_a_home(&name);
+        // A directory is none of tsk's, whatever it is called.
+        if is_ours && fs::metadata(file.path())?.is_file() {
             files.push(name);
         }
     }

@@ -132,6 +132,8 @@ One machine can be a device of more than one Home, such as your own board and th
 
 - With several Homes and no `TSK_HOME`, a command refuses with `home-required`. It never picks one. With one Home, nothing changes.
 - A `TSK_HOME` that names no Home here refuses with `unknown-home`, also on a machine with a board of its own.
+- `tsk join` goes by `TSK_HOME` too, for a Home that is here already. Only `--home` pairs a new one.
+- `tsk join --home work --replace` with another Home starts afresh: it gets no copy and no approval key of the one before. It refuses while changes wait.
 - Settings in `config.toml` belong to the machine, and hold for the boards of all its Homes.
 - A machine that [runs agents](/docs/dispatch/#set-up-a-runner) keeps one Home without a name.
 - `tsk home forget work` removes a Home from this machine. It refuses while changes wait. Then [remove the device](#remove-a-device) on that Home.

@@ -473,7 +473,7 @@ The check sends no task data, and a failed check stays silent. Quick capture and
 | Setting | Effect |
 | --- | --- |
 | `TSK_STATE_DIR` | Override the [state directory](#location) |
-| `TSK_HOME=<name>` | The [Home](/docs/environments/#several-homes) that `tsk` works with. A name that is not here refuses |
+| `TSK_HOME=<name>` | The [Home](/docs/environments/#several-homes) that `tsk` works with. A name that is not here refuses, also with `tsk join` |
 | `TSK_MODE=capture` | Open [quick capture](/docs/capture/) instead of the board |
 | `TSK_AGENT` | Set automatically inside a dispatched agent so CLI writes carry its profile name |
 | `HERDR_ENV`, `REX_BLOCK`, `REX_SESSION` | Set by Herdr (`HERDR_ENV=1`) or Rex to enable [dispatch](/docs/dispatch/) and cleanup (Herdr takes precedence when both are set) |

@@ -1043,8 +1043,12 @@ tsk join --ssh <target> [--tsk <path>] [--home <name>] [--replace] [--state-dir 
 | --- | --- |
 | `--ssh <target>` | Go over ssh: `studio`, `sam@studio`, or a `Host` of your ssh config |
 | `--tsk <path>` | With `--ssh`: `tsk` on that machine, when ssh does not find it on the `PATH` |
-| `--home <name>` | What this machine calls that Home, by the [name rules](#home). A name that is here already adds a way to that Home |
+| `--home <name>` | What this machine calls that Home, by the [name rules](#home). A name that is here already adds a way to that Home. It wins over `TSK_HOME` |
 | `--replace` | Pair again with a new code, and forget the Home this machine had. With `--home`, only that one |
+
+Without `--home`, `TSK_HOME` says which Home the address is for. It has to be here already: only `--home` pairs a new one.
+
+With `--home` and `--replace`, pairing with the same Home keeps your [approval key](/docs/dispatch/#approve-a-launch). Another Home by that name gets nothing of the first one. The same holds when tsk cannot read which Home it was.
 
 Output is `joined <home> as laptop (editor) over <address>`. With `--home`, more lines say what this machine calls it, and the name that a Home without one got.
 
@@ -1061,6 +1065,9 @@ Output is `joined <home> as laptop (editor) over <address>`. With `--home`, more
 | `wrong-home` | Another Home answers than the one this machine is paired with |
 | `home-exists` | `--home`: this machine has that Home already, or another one by that name |
 | `home-required` | This machine has several Homes. Say which with `--home` |
+| `unknown-home` | `TSK_HOME` names no Home of this machine |
+| `changes-waiting` | `--replace`: this machine has changes for the old Home that no board has. Send them, or move the file it names away |
+| `inside-a-home` | `--state-dir` is where this machine keeps a named Home. Use the state directory of the machine |
 | `runner-enrolled` | `--home`: this machine [runs agents](#runner) for its Home |
 | `board-restored` | The board there was restored since. Pair again |
 | `protocol-mismatch` | One of the two tsk needs an update |
@@ -1104,6 +1111,7 @@ A name has 1 to 16 lowercase letters, digits, and hyphens, and begins with a let
 | `runner-enrolled` | This machine [runs agents](#runner), and keeps one Home without a name |
 | `has-a-board` | This machine has a board of its own beside that Home |
 | `busy` | Another tsk works on the same files. Try again |
+| `inside-a-home` | As for [`tsk join`](#join) |
 
 ```sh
 tsk home rename work acme
@@ -1202,7 +1210,8 @@ tsk runner status [--json] [--compact] [--state-dir <dir>]
 | `not-enrolled`, `no-runner` | It runs no agents for that board yet, or no more. Run `enroll` with a new code |
 | `runner-off` | [`[runner]` `enabled`](/docs/storage/#runner-settings) is not `true` |
 | `needs-terminal` | It asks before each launch, and nobody can answer here |
-| `busy` | A runner runs here already |
+| `busy` | A runner or a `tsk join` runs here already |
+| `inside-a-home` | As for [`tsk join`](#join) |
 | `invalid-code`, `wrong-code`, `no-pairing` | As for [`tsk join`](#join) |
 | `other-code` | The code was for something else, and is used up now |
 | `unknown-project` | No one project has that name. A `worker` knows only the projects of tasks [sent to it](/docs/environments/#choose-where-a-task-runs) |

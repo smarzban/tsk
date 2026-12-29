@@ -405,7 +405,15 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   nothing: a command in a repository of another Home would tell the default one of it.
 - Every change to the Homes goes through `ClientRoot::locked`. It writes `homes/pending.json` first, and
   replaces `home.json` in one step. That file alone says which Homes there are: `settle` finishes or takes
-  back what was noted by it. Without the note nothing is ever removed from the state directory.
+  back what was noted by it. Without the note nothing of a Home is ever removed, and nothing at all while
+  `home.json` is missing or of a newer tsk.
+- A Home that goes (`forget`, or `--replace` by another one) loses its `home.json` first, while its send,
+  spool and key locks are held. Whoever waits for those then finds no Home, and keeps nothing there that
+  would be deleted. For the same reason `OwnerKey::read_or_make_of` never makes the directory again.
+- Another Home by the same name gets a new `homes/<slot>/`, also when nobody can read which Home it was. In
+  the old one it would sign with the key of the one before.
+- The entries of `homes/` are synced before `home.json` lists a slot. On Windows `homes/` and each slot
+  have an access list of their own (`fsperm::ensure_owner_only_dir`).
 - Giving the unnamed Home a name copies its files under the send, spool and key locks, so a change is
   in the copy or is refused, never in an outbox that nobody reads.
 - `TaskStore` makes no `tsk.json` on a joined machine, under the lock that `tsk join` holds as it writes
