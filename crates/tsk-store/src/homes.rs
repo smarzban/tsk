@@ -877,9 +877,14 @@ impl LockedRoot<'_> {
     /// listed after that is there whatever happens.
     fn fill_slot(&self, slot: Uuid, credentials: &HomeCredentials) -> io::Result<()> {
         write_home(&self.make_slot(slot)?, credentials)?;
-        sync_entries(&self.0.homes_dir())?;
-        sync_entries(&self.0.dir)?;
+        self.sync_homes()?;
         step("filled")
+    }
+
+    /// Have the entry of each slot on the disk, and that of `homes/` itself.
+    fn sync_homes(&self) -> io::Result<()> {
+        sync_entries(&self.0.homes_dir())?;
+        sync_entries(&self.0.dir)
     }
 
     fn remove_slot(&self, slot: Uuid) -> io::Result<()> {
@@ -953,6 +958,8 @@ impl LockedRoot<'_> {
             Change::Replace { old, new } if lists(old) && !lists(new) => {
                 match read_home(&self.0.slot_dir(new))?.filter(|_| self.is_closed(old)) {
                     Some(home) => {
+                        // Whoever wrote it may have been cut off before this.
+                        self.sync_homes()?;
                         self.put_in_place(old, new, &home)?;
                         self.remove_slot(old)?;
                     }

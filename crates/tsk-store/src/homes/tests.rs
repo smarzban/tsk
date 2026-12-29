@@ -1123,38 +1123,60 @@ fn only_an_outbox_is_taken_for_one() {
     assert_eq!(spool::unsent(&slot).expect("read"), []);
 }
 
+/// The steps of `change`, and what it synced between them.
+fn steps_of(change: impl FnOnce()) -> Vec<String> {
+    DONE.set(Vec::new());
+    change();
+    DONE.take()
+}
+
 /// What `home.json` lists has to be there after a power cut, too.
+fn is_synced_before_it_is_listed(done: &[String], dir: &TempDir) {
+    let at = |step: &str| done.iter().position(|it| it == step);
+    let root = dir.0.file_name().expect("a name").to_string_lossy();
+    for synced in ["synced homes".to_string(), format!("synced {root}")] {
+        let synced = at(&synced).unwrap_or_else(|| panic!("{synced}: {done:?}"));
+        assert!(synced < at("listed").expect("listed"), "{done:?}");
+        assert!(
+            at("copied").is_none_or(|copied| copied < synced),
+            "{done:?}"
+        );
+    }
+}
+
 #[test]
 fn a_directory_is_on_the_disk_before_it_is_listed() {
-    let done = |change: &dyn Fn()| {
-        DONE.set(Vec::new());
-        change();
-        DONE.take()
-    };
-    let is_first = |done: &[String], dir: &TempDir| {
-        let at = |step: &str| done.iter().position(|it| it == step);
-        let root = dir.0.file_name().expect("a name").to_string_lossy();
-        for synced in ["synced homes".to_string(), format!("synced {root}")] {
-            let synced = at(&synced).unwrap_or_else(|| panic!("{synced}: {done:?}"));
-            assert!(synced < at("listed").expect("listed"), "{done:?}");
-            assert!(
-                at("copied").is_none_or(|copied| copied < synced),
-                "{done:?}"
-            );
-        }
-    };
     let (dir, ..) = one_home();
-    let named = done(&|| locked(&dir, |homes| homes.name(&name("personal"))).expect("name"));
-    is_first(&named, &dir);
-    let joined = done(&|| drop(join(&dir, "work", &credentials("office"))));
-    is_first(&joined, &dir);
-    let work = slot_of(&dir, "work");
-    let attic = credentials("attic");
-    let replaced = done(&|| {
-        let work = Target::Named(work.clone());
+    let named = steps_of(|| locked(&dir, |homes| homes.name(&name("personal"))).expect("name"));
+    is_synced_before_it_is_listed(&named, &dir);
+    let joined = steps_of(|| drop(join(&dir, "work", &credentials("office"))));
+    is_synced_before_it_is_listed(&joined, &dir);
+    let (work, attic) = (Target::Named(slot_of(&dir, "work")), credentials("attic"));
+    let replaced = steps_of(|| {
         locked(&dir, |homes| homes.keep(&work, &attic).map(drop)).expect("replace");
     });
-    is_first(&replaced, &dir);
+    is_synced_before_it_is_listed(&replaced, &dir);
+}
+
+/// A Home without credentials was being paired anew, and the new ones were written but not synced yet.
+#[test]
+fn a_replacement_that_is_finished_later_is_on_the_disk_before_it_is_listed() {
+    let (dir, ..) = two_homes();
+    let root = ClientRoot::new(&dir.0);
+    let (old, new) = (slot_of(&dir, "work").slot, Uuid::new_v4());
+    fs::remove_file(root.slot_dir(old).join(HOME_FILE)).expect("remove");
+    let attic = credentials("attic");
+    let cut = locked(&dir, |homes| {
+        homes.note(Change::Replace { old, new })?;
+        Ok(write_home(&homes.make_slot(new)?, &attic)?)
+    });
+    cut.expect("stage");
+    let finished = steps_of(|| drop(root.paired().expect("read")));
+    is_synced_before_it_is_listed(&finished, &dir);
+    let work = slot_of(&dir, "work");
+    assert_eq!((work.slot, &work.home_id), (new, &attic.home_id));
+    assert_eq!(root.at(&work).expect("a whole Home").credentials, attic);
+    assert!(!root.slot_dir(old).exists());
 }
 
 #[cfg(windows)]

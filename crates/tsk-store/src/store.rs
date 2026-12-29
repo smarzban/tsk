@@ -2852,14 +2852,15 @@ mod tests {
         fs::create_dir_all(&dir).expect("mkdir");
         let two_minutes_ago = SystemTime::now() - Duration::from_secs(120);
         let mut seeded = Vec::new();
-        // Both unlocked writers, each with one stale and one fresh temp.
-        for prefix in [
-            crate::update::UPDATE_TEMP_PREFIX,
-            crate::delivery::DELIVERY_TEMP_PREFIX,
-            crate::agents::CONFIG_TEMP_PREFIX,
+        // Each unlocked writer with one stale and one fresh temp, named the way it names them: only
+        // that of `config.toml` has a third number.
+        for (prefix, stale, fresh) in [
+            (crate::update::UPDATE_TEMP_PREFIX, "1.1", "2.2"),
+            (crate::delivery::DELIVERY_TEMP_PREFIX, "1.1", "2.2"),
+            (crate::agents::CONFIG_TEMP_PREFIX, "1.1.1", "2.2.2"),
         ] {
-            let stale = dir.join(format!("{prefix}1.1.1"));
-            let fresh = dir.join(format!("{prefix}2.2.2"));
+            let stale = dir.join(format!("{prefix}{stale}"));
+            let fresh = dir.join(format!("{prefix}{fresh}"));
             fs::write(&stale, b"stale").expect("seed stale");
             fs::write(&fresh, b"in flight").expect("seed fresh");
             // Windows needs a handle with write attributes to call SetFileTime.
