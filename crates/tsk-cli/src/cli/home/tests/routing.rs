@@ -860,8 +860,17 @@ fn a_task_that_others_wait_on_is_of_one_home() {
         let task = format!("{home}:T2");
         two.ok(None, &["status", &task, "blocked", "--on", "T1"]);
     }
-    let looks = ["status", "personal:T1", "blocked", "--on", "other:work:T1"];
-    two.ok(None, &looks);
+    // On a board of its own a machine takes that for any other text.
+    let looks = TaskStore::new(&two.home("personal").1).locked_transition(|state| {
+        let first = state.task_by_number(1).expect("T1").id;
+        let draft = crate::domain::BlockDraft {
+            on: BlockOn::Other("work:T1".into()),
+            ..Default::default()
+        };
+        let blocked = state.block(first, draft, OWNER);
+        blocked.map_err(|why| why.to_string())
+    });
+    looks.expect("blocked");
     let all = ["list", "--all-homes", "--on", "work:T1", "--format", "tsv"];
     let listed = two.ok(None, &all).stdout;
     assert!(

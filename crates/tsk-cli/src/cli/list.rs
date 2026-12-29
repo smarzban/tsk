@@ -173,8 +173,11 @@ impl OnFilter {
 impl ListInput {
     /// The same, where `--on work:T12` is T12 of the Home at work.
     pub(crate) fn on_own_task(mut self, context: &InvocationContext) -> Self {
-        let own = self.on.as_ref().map(|(_, typed)| context.own_task(typed));
-        if let Some(own) = own.map(str::to_string) {
+        let typed = self.on.as_ref().map(|(_, typed)| typed);
+        // What names no task of it stays what it was read as.
+        let own = typed.map(|typed| (typed, context.own_task(typed)));
+        let own = own.filter(|(typed, own)| typed != own);
+        if let Some(own) = own.map(|(_, own)| own.to_string()) {
             if let Ok(filter) = OnFilter::parse(&own) {
                 self.on = Some((filter, own));
             }
