@@ -189,6 +189,10 @@ fn what_is_refused_reaches_no_home() {
     ]);
     std::fs::write(&plan, steps.to_string()).expect("plan");
     let plan = plan.to_str().expect("utf-8");
+    let garden = routes.world().repository("laptop", "garden", None);
+    let garden = garden.as_str();
+    let mine = ["project", "add", "Garden", garden, "--home", "personal"];
+    routes.ok(&outside, &mine);
     let before = tree(&routes.two.state());
     routes.listen();
     let is_refused = |directory: &str, args: &[&str], code: &str| {
@@ -218,9 +222,10 @@ fn what_is_refused_reaches_no_home() {
         &[&["edit"], &mixed[..], &["--unassign"]].concat(),
         other,
     );
-    // Where it is run is no path that a person typed.
+    // Where it is run is no path that a person typed, whichever claim the other Home has to it.
     for args in [&["project", "add", "X"][..], &["project", "link", "ledger"]] {
         is_refused(ledger, &[args, &["--home", "personal"]].concat(), other);
+        is_refused(garden, &[args, &["--home", "work"]].concat(), other);
     }
     let after = ["--after", "work:T1"];
     let added = [&["add", "-t", "canary", "--home", "personal"], &after[..]].concat();

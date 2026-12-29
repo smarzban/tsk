@@ -288,7 +288,7 @@ pub fn add_help() -> CliOutput {
                 &[
                     (
                         "-p, --project <project>",
-                        "a project on the board, or an absolute path",
+                        "a project on the board, or an absolute path; on a joined device also a relative one",
                     ),
                     ("--desk", "the desk"),
                 ],

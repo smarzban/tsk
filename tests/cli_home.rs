@@ -321,6 +321,24 @@ fn a_worker_changes_only_what_is_its_own() {
     assert_eq!(joined.home().tasks().len(), 3);
 }
 
+/// With one Home a directory nearby is what its whole path is, and a name is what is on the board.
+#[test]
+fn a_project_is_named_by_a_directory_nearby() {
+    let joined = Joined::new("editor");
+    let near =
+        |path: &str, args: &[&str]| joined.at(&joined.clone, &[args, &["-p", path]].concat());
+    let add = ["add", "-t", "from nearby"];
+    for path in ["../nobodys", "nobodys", "CI/CD"] {
+        refused(&near(path, &add), "unknown-project");
+    }
+    said(&near(".", &add), &add);
+    said(&near("../app-clone", &["list"]), &["list"]);
+    let home = joined.home();
+    let added = home.tasks().last().expect("a task");
+    assert_eq!(added.title, "from nearby");
+    assert_eq!(added.scope, project(&joined.atlas));
+}
+
 /// A machine without a copy of the board has nothing to show, and nothing to make a change on.
 #[test]
 fn a_home_that_was_never_reached_is_said_and_nothing_is_saved() {

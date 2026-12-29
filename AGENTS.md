@@ -414,6 +414,7 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   has: anyone may have a project with that address, and it says nothing of a checkout of somebody else.
 - A Home is never told of a directory that another one has (`Others::objection`). `Routed::launch` is then
   `None`, for the board and quick capture too. A session gets its place from there, never from the process.
+  Only a relative path that a person typed, and `project link` without one, go by the directory of the process.
   Only a person who names both, the directory and the Home, has it told (`check_out`). `check_told` refuses
   before the first dial, for directories, files and every project of a plan.
 - An open board asks once more before it tells of its directory (`Guard`), and the picker compares the slot
