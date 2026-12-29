@@ -7,12 +7,14 @@ use uuid::Uuid;
 use crate::agents::AgentProfiles;
 use crate::cli::common;
 use crate::cli::context::InvocationContext;
+use crate::cli::home::words::split_home;
 use crate::cli::parser::{FlagAdd, TaskAddress};
 use crate::dispatch::exec::BaseChecks;
 use crate::domain::{
     normalize_thread, thread_refusal_message, Assignee, DomainState, HumanStatus, ProvenanceOrigin,
     TaskName, TaskScope,
 };
+use crate::homes::HomeName;
 
 /// A flag-add failure after parsing and before presenting an output.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -246,7 +248,7 @@ pub fn run(input: FlagAdd, context: &InvocationContext) -> Result<FlagAddResult,
     let project = input.project;
     let global = input.global;
     if let Some(home) = context.home().filter(|_| !global) {
-        home.settle(project.as_deref()).map_err(AddError::Store)?;
+        home.settle([project.as_deref()]).map_err(AddError::Store)?;
     }
     let notes = input.notes.filter(|notes| !notes.trim().is_empty());
     let thread = input.thread;
@@ -369,6 +371,31 @@ pub fn run(input: FlagAdd, context: &InvocationContext) -> Result<FlagAddResult,
         .and_then(|outcome| outcome)
 }
 
+/// The Homes that tasks in the `after` of a plan's items are said to be of, each once.
+pub(crate) fn homes_in_plan(values: &[Value]) -> Vec<HomeName> {
+    let after = values.iter().filter_map(|item| item["after"].as_array());
+    let named = after.flatten().filter_map(|task| {
+        let (home, rest) = split_home(task.as_str()?)?;
+        crate::cli::parser::parse_after(rest).ok().map(|_| home)
+    });
+    let named: std::collections::BTreeSet<HomeName> = named.collect();
+    named.into_iter().collect()
+}
+
+/// Have the tasks in the `after` of `item` that are said to be of the Home at work go without it.
+/// Any other stays, and is no task here.
+fn without_own_home(mut item: Value, context: &InvocationContext) -> Value {
+    if let Some(after) = item.get_mut("after").and_then(Value::as_array_mut) {
+        for task in after {
+            let own = task.as_str().map(|text| context.own_task(text).to_string());
+            if let Some(own) = own {
+                *task = Value::String(own);
+            }
+        }
+    }
+    item
+}
+
 /// Create every valid item from a parsed JSON plan in one durable write. An item runs after
 /// task numbers and `@ref`s to other items, so items are created once what they name exists;
 /// an item whose `@ref` failed, is unknown, or closes a loop fails with `invalid-after`.
@@ -380,7 +407,7 @@ pub fn run_plan(
     let mut valid = Vec::new();
     let mut failed = Vec::new();
     for (i, value) in values.into_iter().enumerate() {
-        match parse_plan_item(i, value) {
+        match parse_plan_item(i, without_own_home(value, context)) {
             Ok(item) => valid.push(item),
             Err(item_failure) => failed.push(item_failure),
         }
@@ -445,9 +472,7 @@ pub fn run_plan(
             None => Some(None),
         });
         let named: std::collections::BTreeSet<Option<&str>> = named.collect();
-        for project in named {
-            home.settle(project).map_err(AddError::Store)?;
-        }
+        home.settle(named).map_err(AddError::Store)?;
     }
     // Before the lock; the transaction below refuses in its own order, from what this finds.
     if valid.iter().any(|item| item.base.is_some()) {
@@ -1160,6 +1185,7 @@ mod tests {
             global: false,
             json: false,
             state_dir: None,
+            homes: Default::default(),
             file: None,
             has_item_flags: true,
             help: false,

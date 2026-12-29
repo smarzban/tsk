@@ -550,6 +550,7 @@ impl HomeLink {
         let project = match known {
             Known::Here(project) => project,
             _ if copy.you.role < Role::Editor => return Ok(()),
+            Known::Several(projects) => return Err(Known::ambiguous(&projects, &copy.state)),
             // Home hears where the clone is the next time something is added there.
             Known::Clone(project) if offline.is_some() => project,
             Known::No if offline.is_some() => {

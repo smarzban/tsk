@@ -8,7 +8,9 @@ use crate::agents::MergeMethod;
 use crate::cli::args::ArgCursor;
 use crate::cli::common;
 use crate::cli::context::InvocationContext;
-use crate::cli::parser::{parse_task_address, TaskAddress};
+use crate::cli::home::words::HomeWords;
+use crate::cli::home::HomeSession;
+use crate::cli::parser::TaskAddress;
 use crate::cli::runner::what_is_approved;
 use crate::cli::status::launch_released_after_done;
 use crate::dispatch::exec::{home_router, way_of};
@@ -49,6 +51,8 @@ pub struct FlagApprove {
     /// `--confirm`: the digest of what the owner read before.
     pub confirm: Option<String>,
     pub state_dir: Option<PathBuf>,
+    /// Which Home it is for, as far as it says.
+    pub homes: HomeWords,
     pub help: bool,
 }
 
@@ -61,6 +65,9 @@ pub fn parse(args: &[String]) -> Result<FlagApprove, String> {
     'next: while let Some(word) = cursor.peek() {
         if let Some(dir) = cursor.take_state_dir()? {
             parsed.state_dir = Some(dir);
+            continue;
+        }
+        if cursor.take_home()? {
             continue;
         }
         if let Some(digest) = cursor.take_value_flag("--confirm")? {
@@ -89,13 +96,14 @@ pub fn parse(args: &[String]) -> Result<FlagApprove, String> {
                 return Err(format!("unknown approve argument {flag}"));
             }
             task => {
-                if parsed.task.replace(parse_task_address(task)?).is_some() {
+                if parsed.task.replace(cursor.task(task)?).is_some() {
                     return Err("approve takes one task".into());
                 }
             }
         }
         cursor.advance();
     }
+    parsed.homes = cursor.homes;
     if parsed.help {
         return Ok(parsed);
     }
@@ -293,7 +301,7 @@ pub fn run(
     {
         // Nobody is asked on Home. A digest that is given there still has to be the right one.
         if home.is_some() || confirm.is_some() {
-            ask(&draft.shown(&board), confirm, stdin)?;
+            ask(&draft.shown(&board, home), confirm, stdin)?;
         }
         if let Some(home) = home {
             // They may have taken their time.
@@ -355,14 +363,17 @@ pub fn run(
 fn owner_key(context: &InvocationContext, state_dir: &Path) -> Result<OwnerKey, ApproveError> {
     let key = context.owner_key(Some(state_dir.to_path_buf()));
     let key = key.map_err(|error| ApproveError::Store(error.to_string()))?;
-    key.ok_or_else(no_key)
-}
-
-fn no_key() -> ApproveError {
-    refused(
-        "no-key",
-        "you have no key on this machine; tsk approve --key makes one, for tsk runner trust on each runner",
-    )
+    // A key of another Home may be here, and is none for this one.
+    let called = context.home().and_then(HomeSession::called);
+    let (for_it, flag) = called.map_or_else(Default::default, |home| {
+        (format!(" for the Home {home}"), format!(" --home {home}"))
+    });
+    key.ok_or_else(|| {
+        refused(
+            "no-key",
+            format!("you have no key{for_it} on this machine; tsk approve --key{flag} makes one, for tsk runner trust on each runner"),
+        )
+    })
 }
 
 /// The commit that the base of `task` is at on its runner. `None` when the runner cannot say, and
@@ -498,11 +509,16 @@ impl Draft {
     }
 
     /// All that is signed, for the owner to read. What `board` calls the project and the machine
-    /// stands beside what the approval names them by.
-    fn shown(&self, board: &DomainState) -> Shown {
+    /// stands beside what the approval names them by. It begins with the Home that `home` is a link
+    /// to: what they call it, and the id that it proved as it let this machine in. The digest is of
+    /// that too, so a yes to one Home is none to another with the same task.
+    fn shown(&self, board: &DomainState, home: Option<&HomeSession>) -> Shown {
         let manifest = &self.manifest;
         let project = &manifest.project_id;
         let mut lines = vec![format!("This is what you sign for {}:", self.name)];
+        if let Some(home) = home {
+            lines.push(format!("Home: {} ({})", home.title(), home.home_id()));
+        }
         lines.push(format!(
             "Machine: {} ({})",
             self.machine, manifest.runner_device_id

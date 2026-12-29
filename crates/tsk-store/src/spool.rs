@@ -631,6 +631,12 @@ pub fn read_spool(state_dir: &Path) -> io::Result<Option<Spool>> {
     with_spool_lock(state_dir, || Spool::read(state_dir))
 }
 
+/// The copy of `link` in `state_dir`, and nothing else that is there. It takes no lock: whoever only
+/// looks which Home has a project waits for no command that works with that one.
+pub fn read_mirror(state_dir: &Path, link: &Link) -> io::Result<Option<Mirror>> {
+    Ok(Mirror::stored(state_dir)?.filter(|mirror| mirror.link == *link))
+}
+
 /// What `state_dir` holds, with every change that was made there for another link. `None` when it
 /// belongs to no board.
 pub fn read_all_waiting(state_dir: &Path) -> io::Result<Option<(Spool, Vec<SetAside>)>> {

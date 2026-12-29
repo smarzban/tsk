@@ -9,7 +9,7 @@ use std::time::Instant;
 use uuid::Uuid;
 
 use super::offline::Keeper;
-use super::testing::{route, temp_dir, Cut, TestHome};
+use super::testing::{temp_dir, Cut, TestHome};
 use super::*;
 use crate::cli::serve::link::serve;
 use crate::cli::serve::rpc::change::{
@@ -109,7 +109,7 @@ impl World {
             tried.set(tried.get() + 1);
             let way = way.map(TestHome::opened);
             (
-                route(),
+                self.way.route(),
                 way.map_err(|(code, why)| HomeError::refused(code, why)),
             )
         });
@@ -981,7 +981,7 @@ fn a_way_that_leads_elsewhere_hides_no_revoke() {
         crate::cli::serve::revoke(&world.home, "laptop").expect("revoked");
         let way = world.way.clone();
         let dial = move |own: &HomeCredentials, bell| {
-            let mut ways = vec![(route(), elsewhere(code)), (route(), Ok(way.opened()))];
+            let mut ways = vec![(way.route(), elsewhere(code)), (way.route(), Ok(way.opened()))];
             if home_first {
                 ways.reverse();
             }
@@ -1346,6 +1346,7 @@ fn broken_names_hold_nothing_up() {
 }
 
 mod replay;
+mod routing;
 mod settle;
 
 /// The owner said yes to one text, and the task became another while that was on its way. Whoever runs

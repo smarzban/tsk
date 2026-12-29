@@ -277,7 +277,7 @@ fn check_out(
             Checkout::OfNew(title) => (None, Some(title.to_string()), true),
         };
         let project = home
-            .check_out(&place, project, title, new)
+            .check_out(&place, path.is_some(), project, title, new)
             .map_err(ProjectCheckoutError::Store)?;
         return Ok(done(&home.state(), &project));
     }

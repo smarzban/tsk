@@ -199,7 +199,7 @@ pub(super) enum Which {
 }
 
 /// [`join_as`], without a name.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(super) fn join(
     route: &Route,
     replace: bool,

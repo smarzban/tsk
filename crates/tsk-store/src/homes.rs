@@ -190,12 +190,14 @@ impl Registry {
         self.homes.iter().find(|home| home.name.as_str() == name)
     }
 
-    fn names(&self) -> String {
+    /// What they are called, for people.
+    pub fn names(&self) -> String {
         let names: Vec<&str> = self.homes.iter().map(|home| home.name.as_str()).collect();
         names.join(", ")
     }
 
-    fn unknown(&self, name: &str) -> HomesError {
+    /// Why nothing is found by `name`.
+    pub fn unknown(&self, name: &str) -> HomesError {
         let name = crate::text::terminal_text(name);
         let names = self.names();
         refused(
@@ -422,8 +424,8 @@ impl ClientRoot {
     }
 
     /// The Home to work with: the one that `pin` names, else the only one. `None` when this machine
-    /// has joined none. Which of several it is, is never guessed, nor is it the default one yet: a
-    /// new task would tell that Home of a repository that belongs to another.
+    /// has joined none. Which of several it is, is never guessed here: that takes what each of them
+    /// knows of the directory that a command is given in.
     pub fn resolve(&self, pin: Option<&str>) -> Result<Option<ResolvedHome>, HomesError> {
         let not_here = |name: &str, why: &str| {
             let name = crate::text::terminal_text(name);

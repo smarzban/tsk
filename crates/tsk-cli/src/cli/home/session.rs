@@ -10,18 +10,21 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::offline::{needs_home, Keeper, Kept};
-use super::place::{is_path, Known, Place};
+use super::place::{is_path, Known, Launch, Place};
+use super::route::{By, Others, Routed};
 use super::translate::{translate, Untranslated};
 use super::{joined, name_of, Client, Failure, HomeBoard, HomeError, ANSWER};
 use crate::cli::serve::rpc::change::{Change, Changes, NewCheckout};
 use crate::cli::serve::rpc::view::ReleasedView;
 use crate::cli::serve::rpc::{BoardState, CheckBase, BOARD_CHANGED};
-use crate::context::snapshot_from_env;
 use crate::device::Role;
 use crate::devices::HomeCredentials;
 use crate::dispatch::exec::BaseWord;
 use crate::domain::{DomainState, EnvId, TaskScope, OWNER};
-use crate::scope::{remote_project_key, resolve_permissive_project_path, ProjectResolveError};
+use crate::homes::HomeName;
+use crate::scope::{
+    expand_home, remote_project_key, resolve_permissive_project_path, ProjectResolveError,
+};
 use crate::transport::{Handler, Peer, RpcError};
 
 /// How long a watch waits before it looks for a Home that went away again.
@@ -109,8 +112,17 @@ pub(crate) struct HomeSession {
     board: RefCell<HomeBoard>,
     /// What to say beside what the command says.
     notes: RefCell<Vec<String>>,
-    /// Where the command was given. `None` when nothing there can be a project.
-    place: Option<Here>,
+    /// What it is called on this machine, when it has a name.
+    called: Option<HomeName>,
+    /// Somebody said `--home` for this very command.
+    is_flagged: bool,
+    /// Where the command was given. `None` when nothing there can be a project, or when that is
+    /// none of this Home's business.
+    launch: Option<Launch>,
+    /// Why it is not told of that.
+    withheld: Option<String>,
+    /// Whose directories it is never told of.
+    others: Others,
     setback: RefCell<Option<Setback>>,
     released: RefCell<Vec<ReleasedView>>,
     /// Whether this link is told when the board changes.
@@ -118,11 +130,6 @@ pub(crate) struct HomeSession {
     dial: OpenLink,
     /// [`ANSWER`], but for tests.
     patience: Duration,
-}
-
-struct Here {
-    place: Place,
-    in_git: bool,
 }
 
 impl HomeSession {
@@ -176,13 +183,39 @@ impl HomeSession {
             client: RefCell::new(client),
             board: RefCell::new(board),
             notes: RefCell::new(notes),
-            place: here(),
+            called: None,
+            is_flagged: false,
+            launch: None,
+            withheld: None,
+            others: Others::default(),
             setback: RefCell::default(),
             released: RefCell::default(),
             watches: Cell::new(false),
             dial,
             patience: ANSWER,
         })
+    }
+
+    /// For the one command that `routed` is for.
+    pub(super) fn for_command(self, routed: Routed) -> Self {
+        Self {
+            called: routed.home.name,
+            is_flagged: routed.by == By::Flag,
+            launch: routed.launch,
+            withheld: routed.withheld,
+            others: routed.others,
+            ..self
+        }
+    }
+
+    /// What this Home is called on this machine, when it has a name.
+    pub(crate) fn called(&self) -> Option<&HomeName> {
+        self.called.as_ref()
+    }
+
+    /// What people call it here: that name, else the host it is on.
+    pub(crate) fn title(&self) -> &str {
+        self.called.as_ref().map_or(&self.name, HomeName::as_str)
     }
 
     /// The Home it began with.
@@ -371,13 +404,34 @@ impl HomeSession {
 
     /// Where the command was given.
     pub(crate) fn scope(&self, board: &DomainState) -> TaskScope {
-        let Some(here) = &self.place else {
+        let machine = self.machine();
+        let Some(launch) = &self.launch else {
+            self.note_withheld();
             return TaskScope::Global;
         };
-        let known = here.place.known(board, &self.machine());
-        match here.in_git || known != Known::No {
-            true => here.place.scope(board, &self.machine()),
-            false => TaskScope::Global,
+        if let Known::Several(projects) = launch.place.known(board, &machine) {
+            let why = Known::ambiguous(&projects, board);
+            self.note_once(format!("{} with -p", why.message()));
+        }
+        let project = launch.project(board, &machine);
+        project.map_or(TaskScope::Global, |path| TaskScope::Project { path })
+    }
+
+    /// Say that the command goes by the desk, and why.
+    fn note_withheld(&self) {
+        if let Some(why) = &self.withheld {
+            let home = self.title();
+            self.note_once(format!(
+                "{why}, so {home} is not told of it; this is the desk there"
+            ));
+        }
+    }
+
+    /// A scope is asked for more than once in a command.
+    fn note_once(&self, note: String) {
+        let mut notes = self.notes.borrow_mut();
+        if !notes.contains(&note) {
+            notes.push(note);
         }
     }
 
@@ -403,44 +457,95 @@ impl HomeSession {
         }
     }
 
-    /// Have Home know the project that a new task goes to, when that is a directory of this
-    /// machine: `token`, or where the command was given. Home finds it by where it is, then by
-    /// what it is a clone of, and makes one of it last.
-    pub(crate) fn settle(&self, token: Option<&str>) -> Result<(), String> {
-        let place = match token {
-            Some(token) if is_path(token) => Place::named(token),
-            Some(_) => None,
-            None => {
-                let here = self.place.as_ref().filter(|here| here.in_git);
-                here.map(|here| here.place.clone())
-            }
-        };
-        let may = self.board.borrow().you.role >= Role::Editor;
-        let Some(place) = place.filter(|_| may) else {
-            return Ok(());
-        };
-        let known = place.known(&self.board.borrow().state, &self.machine());
-        if matches!(known, Known::Here(_)) {
+    /// Have Home know the projects that new tasks go to, where that is a directory of this machine:
+    /// one that a token names, or for `None` where the command was given. Home finds it by where it
+    /// is, then by what it is a clone of, and makes one of it last. It is told of none when one of
+    /// them is not for it.
+    pub(crate) fn settle<'a>(
+        &self,
+        tokens: impl IntoIterator<Item = Option<&'a str>>,
+    ) -> Result<(), String> {
+        let (board, machine) = (self.state(), self.machine());
+        let is_known = |place: &Place| matches!(place.known(&board, &machine), Known::Here(_));
+        let mut places = Vec::new();
+        for token in tokens {
+            let place = match token {
+                Some(token) if is_path(token) => {
+                    let named = Place::named(token);
+                    let place = named.clone().unwrap_or_else(|| Place {
+                        path: expand_home(token),
+                        origin: None,
+                    });
+                    self.may_tell(&place).map_err(|why| self.fail(why))?;
+                    named
+                }
+                Some(_) => None,
+                None => {
+                    let launch = self.launch.as_ref().filter(|launch| launch.in_git);
+                    launch.map(|launch| launch.place.clone())
+                }
+            };
+            places.extend(place.filter(|place| !is_known(place)));
+        }
+        if self.board.borrow().you.role < Role::Editor {
             return Ok(());
         }
-        if self.is_offline() {
-            return match known {
-                // Home hears where the clone is the next time something is added there.
-                Known::Clone(_) => Ok(()),
-                _ => Err(self.fail(needs_home(&format!(
+        for place in &places {
+            if let Known::Several(projects) = place.known(&board, &machine) {
+                return Err(self.fail(Known::ambiguous(&projects, &board)));
+            }
+        }
+        for place in places {
+            // Two of them may be the same one, which it knows by now.
+            let known = place.known(&self.board.borrow().state, &machine);
+            if matches!(known, Known::Here(_)) {
+                continue;
+            }
+            if !self.is_offline() {
+                let title = Some(place.name().to_string());
+                self.tell(&place, None, title, false)?;
+                continue;
+            }
+            // Home hears where a clone is the next time something is added there.
+            if known == Known::No {
+                return Err(self.fail(needs_home(&format!(
                     "the first task of {}, a directory Home does not know,",
                     place.path
-                )))),
-            };
+                ))));
+            }
         }
-        let title = Some(place.name().to_string());
-        self.check_out(&place, None, title, false).map(drop)
+        Ok(())
+    }
+
+    /// Whether Home may hear of `place`: it has it already, or no other Home of this machine does.
+    fn may_tell(&self, place: &Place) -> Result<(), Failure> {
+        let known = place.known(&self.board.borrow().state, &self.machine());
+        match known {
+            Known::No => self.others.check(place),
+            _ => Ok(()),
+        }
+    }
+
+    /// [`Self::tell`], for a person who says what `place` is. One that another Home has goes only to
+    /// a Home that they name with `--home`, and only by the path they give it (`is_said`).
+    pub(crate) fn check_out(
+        &self,
+        place: &Place,
+        is_said: bool,
+        project: Option<String>,
+        title: Option<String>,
+        new: bool,
+    ) -> Result<String, String> {
+        if !(is_said && self.is_flagged) {
+            self.may_tell(place).map_err(|why| self.fail(why))?;
+        }
+        self.tell(place, project, title, new)
     }
 
     /// Tell Home that `place` is a checkout of `project`. Without one Home finds it, or makes one
     /// that is called something like `title`: with `new` it only makes one, by that very name.
     /// Gives back the project's key.
-    pub(crate) fn check_out(
+    fn tell(
         &self,
         place: &Place,
         project: Option<String>,
@@ -648,22 +753,6 @@ impl From<Untranslated> for Setback {
             }),
         }
     }
-}
-
-/// Where this process was started, as its environment and directory say.
-fn here() -> Option<Here> {
-    let directory = snapshot_from_env().this_repo?;
-    if let Some(place) = Place::of_repository(&directory) {
-        return Some(Here {
-            place,
-            in_git: true,
-        });
-    }
-    let place = Place::named(&directory.to_string_lossy())?;
-    Some(Here {
-        place,
-        in_git: false,
-    })
 }
 
 /// Who a command says makes its changes. Home adds which device it is on.
