@@ -405,8 +405,9 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   nothing: a command in a repository of another Home would tell the default one of it.
 - Every change to the Homes goes through `ClientRoot::locked`. It writes `homes/pending.json` first, and
   replaces `home.json` in one step. That file alone says which Homes there are: `settle` finishes or takes
-  back what was noted by it. Without the note nothing of a Home is ever removed, and nothing at all while
-  `home.json` is missing or of a newer tsk.
+  back what was noted by it. Without the note nothing of a Home is ever removed. With it a slot goes only
+  when it was never listed, or once its own `home.json` is gone or the list leaves it out. Nothing goes
+  while `home.json` is of a newer tsk.
 - A Home that goes (`forget`, or `--replace` by another one) loses its `home.json` first, while its send,
   spool and key locks are held. Whoever waits for those then finds no Home, and keeps nothing there that
   would be deleted. For the same reason `OwnerKey::read_or_make_of` never makes the directory again.

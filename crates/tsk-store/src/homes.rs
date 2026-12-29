@@ -939,8 +939,10 @@ impl LockedRoot<'_> {
             Change::Name { .. } => return Ok(()),
             Change::Join { slot } if lists(slot) => {}
             Change::Join { slot } => self.remove_slot(slot)?,
-            // It never began, and changes may have been made since. Once it is off the list it did.
+            // It never began, and changes may have been made since.
             Change::Forget { slot } if lists(slot) && !self.is_closed(slot) => {}
+            // Nor does anything say that it did. A list without that Home would: it is closed before.
+            Change::Forget { slot } if registry.is_none() && !self.is_closed(slot) => return Ok(()),
             Change::Forget { slot } => {
                 if lists(slot) {
                     self.unlist(slot)?;

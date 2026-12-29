@@ -992,6 +992,27 @@ fn a_copy_is_never_removed_without_the_list_that_leaves_it_out() {
     }
 }
 
+/// The same for a Home that was about to be forgotten, and was not yet.
+#[test]
+fn a_home_is_never_removed_for_a_forget_that_did_not_begin() {
+    let (dir, _, office) = two_homes();
+    let root = ClientRoot::new(&dir.0);
+    let slot = root.slot_dir(slot_of(&dir, "work").slot);
+    cut_after(0, || locked(&dir, |homes| homes.forget("work")))
+        .0
+        .expect("cut");
+    enqueue_one(&slot, &office, "after the crash").expect("write");
+    let had = files(&slot);
+    let list = fs::read(dir.0.join(HOME_FILE)).expect("read");
+    fs::remove_file(dir.0.join(HOME_FILE)).expect("remove");
+    for _ in 0..2 {
+        assert!(root.paired().is_err());
+        assert_eq!(files(&slot), had);
+    }
+    fs::write(dir.0.join(HOME_FILE), list).expect("write");
+    assert_eq!(kept(&dir)[&Some("work".into())], had);
+}
+
 /// A newer tsk may list what this one has not heard of.
 #[test]
 fn a_list_of_a_newer_tsk_has_nothing_removed() {
