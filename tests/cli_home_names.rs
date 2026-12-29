@@ -280,7 +280,7 @@ fn what_waited_without_home_gets_there_after_it_got_a_name() {
     // It is still there without Home, by the name it was given.
     assert!(two.ok(&["list", &handle]).contains("made on a train"));
     let waits = two.refused(&["home", "forget", "personal"], "changes-waiting");
-    assert!(waits.contains("TSK_HOME=personal"), "{waits}");
+    assert!(waits.contains("tsk sync --home personal"), "{waits}");
     two.homes.0.reachable(true);
     let sent = two.ok(&["sync"]);
     assert!(sent.contains(&format!("{handle} is T2")), "{sent}");

@@ -1,7 +1,7 @@
 //! Output and help for `tsk sync`.
 
 use super::error::usage_error;
-use super::help::{exit_line, group, help, lines, HelpDoc, SYNC_USAGE};
+use super::help::{exit_line, group, help, home_refusals, lines, HelpDoc, HOME_OPTION, SYNC_USAGE};
 use super::quiet;
 use crate::cli::home::sync::{About, Report, Standing, Waiting};
 use crate::cli::CliOutput;
@@ -169,6 +169,8 @@ pub fn sync_help() -> CliOutput {
                 "Options",
                 &[
                     ("--json", "print the result as JSON"),
+                    HOME_OPTION,
+                    ("--all-homes", "every Home of this machine, except with resolve; with --json one {home, result or error} for each"),
                     ("--state-dir <dir>", "use another state directory"),
                 ],
             ),
@@ -177,14 +179,14 @@ pub fn sync_help() -> CliOutput {
             "tsk sync".into(),
             "tsk sync status --json".into(),
             "tsk sync resolve 3 --keep-mine".into(),
+            "tsk sync --all-homes".into(),
         ],
         refusals: vec![
             "not-joined: this machine works on a board of its own".into(),
             "unknown-change: no change with that number waits".into(),
             "not-stopped: Home has not refused that change".into(),
             "task-deleted: its task is gone, and is not brought back".into(),
-            "cannot-keep-mine: it would say something else by now".into(),
-        ],
+            "cannot-keep-mine: it would say something else by now".into(), home_refusals()],
         exit: exit_line(
             "nothing is left to settle",
             Some("refused, or a change is stuck or Home is out of reach"),

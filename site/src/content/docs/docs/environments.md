@@ -124,14 +124,27 @@ One machine can be a device of more than one Home, such as your own board and th
    tsk join https://office.example.ts.net:18443 --home work
    ```
 
-3. Say which Home a command or a board is for:
+3. Work as before. In a repository that one of them has, a command goes to that Home. Elsewhere, name it:
 
    ```sh
-   TSK_HOME=work tsk list
+   tsk list work:T12
+   tsk add -t "Buy milk" --home personal
    ```
 
-- With several Homes and no `TSK_HOME`, a command refuses with `home-required`. It never picks one. With one Home, nothing changes.
-- A `TSK_HOME` that names no Home here refuses with `unknown-home`, also on a machine with a board of its own.
+4. Choose the Home for commands outside of repositories, if you want one:
+
+   ```sh
+   tsk home default personal
+   ```
+
+- A repository that no Home has goes to none of them, also not to the default. Add its first task with `--home work`, and `work` has it from then on.
+- When tsk cannot tell, it refuses and changes nothing. [Which Home](/docs/cli/#which-home) has the order, and every code.
+- A Home never hears of a repository that is another one's. `tsk add --home personal` in a repository of `work` adds to the personal desk.
+- `tsk list --all-homes` lists them all, and `tsk sync --all-homes` sends what waits for each.
+- [Quick capture](/docs/capture/#in-the-terminal) goes by the same order, and asks when it cannot tell.
+- The board shows one Home. Open it with `TSK_HOME=work tsk`.
+- An approval is for one Home: `tsk approve work:T12`.
+- `TSK_HOME=work` holds for every command it is set for. A name that is not here refuses with `unknown-home`, also on a machine with a board of its own.
 - `tsk join` goes by `TSK_HOME` too, for a Home that is here already. Only `--home` pairs a new one.
 - `tsk join --home work --replace` with another Home starts afresh: it gets no copy and no approval key of the one before. It refuses while changes wait.
 - Settings in `config.toml` belong to the machine, and hold for the boards of all its Homes.
@@ -276,7 +289,7 @@ Codes and JSON: [`tsk sync`](/docs/cli/#sync).
 | CLI | `tsk add -t "Fix login timeout" --env devbox`, `tsk edit T12 --env devbox`, `tsk edit T12 --clear-env` |
 
 - Without a choice, a task runs where its project is. A project on Home and on `devbox` runs on Home.
-- The board knows a new device by name once `tsk list` or the board has run there. A `read-only` device runs nothing, so it has no name to choose.
+- The board knows a new device by name once it has joined. A `read-only` device runs nothing, so it has no name to choose.
 - A task with a dispatch that is not cleaned up stays where its agent is. Clean it up before you move it.
 
 Starting the task launches its agent on that machine, once you set up a runner there and approve the launch: [on another machine](/docs/dispatch/#on-another-machine).
@@ -292,6 +305,6 @@ Starting the task launches its agent on that machine, once you set up a runner t
 | `unreachable` | Check that `tsk serve` runs on Home. Over ssh, run the same `ssh` yourself: it must log in without asking |
 | `not-secure`, `redirected` | Something else answers at that address. tsk sends it nothing |
 | `wrong-home` | Another Home answers there. `--home <name>` pairs it [beside the first](#several-homes), and `--replace` leaves the first one for it |
-| `home-required` | This machine has [several Homes](#several-homes). Set `TSK_HOME` |
+| `home-required`, `unknown-home`, `ambiguous-home` | This machine has [several Homes](#several-homes). Name one with `--home` |
 | `revoked`, `board-restored` | Pair the device again with `--replace` |
 | `protocol-mismatch` | Update the older tsk |

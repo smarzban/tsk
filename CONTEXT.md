@@ -117,7 +117,10 @@ this file names things.
 - **Home**: the machine that has the board and offers it to paired devices with `tsk serve`.
 - **named Home**: a Home that a device calls by a name, so that it can have others beside it. Each has
   a **slot**, a directory of its own that keeps its place when the name changes.
-- **default Home**: the named Home that is noted as such. No command goes by it yet.
+- **default Home**: the named Home for commands that name none and are given outside of repositories. It
+  never stands in for a repository that no Home has.
+- **route**: how the Home of a command is found, by its words, `TSK_HOME`, the directory, or the default
+  Home. It reads the mirrors that are kept here and asks nobody.
 - **device**: a machine paired with a Home. `tsk` there works on Home's board and keeps no store of its
   own. Home knows it by an id, a name and a role, and keeps only the digest of its token. One that is
   not read-only is an environment of the board, too.

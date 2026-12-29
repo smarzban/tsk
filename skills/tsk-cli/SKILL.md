@@ -7,9 +7,9 @@ version: 1.10.0
 # tsk: the user's task board
 
 Tasks have a status (`open` · `ready` · `started` · `blocked` · `review` · `done`) and live on the
-**desk** or in a **project** (a Git repo). Never open the TUI: use the CLI. Address a task as
-`T12`. The commands below are exact: run `tsk help <command>` only for a flag you do not see
-here. If `tsk --version` fails, give the user https://gettsk.sh/docs/install.md and stop.
+**desk** or in a **project** (a Git repo). Never open the TUI. Address a task as
+`T12`. The commands below are exact: run `tsk help <command>` only for a flag not here. If
+`tsk --version` fails, give the user https://gettsk.sh/docs/install.md and stop.
 
 ## Workflow
 
@@ -33,7 +33,7 @@ agent). `tsk checks T12 set 1=passed 2=failed` only on a review that is on you.
 ## Rules
 
 1. **Human status is the user's.** Set `review` when done, `done` only when the user says so:
-   it also starts the ready tasks that wait on it.
+   it also starts ready tasks waiting on it.
 2. **Read JSON, not presentation.** Always add `--json` to `tsk list`. Prefer `--compact`, or
    `--fields number,title,status,block.why`. Add `--json` to writes and read the receipt.
 3. **Never blind-retry** `reply`, `dispatch`, `edit --append-notes`, `steps add|toggle|remove`.
@@ -75,11 +75,12 @@ Many rows: `--format tsv` (no `--json`), `--limit`, `--offset`. Wait with these 
 | 2 | usage error, nothing saved | fix the command; read its `hint:` |
 | 3 | store error, write indeterminate | `tsk list --all --json`; redo what is missing |
 
-A refusal starts with a stable code (`tsk status: unknown-task: …`): branch on it.
+A refusal starts with a code (`tsk status: unknown-task: …`): branch on it.
 
-On a paired device `tsk` uses its Home's board. `home-only`, `role-refused`: go on without
-it. `1 change to be sent`: saved, never repeat it. `L-a3f2`: a task with no number yet.
+On a paired device `tsk` uses its Home's board. `home-only`, `role-refused`: skip it.
+`1 change to be sent`: saved, never repeat it. `L-a3f2`: no number yet.
 `no-answer`: read before retry. `home-unreachable`, `revoked`, a conflict: tell the user.
+`home-required`, `unknown-home`: ask which `--home`.
 
 ## Dispatch and cleanup
 

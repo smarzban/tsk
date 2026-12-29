@@ -1061,7 +1061,7 @@ fn still_waits(name: &str, dir: &Path, unsent: &Unsent) -> HomesError {
             counted(changes)
         ),
         Ok(changes) => format!(
-            "{} not sent yet; tsk sync with {HOME_ENV}={name} sends what waits",
+            "{} not sent yet; tsk sync --home {name} sends what waits",
             counted(changes)
         ),
         Err(why) => format!("{file} cannot be read ({why}); move it away first"),

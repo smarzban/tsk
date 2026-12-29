@@ -68,14 +68,14 @@ fn listed(home: &Listed) -> String {
 pub fn home_help() -> CliOutput {
     help(HelpDoc {
         usage: lines(HOME_USAGE),
-        purpose: format!("Name the Homes this machine is paired with, and list or forget them. tsk join --home adds one. With more than one, {HOME_ENV}=<name> says which a command is for."),
+        purpose: format!("Name the Homes this machine is paired with, and list or forget them. tsk join --home adds one. With more than one, a command goes to the Home that has its directory, or that --home <name>, work:T12 or {HOME_ENV}=<name> says."),
         groups: vec![
             group(
                 "Actions",
                 &[
                     ("list", "every Home, what it calls this machine, and what waits for it"),
                     ("name", "name the one Home that has no name yet"),
-                    ("default", "note one as the default; no command goes by it yet"),
+                    ("default", "the Home for commands outside of Git repositories that name none"),
                     ("rename", "call one something else"),
                     (
                         "forget",
