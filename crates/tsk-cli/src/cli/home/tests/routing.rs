@@ -573,10 +573,8 @@ fn a_home_never_hears_of_a_directory_that_is_another_ones() {
         &["project", "title", here, "x"][..],
         &["project", "archive", here],
     ] {
-        for home in ["work"] {
-            two.run(from, Some(home), args, "");
-            assert!(!two.way("work").heard().contains(CANARY), "{args:?}");
-        }
+        two.run(from, Some("work"), args, "");
+        assert!(!two.way("work").heard().contains(CANARY), "{args:?}");
     }
     let added = two.state("work");
     let desk = added

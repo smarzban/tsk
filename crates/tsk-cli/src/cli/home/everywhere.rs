@@ -67,10 +67,7 @@ fn homes(root: &ClientRoot, pin: Option<&str>) -> Result<Vec<Asked>, HomeError> 
 }
 
 /// What `ask` makes of each of `homes`, in their order.
-fn each<T: Send>(homes: &[T], ask: impl Fn(&T) -> OfHome + Sync) -> Vec<OfHome>
-where
-    T: Sync,
-{
+fn each<T: Sync>(homes: &[T], ask: impl Fn(&T) -> OfHome + Sync) -> Vec<OfHome> {
     let (next, answers) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
     std::thread::scope(|scope| {
         for _ in 0..AT_ONCE.min(homes.len()) {

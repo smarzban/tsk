@@ -195,7 +195,7 @@ pub fn run(
         let name = joined.name.as_ref().map(HomeName::as_str);
         let home = ClientRoot::new(&state_dir).resolve(name);
         joined.no_copy = match home {
-            Ok(Some(home)) => first_copy(&home, |own, deaf| Client::open(own, deaf)).err(),
+            Ok(Some(home)) => first_copy(&home, Client::open).err(),
             Ok(None) => Some("this machine left it meanwhile".into()),
             Err(error) => Some(HomeError::from(error).message().into()),
         };

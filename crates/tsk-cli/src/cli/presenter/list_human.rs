@@ -182,9 +182,8 @@ fn list_human(result: &ListResult, home: &str, terminal_width: Option<usize>) ->
                     terminal_text(labels.get(&row.project).expect("label for displayed scope"));
                 append_row(
                     &mut output,
-                    home,
                     row,
-                    " ",
+                    (" ", home),
                     output_width,
                     true,
                     true,
@@ -251,9 +250,8 @@ fn append_arranged_groups(
             });
             append_row(
                 output,
-                home,
                 row,
-                "    ",
+                ("    ", home),
                 output_width,
                 group != GroupBy::Thread,
                 group != GroupBy::Assignee,
@@ -304,9 +302,8 @@ fn append_rows(
     for row in rows {
         append_row(
             output,
-            home,
             row,
-            indent,
+            (indent, home),
             output_width,
             include_thread,
             include_thread,
@@ -326,12 +323,11 @@ fn after_text(link: &AfterLink) -> String {
 
 /// One task row. `include_assignee` paints `@assignee` and `⎇ base`; `due` shows when either
 /// flag does. Both flags drop out for a direct listing (detail blocks carry them) and each
-/// drops out for the dimension a group names.
+/// drops out for the dimension a group names. `home` stands before the number, or is empty.
 fn append_row(
     output: &mut String,
-    home: &str,
     row: &ListRow,
-    indent: &str,
+    (indent, home): (&str, &str),
     output_width: usize,
     include_thread: bool,
     include_assignee: bool,
