@@ -751,6 +751,10 @@ fn a_refused_command_sends_nothing_that_waits() {
     let ours = two.repository("ours", None);
     two.give("personal", &ours);
     let here = ours.to_str().expect("utf-8");
+    two.ok(None, &["approve", "--key", "--home", "work"]);
+    let key = two.slot("work").join("owner-key.json");
+    let aside = two.root.join("aside.json");
+    std::fs::rename(&key, &aside).expect("move");
     two.way("work").go_away();
     two.ok(None, &["add", "-t", "waits", "--home", "work", "--desk"]);
     two.way("work").come_back();
@@ -784,6 +788,15 @@ fn a_refused_command_sends_nothing_that_waits() {
     assert!(!two.way("work").heard().contains(CANARY));
     let agent = two.run_as("claude", None, None, &["approve", "work:T1"]);
     assert!(agent.stderr.contains(": owner-only: "), "{agent:?}");
+    assert_eq!(outbox(), before);
+    // A role is for as long as the device is paired, so the kept board is right about it.
+    std::fs::rename(&aside, &key).expect("move back");
+    let mirror = two.slot("work").join("mirror.json");
+    let kept = std::fs::read_to_string(&mirror).expect("read");
+    let editor = kept.replace("\"role\\\":\\\"owner", "\"role\\\":\\\"editor");
+    assert_ne!(editor, kept);
+    std::fs::write(&mirror, editor).expect("write");
+    two.refused(None, None, &["approve", "work:T1"], "role-refused");
     assert_eq!(outbox(), before);
 }
 

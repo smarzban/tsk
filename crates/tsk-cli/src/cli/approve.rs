@@ -273,6 +273,11 @@ pub(crate) fn check_here(
     if input.task.is_none() {
         return Ok(());
     }
+    if input.what != What::Withdraw {
+        let key = OwnerKey::read(&home.home_dir);
+        let key = key.map_err(|error| ApproveError::Store(error.to_string()))?;
+        key.ok_or_else(|| no_key(home.name.as_ref()))?;
+    }
     // A device has one role for as long as it is paired, so the kept copy is right about it. With
     // none the Home says so itself.
     let role = copy_of(home).ok().map(|board| board.you.role);
@@ -282,11 +287,6 @@ pub(crate) fn check_here(
             role.key()
         );
         return Err(refused("role-refused", why));
-    }
-    if input.what != What::Withdraw {
-        let key = OwnerKey::read(&home.home_dir);
-        let key = key.map_err(|error| ApproveError::Store(error.to_string()))?;
-        key.ok_or_else(|| no_key(home.name.as_ref()))?;
     }
     Ok(())
 }
