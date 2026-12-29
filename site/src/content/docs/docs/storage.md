@@ -58,7 +58,8 @@ Only your own user can read these files, and they are never in a backup. On Wind
 | File | On | Contains |
 | --- | --- | --- |
 | `devices.json`, `pairing.json` | Home | The paired devices with their roles, and the digest of an open code. Never a device's secret or the code itself |
-| `home.json` | A device | Its Home, and the secret that lets it in. With this file, `tsk` works on Home's board |
+| `home.json` | A device | Its Home, and the secret that lets it in. With this file, `tsk` works on Home's board. When its [Homes have names](/docs/environments/#several-homes), only the list of them |
+| `homes/` | A device | One folder for each Home that has a name, with that Home's own `home.json`, copy, waiting changes, and key. Never delete it by hand: [`tsk home forget`](/docs/cli/#home) does |
 | `mirror.json` | A device | The last board it saw, for when Home is out of reach |
 | `outbox.jsonl` | A device | Changes that wait for Home. Never delete it by hand |
 | `aliases.json` | A device | Names such as `L-a3f2` and the tasks they stand for |
@@ -472,6 +473,7 @@ The check sends no task data, and a failed check stays silent. Quick capture and
 | Setting | Effect |
 | --- | --- |
 | `TSK_STATE_DIR` | Override the [state directory](#location) |
+| `TSK_HOME=<name>` | The [Home](/docs/environments/#several-homes) that `tsk` works with. A name that is not here refuses |
 | `TSK_MODE=capture` | Open [quick capture](/docs/capture/) instead of the board |
 | `TSK_AGENT` | Set automatically inside a dispatched agent so CLI writes carry its profile name |
 | `HERDR_ENV`, `REX_BLOCK`, `REX_SESSION` | Set by Herdr (`HERDR_ENV=1`) or Rex to enable [dispatch](/docs/dispatch/) and cleanup (Herdr takes precedence when both are set) |

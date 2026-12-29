@@ -39,6 +39,7 @@ tsk list
 | [`tsk project`](#project) | Archive, unarchive, or title a project, or say which directory is one |
 | [`tsk serve`](#serve) | Serve the board to the devices you paired with it |
 | [`tsk join`](#join) | Pair this machine with a board served elsewhere |
+| [`tsk home`](#home) | Name, list, or forget the Homes this machine is paired with |
 | [`tsk sync`](#sync) | Send what a device changed offline, and settle conflicts |
 | [`tsk runner`](#runner) | Run agents on this machine for the board it joined |
 | [`tsk trash`](#trash) | Restore a deleted task |
@@ -1031,20 +1032,21 @@ tsk serve pair --name laptop --role editor
 
 ## join
 
-Pairs this machine with the board another one serves. It asks for the code, or reads it from stdin. On a paired machine it checks the address and keeps it as [one more way](/docs/environments/#more-than-one-way) to the same Home.
+Pairs this machine with the board another one serves. It asks for the code, or reads it from stdin. On a paired machine it checks the address and keeps it as [one more way](/docs/environments/#more-than-one-way) to the same Home. With `--home` it pairs with [another Home](/docs/environments/#several-homes) beside that one.
 
 ```text
-tsk join <https-url> [--replace] [--state-dir <dir>]
-tsk join --ssh <target> [--tsk <path>] [--replace] [--state-dir <dir>]
+tsk join <https-url> [--home <name>] [--replace] [--state-dir <dir>]
+tsk join --ssh <target> [--tsk <path>] [--home <name>] [--replace] [--state-dir <dir>]
 ```
 
 | Flag | Meaning |
 | --- | --- |
 | `--ssh <target>` | Go over ssh: `studio`, `sam@studio`, or a `Host` of your ssh config |
 | `--tsk <path>` | With `--ssh`: `tsk` on that machine, when ssh does not find it on the `PATH` |
-| `--replace` | Pair again with a new code, and forget the Home this machine had |
+| `--home <name>` | What this machine calls that Home, by the [name rules](#home). A name that is here already adds a way to that Home |
+| `--replace` | Pair again with a new code, and forget the Home this machine had. With `--home`, only that one |
 
-Output is `joined <home> as laptop (editor) over <address>`.
+Output is `joined <home> as laptop (editor) over <address>`. With `--home`, more lines say what this machine calls it, and the name that a Home without one got.
 
 | Code | Cause |
 | --- | --- |
@@ -1057,12 +1059,54 @@ Output is `joined <home> as laptop (editor) over <address>`.
 | `not-secure`, `redirected` | The address does not prove to be Home, or sends you elsewhere |
 | `revoked` | That Home lets this machine in no more |
 | `wrong-home` | Another Home answers than the one this machine is paired with |
+| `home-exists` | `--home`: this machine has that Home already, or another one by that name |
+| `home-required` | This machine has several Homes. Say which with `--home` |
+| `runner-enrolled` | `--home`: this machine [runs agents](#runner) for its Home |
 | `board-restored` | The board there was restored since. Pair again |
 | `protocol-mismatch` | One of the two tsk needs an update |
 | `not-let-in`, `busy`, `unsupported` | Home could not let it in, another `tsk join` runs here, or the processor lacks instructions |
 
 ```sh
 tsk join https://studio.example.ts.net:18443
+```
+
+## home
+
+Names the [Homes](/docs/environments/#several-homes) this machine is paired with, and lists or forgets them. No Home is asked anything.
+
+```text
+tsk home list [--json] [--compact] [--state-dir <dir>]
+tsk home name <name> [--state-dir <dir>]
+tsk home default <name> | --clear [--state-dir <dir>]
+tsk home rename <old> <new> [--state-dir <dir>]
+tsk home forget <name> [--state-dir <dir>]
+```
+
+| Action | Does |
+| --- | --- |
+| `list` | Shows each Home, what it calls this machine, and how many changes wait |
+| `name <name>` | Names the one Home that has no name yet |
+| `default <name>` | Notes one Home as the default. `--clear` notes none. No command goes by it yet |
+| `rename <old> <new>` | Calls a Home something else |
+| `forget <name>` | Removes all this machine keeps of a Home: its secret, its copy of the board, and your key for its approvals |
+
+A name has 1 to 16 lowercase letters, digits, and hyphens, and begins with a letter. These are taken: `all`, `local`, `task`, `agent`, `other`, `you`, and the device names of Windows, such as `con` and `com1`.
+
+`list --json` prints one object per Home: `name` (`null` without one), `home`, `default`, `device`, `waiting`, and `error`.
+
+| Code | Cause |
+| --- | --- |
+| `not-joined` | This machine is paired with no Home |
+| `unknown-home` | No Home here has that name |
+| `home-exists` | Another Home here has that name |
+| `has-a-name` | `name`: every Home has one. Use `rename` |
+| `changes-waiting` | `forget`: this machine has changes that no board has. Send them, or move the file it names away |
+| `runner-enrolled` | This machine [runs agents](#runner), and keeps one Home without a name |
+| `has-a-board` | This machine has a board of its own beside that Home |
+| `busy` | Another tsk works on the same files. Try again |
+
+```sh
+tsk home rename work acme
 ```
 
 ## sync
@@ -1154,6 +1198,7 @@ tsk runner status [--json] [--compact] [--state-dir <dir>]
 | Code | Cause |
 | --- | --- |
 | `not-joined` | This machine has not [joined](#join) a board |
+| `named-homes` | The Homes of this machine have [names](#home). Pair another state directory to run agents |
 | `not-enrolled`, `no-runner` | It runs no agents for that board yet, or no more. Run `enroll` with a new code |
 | `runner-off` | [`[runner]` `enabled`](/docs/storage/#runner-settings) is not `true` |
 | `needs-terminal` | It asks before each launch, and nobody can answer here |
@@ -1440,6 +1485,8 @@ Any command about tasks can end with one of these on a [paired device](/docs/env
 | Code | Exit | Cause |
 | --- | --- | --- |
 | `home-only` | 1 | Only Home does this. Run it there |
+| `home-required` | 1 | This machine has [several Homes](/docs/environments/#several-homes). Say which with `TSK_HOME` |
+| `unknown-home` | 1 | `TSK_HOME` names no Home of this machine |
 | `role-refused` | 1 | The device's [role](/docs/environments/#roles) may not do this |
 | `owners-words` | 1 | The change would alter your words, or what you answered |
 | `armed-task` | 1 | The change is about a ready task whose agent starts by itself. Only an `owner` device sets one up |

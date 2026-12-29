@@ -33,6 +33,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - `tsk sync` sends what a paired machine changed offline. Changes to different fields come together, and what both sides changed is never written over.
 - `tsk sync resolve`, or `settle sync conflict…` on the board, shows both versions of a conflict and keeps yours or Home's ([conflicts](https://gettsk.sh/docs/environments/#settle-a-conflict)).
 - A task added without Home is called `L-a3f2` until Home numbers it. Every command takes that name, also afterwards.
+- One machine can join several Homes: `tsk join --home work` adds one, `tsk home` names and lists them, and `TSK_HOME=work` picks one ([several Homes](https://gettsk.sh/docs/environments/#several-homes)).
 - `tsk` tries the addresses of a Home in order, then ssh. All addresses together have three seconds to connect.
 - `tsk runner` runs agents on a paired machine, by that machine's own profiles. It is off until its `config.toml` turns it on ([on another machine](https://gettsk.sh/docs/dispatch/#on-another-machine)).
 - `tsk approve`, or `approve launch` on the board, signs one launch on another machine. Nothing runs there without your signature; changing what the agent launches with ends it.

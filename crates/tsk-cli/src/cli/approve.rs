@@ -238,7 +238,7 @@ pub fn key(
     context: &InvocationContext,
 ) -> Result<OwnerPublicKey, ApproveError> {
     is_the_owner(context)?;
-    let key = OwnerKey::read_or_make(&context.state_dir(state_dir));
+    let key = OwnerKey::read_or_make(&context.key_dir(state_dir));
     let key = key.map_err(|error| ApproveError::Store(error.to_string()))?;
     Ok(key.public())
 }
@@ -271,7 +271,7 @@ pub fn run(
     // Whoever takes an approval back signs nothing.
     let key = match what {
         What::Withdraw => None,
-        _ => Some(owner_key(&state_dir)?),
+        _ => Some(owner_key(&context.key_dir(Some(state_dir.clone())))?),
     };
     let board = context.load(&store).map_err(ApproveError::Store)?;
     // Asked before the lock is taken: it fetches.

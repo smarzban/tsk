@@ -157,6 +157,7 @@ pub fn verb_help_requested(args: &[String]) -> bool {
         Some("project") => parser::parse_flag_project(args).is_ok_and(|input| input.help),
         Some("serve") => serve::parse(args).is_ok_and(|input| input.help),
         Some("join") => join::parse(args).is_ok_and(|input| input.help),
+        Some("home") => home::names::parse(args).is_ok_and(|input| input.help),
         Some("runner") => runner::parse(args).is_ok_and(|input| input.help),
         Some("approve") => approve::parse(args).is_ok_and(|input| input.help),
         Some("sync") => home::sync::parse(args).is_ok_and(|input| input.help),
@@ -206,6 +207,7 @@ fn run_verb<R: Read>(
         Some("project") => run_project(args, context),
         Some("serve") => run_serve(args, stdin_is_tty),
         Some("join") => run_join(args, &mut stdin, stdin_is_tty),
+        Some("home") => run_home(args),
         Some("runner") => run_runner(args, &mut stdin, stdin_is_tty),
         Some("approve") => run_approve(args, &mut stdin, context),
         Some("sync") => run_sync(args),
@@ -218,7 +220,7 @@ fn run_verb<R: Read>(
             run_archive(args, verb, archive, context)
         }
         _ => presenter::usage(
-            "expected add, steps, checks, artifacts, list, watch, status, reply, dispatch, approve, clean, edit, trash, backup, restore, archive, unarchive, project, serve, join, runner, or sync command",
+            "expected add, steps, checks, artifacts, list, watch, status, reply, dispatch, approve, clean, edit, trash, backup, restore, archive, unarchive, project, serve, join, home, runner, or sync command",
         ),
     }
 }
@@ -262,6 +264,7 @@ fn run_help(args: Vec<String>) -> CliOutput {
             "project" => presenter::project_help(),
             "serve" => presenter::serve_help(),
             "join" => presenter::join_help(),
+            "home" => presenter::home_help(),
             "runner" => presenter::runner_help(),
             "approve" => presenter::approve_help(),
             "sync" => presenter::sync_help(),
@@ -1039,6 +1042,9 @@ fn run_runner<R: Read>(args: Vec<String>, stdin: &mut R, stdin_is_tty: bool) -> 
         return presenter::runner_usage("runner action is required");
     };
     let state_dir = runner::state_dir(input.state_dir);
+    if let Err(error) = runner::check_one_home(&state_dir) {
+        return presenter::home_rejected("runner", &error);
+    }
     let done = match action {
         RunnerAction::Enroll => runner::enroll(&state_dir, stdin, stdin_is_tty).and_then(|home| {
             Ok(presenter::runner_enrolled(
@@ -1077,9 +1083,34 @@ fn run_join<R: Read>(args: Vec<String>, stdin: &mut R, stdin_is_tty: bool) -> Cl
     let Some(route) = input.route else {
         return presenter::join_usage("a Home is required");
     };
-    match join::run(&route, input.replace, input.state_dir, stdin, stdin_is_tty) {
+    let name = input.home;
+    match join::run(
+        &route,
+        name,
+        input.replace,
+        input.state_dir,
+        stdin,
+        stdin_is_tty,
+    ) {
         Ok(joined) => presenter::joined(&joined),
         Err(error) => presenter::home_rejected("join", &error),
+    }
+}
+
+fn run_home(args: Vec<String>) -> CliOutput {
+    let input = match home::names::parse(&args) {
+        Ok(input) => input,
+        Err(reason) => return presenter::home_usage(&reason),
+    };
+    if input.help {
+        return presenter::home_help();
+    }
+    let Some(action) = input.action else {
+        return presenter::home_usage("home action is required");
+    };
+    match home::names::run(action, input.state_dir) {
+        Ok(done) => presenter::home_done(&done, input.json, input.compact),
+        Err(error) => presenter::home_rejected("home", &error),
     }
 }
 

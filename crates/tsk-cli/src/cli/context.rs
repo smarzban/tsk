@@ -103,6 +103,15 @@ impl InvocationContext {
         common::state_dir_or_default(asked)
     }
 
+    /// Where the owner's key for the board is: with a Home it is that Home's own, and no other one
+    /// ever stands in for it.
+    pub(crate) fn key_dir(&self, asked: Option<PathBuf>) -> PathBuf {
+        match self.home() {
+            Some(home) => home.home_dir().to_path_buf(),
+            None => self.state_dir(asked),
+        }
+    }
+
     pub(crate) fn store(&self, asked: Option<PathBuf>) -> TaskStore {
         TaskStore::new(self.state_dir(asked))
     }

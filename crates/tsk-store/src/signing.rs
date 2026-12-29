@@ -21,7 +21,7 @@ use crate::domain::{LaunchManifest, SignedManifest};
 pub const OWNER_KEY_FILE: &str = "owner-key.json";
 
 /// Held while a key is made, so that two at once do not make two.
-const OWNER_KEY_LOCK: &str = "owner-key.lock";
+pub(crate) const OWNER_KEY_LOCK: &str = "owner-key.lock";
 
 /// Keeps a signature of this from passing as one of anything else.
 const PURPOSE: &[u8] = b"tsk launch manifest\n";
@@ -91,6 +91,9 @@ impl OwnerKey {
     /// The key in `state_dir`, made now when there is none.
     pub fn read_or_make(state_dir: &Path) -> io::Result<Self> {
         with_lock_file(state_dir, OWNER_KEY_LOCK, true, || {
+            // The key moved with its Home, when the Homes got names meanwhile: another one here would
+            // be nobody's.
+            crate::devices::read_home(state_dir)?;
             if let Some(key) = Self::read(state_dir)? {
                 return Ok(key);
             }

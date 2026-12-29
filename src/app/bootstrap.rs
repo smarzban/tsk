@@ -136,13 +136,14 @@ pub(in crate::app) fn model_elsewhere(board: &BoardElsewhere, full_board_open: b
     let mut model = BoardModel::from_domain_for_snapshot(domain, &snapshot);
     backend.adopt_settings(&mut model);
     // How a board is laid out is this machine's own.
-    match crate::agents::ConfigDocument::read(backend.state_dir()).board_defaults() {
+    match crate::agents::ConfigDocument::read(backend.machine_dir()).board_defaults() {
         Ok(defaults) => model.set_layout_defaults(defaults),
         Err(error) => model.set_message(error.to_string()),
     }
     if full_board_open {
         model.offer_launch_card(domain, &snapshot);
-        let check = crate::update::UpdateCheck::new(backend.state_dir(), env!("CARGO_PKG_VERSION"));
+        let check =
+            crate::update::UpdateCheck::new(backend.machine_dir(), env!("CARGO_PKG_VERSION"));
         model.set_update_notice(check.poll(crate::update::unix_now()).flatten());
         model.set_update_check(Some(check));
     }

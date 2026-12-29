@@ -60,6 +60,19 @@ pub(crate) fn is_private_state_name(name: &str) -> bool {
         || name.starts_with(SET_ASIDE_PREFIX)
 }
 
+/// Whether the file `name` is kept here for a Home, but for the locks: it goes where that Home goes.
+pub(crate) fn is_kept_of_a_home(name: &str) -> bool {
+    [
+        OUTBOX_FILE,
+        MIRROR_FILE,
+        ALIASES_FILE,
+        REFUSAL_FILE,
+        RETRY_FILE,
+    ]
+    .contains(&name)
+        || name.starts_with(SET_ASIDE_PREFIX)
+}
+
 /// What a copy and the changes made on it belong to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -247,8 +260,8 @@ pub struct SetAside {
     pub changes: Result<(Link, Vec<QueuedChange>), String>,
 }
 
-/// Every outbox in `state_dir` that is not of `link` and still has changes.
-fn set_aside(state_dir: &Path, link: &Link) -> io::Result<Vec<SetAside>> {
+/// The outboxes in `state_dir`, the one in use too, by name.
+fn outboxes(state_dir: &Path) -> io::Result<Vec<String>> {
     let mut files = Vec::new();
     for file in fs::read_dir(state_dir)? {
         let name = file?.file_name().to_string_lossy().into_owned();
@@ -257,6 +270,46 @@ fn set_aside(state_dir: &Path, link: &Link) -> io::Result<Vec<SetAside>> {
         }
     }
     files.sort();
+    Ok(files)
+}
+
+/// An outbox with changes that no board has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsent {
+    pub file: String,
+    /// They were made for an earlier link, and are never sent.
+    pub is_set_aside: bool,
+    /// How many, or why that cannot be read.
+    pub changes: Result<usize, String>,
+}
+
+/// Every outbox in `state_dir` that would be missed, the one in use first.
+pub fn unsent(state_dir: &Path) -> io::Result<Vec<Unsent>> {
+    let link = link_of(state_dir).ok().flatten();
+    let mut found = Vec::new();
+    for file in outboxes(state_dir)? {
+        let is_aside = |outbox: &Outbox| Some(&outbox.header.link) != link.as_ref();
+        let (is_set_aside, changes) = match Outbox::read_file(state_dir, &file) {
+            Ok(None) => continue,
+            Ok(Some(outbox)) => match outbox.undelivered().count() {
+                0 => continue,
+                changes => (is_aside(&outbox), Ok(changes)),
+            },
+            Err(error) => (file != OUTBOX_FILE, Err(error.to_string())),
+        };
+        found.push(Unsent {
+            file,
+            is_set_aside,
+            changes,
+        });
+    }
+    found.sort_by_key(|unsent| unsent.is_set_aside);
+    Ok(found)
+}
+
+/// Every outbox in `state_dir` that is not of `link` and still has changes.
+fn set_aside(state_dir: &Path, link: &Link) -> io::Result<Vec<SetAside>> {
+    let files = outboxes(state_dir)?;
     let mut aside = Vec::new();
     for file in files {
         let changes = match Outbox::read_file(state_dir, &file) {

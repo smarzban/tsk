@@ -108,6 +108,36 @@ Write the full path of `tsk` there when the login does not find it.
 
 Run `tsk join` again with another address, or with `--ssh`, to add a way to the same Home. It asks for no code. tsk tries the addresses in order, then ssh, so a dead address costs seconds at most.
 
+### Several Homes
+
+One machine can be a device of more than one Home, such as your own board and the one at work. Each Home has a name on this machine, and its own copy, waiting changes, and [approval key](/docs/dispatch/#approve-a-launch). Nothing of one Home reaches another.
+
+1. Name the Home you have. Without this step, `tsk join` names it after its machine:
+
+   ```sh
+   tsk home name personal
+   ```
+
+2. Pair with the other one, with a code from there:
+
+   ```sh
+   tsk join https://office.example.ts.net:18443 --home work
+   ```
+
+3. Say which Home a command or a board is for:
+
+   ```sh
+   TSK_HOME=work tsk list
+   ```
+
+- With several Homes and no `TSK_HOME`, a command refuses with `home-required`. It never picks one. With one Home, nothing changes.
+- A `TSK_HOME` that names no Home here refuses with `unknown-home`, also on a machine with a board of its own.
+- Settings in `config.toml` belong to the machine, and hold for the boards of all its Homes.
+- A machine that [runs agents](/docs/dispatch/#set-up-a-runner) keeps one Home without a name.
+- `tsk home forget work` removes a Home from this machine. It refuses while changes wait. Then [remove the device](#remove-a-device) on that Home.
+
+Every action: [`tsk home`](/docs/cli/#home).
+
 ### Remove a device
 
 On Home, `tsk serve devices` lists the devices. This ends one:
@@ -259,6 +289,7 @@ Starting the task launches its agent on that machine, once you set up a runner t
 | `no-pairing`, `wrong-code` | Make a new code with `tsk serve pair` |
 | `unreachable` | Check that `tsk serve` runs on Home. Over ssh, run the same `ssh` yourself: it must log in without asking |
 | `not-secure`, `redirected` | Something else answers at that address. tsk sends it nothing |
-| `wrong-home` | Another Home answers there. `--replace` leaves the first one for it |
+| `wrong-home` | Another Home answers there. `--home <name>` pairs it [beside the first](#several-homes), and `--replace` leaves the first one for it |
+| `home-required` | This machine has [several Homes](#several-homes). Set `TSK_HOME` |
 | `revoked`, `board-restored` | Pair the device again with `--replace` |
 | `protocol-mismatch` | Update the older tsk |

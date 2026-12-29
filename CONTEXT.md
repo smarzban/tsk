@@ -115,6 +115,9 @@ this file names things.
 - **refusal**: what a device notes when Home lets it in no more. The mirror stays closed until Home
   does again.
 - **Home**: the machine that has the board and offers it to paired devices with `tsk serve`.
+- **named Home**: a Home that a device calls by a name, so that it can have others beside it. Each has
+  a **slot**, a directory of its own that keeps its place when the name changes.
+- **default Home**: the named Home that is noted as such. No command goes by it yet.
 - **device**: a machine paired with a Home. `tsk` there works on Home's board and keeps no store of its
   own. Home knows it by an id, a name and a role, and keeps only the digest of its token. One that is
   not read-only is an environment of the board, too.

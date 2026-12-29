@@ -41,6 +41,8 @@ mod cli_guide;
 mod cli_help;
 #[cfg(unix)]
 mod cli_home;
+#[cfg(unix)]
+mod cli_home_names;
 mod cli_list_agent;
 #[cfg(unix)]
 mod cli_places;

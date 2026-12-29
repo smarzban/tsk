@@ -50,6 +50,7 @@ fn main() -> ExitCode {
         | Surface::Project
         | Surface::Serve
         | Surface::Join
+        | Surface::Home
         | Surface::Runner
         | Surface::Approve
         | Surface::Sync
@@ -77,6 +78,7 @@ fn main() -> ExitCode {
         | Surface::Project
         | Surface::Serve
         | Surface::Join
+        | Surface::Home
         | Surface::Runner
         | Surface::Approve
         | Surface::Sync => match tsk_tui::store::require_home_or_override(&args) {

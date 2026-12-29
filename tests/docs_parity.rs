@@ -717,7 +717,9 @@ fn usage_of(verb: &str) -> Vec<String> {
 }
 
 /// The commands for several machines, and `project`, which says where a project is on each.
-const MACHINE_COMMANDS: [&str; 6] = ["serve", "join", "sync", "runner", "approve", "project"];
+const MACHINE_COMMANDS: [&str; 7] = [
+    "serve", "join", "home", "sync", "runner", "approve", "project",
+];
 
 /// The lines of the usage block under `## <verb>` in cli.md.
 fn documented_usage<'a>(doc: &'a str, verb: &str) -> Vec<&'a str> {
@@ -750,7 +752,7 @@ fn cli_md_usage_of_the_machine_commands_matches_help() {
 #[test]
 fn cli_md_action_tables_match_the_usage() {
     let doc = read_doc("cli.md");
-    for verb in ["serve", "sync", "runner"] {
+    for verb in ["serve", "home", "sync", "runner"] {
         let first = |words: &str| words.split_whitespace().next().map(str::to_string);
         let usage: BTreeSet<String> = documented_usage(&doc, verb)
             .iter()
@@ -774,7 +776,8 @@ fn sample(name: &str) -> &'static str {
         "<task>" => "T12",
         "<number>" => "1",
         "<n>" => "18443",
-        "<name>" => "laptop",
+        "<name>" | "<old>" => "laptop",
+        "<new>" => "work",
         "<project>" => "app",
         "<title>" => "Tools",
         "<path>" => "/tmp/app",
@@ -835,6 +838,7 @@ fn parse(args: &[String]) -> Result<(), String> {
     match args[1].as_str() {
         "serve" => serve::parse(args).map(drop),
         "join" => join::parse(args).map(drop),
+        "home" => home::names::parse(args).map(drop),
         "sync" => home::sync::parse(args).map(drop),
         "runner" => runner::parse(args).map(drop),
         "approve" => approve::parse(args).map(drop),

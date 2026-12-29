@@ -38,7 +38,7 @@ pub(in crate::app) fn approve_launch(
     if !model.is_the_owners() {
         return model.set_message(OWNER_ONLY);
     }
-    let key = match OwnerKey::read(store.state_dir()) {
+    let key = match OwnerKey::read(store.home_dir()) {
         Ok(Some(key)) => key,
         Ok(None) => return model.set_message(NO_KEY),
         Err(error) => return model.set_message(crate::ui::terminal_text(&error.to_string())),

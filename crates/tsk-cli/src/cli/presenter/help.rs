@@ -166,8 +166,15 @@ pub(super) const RUNNER_USAGE: &[&str] = &[
     "tsk runner status [--json] [--compact] [--state-dir <dir>]",
 ];
 pub(super) const JOIN_USAGE: &[&str] = &[
-    "tsk join <https-url> [--replace] [--state-dir <dir>]",
-    "tsk join --ssh <target> [--tsk <path>] [--replace] [--state-dir <dir>]",
+    "tsk join <https-url> [--home <name>] [--replace] [--state-dir <dir>]",
+    "tsk join --ssh <target> [--tsk <path>] [--home <name>] [--replace] [--state-dir <dir>]",
+];
+pub(super) const HOME_USAGE: &[&str] = &[
+    "tsk home list [--json] [--compact] [--state-dir <dir>]",
+    "tsk home name <name> [--state-dir <dir>]",
+    "tsk home default <name> | --clear [--state-dir <dir>]",
+    "tsk home rename <old> <new> [--state-dir <dir>]",
+    "tsk home forget <name> [--state-dir <dir>]",
 ];
 pub(super) const SYNC_USAGE: &[&str] = &[
     "tsk sync [--json] [--state-dir <dir>]",
@@ -236,6 +243,7 @@ pub fn top_level_help() -> String {
         "  project    archive or unarchive a project\n",
         "  serve      serve the board to the devices you paired with it\n",
         "  join       pair this machine with a board served elsewhere\n",
+        "  home       name, list, or forget the Homes this machine is paired with\n",
         "  runner     run agents on this machine for the board it joined\n",
         "  sync       send what a paired machine changed offline, and settle conflicts\n",
         "  trash      restore a deleted task\n",
