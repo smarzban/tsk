@@ -207,6 +207,21 @@ fn what_is_refused_reaches_no_home() {
     is_refused(ledger, &["list", "wrok:T1"], "unknown-home");
     let other = "other-home";
     is_refused(ledger, &["archive", "personal:T1", "work:T1"], other);
+    let mixed = ["personal:T1", "work:T1"];
+    is_refused(
+        ledger,
+        &[&["status"], &mixed[..], &["done"]].concat(),
+        other,
+    );
+    is_refused(
+        ledger,
+        &[&["edit"], &mixed[..], &["--unassign"]].concat(),
+        other,
+    );
+    // Where it is run is no path that a person typed.
+    for args in [&["project", "add", "X"][..], &["project", "link", "ledger"]] {
+        is_refused(ledger, &[args, &["--home", "personal"]].concat(), other);
+    }
     let after = ["--after", "work:T1"];
     let added = [&["add", "-t", "canary", "--home", "personal"], &after[..]].concat();
     is_refused(ledger, &added, other);
@@ -261,7 +276,7 @@ fn a_home_hears_of_no_directory_of_another_one() {
     refused(&routes.at(&routes.outside(), &there), "other-home");
     // The board does the same, opened there for the Home that does not have it.
     let mut board = routes.on_a_terminal(ledger, &[], &[("TSK_HOME", "personal")]);
-    board.output_until("at home");
+    board.output_until("a project of work");
     board.send(b"+");
     board.output_until("add to");
     board.send(b"call the plumber\r");
@@ -331,10 +346,17 @@ fn every_home_is_listed_and_synced_and_each_failure_is_said() {
     routes.ok(canary, &["edit", "personal:T1", "-t", "mine"]);
     routes.ok(canary, &["edit", "work:T1", "-t", "filed here"]);
     let waits = routes.json(canary, &["sync", "status", "--all-homes"]);
-    for home in waits.as_array().expect("Homes") {
-        let waiting = home["result"]["waiting"].as_array();
-        assert_eq!(waiting.map(Vec::len), Some(1), "{waits}");
-    }
+    let waiting = waits.as_array().expect("Homes").iter().map(|home| {
+        let waiting = home["result"]["waiting"].as_array().expect("changes");
+        let titles = waiting.iter().map(|it| &it["tasks"][0]["mine"]["title"]);
+        (home["home"].clone(), titles.cloned().collect::<Vec<_>>())
+    });
+    let waiting: Vec<_> = waiting.collect();
+    let mine = |home: &str, title: &str| (json!(home), vec![json!(title)]);
+    assert_eq!(
+        waiting,
+        [mine("personal", "mine"), mine("work", "filed here")]
+    );
     routes.world().reachable_at("office", true);
     let synced = routes.at(canary, &["sync", "--all-homes", "--json"]);
     assert_eq!(synced.status.code(), Some(1));
@@ -420,6 +442,104 @@ fn a_quick_capture_goes_where_its_directory_belongs_or_asks() {
     assert_eq!(at_office("the canary"), at_office("captured there"));
     assert_eq!(routes.two.titles("board"), ["at home"]);
     routes.two.no_store_here();
+}
+
+/// Both have a change #1 that is stopped. One choice is for one of them.
+#[test]
+fn a_conflict_is_settled_for_the_home_that_is_named_and_for_no_other() {
+    let routes = Routes::new();
+    let outside = routes.outside();
+    let world = routes.world();
+    routes.reachable(false);
+    routes.ok(&outside, &["edit", "personal:T1", "-t", "mine"]);
+    routes.ok(&outside, &["edit", "work:T1", "-t", "filed here"]);
+    for machine in ["board", "office"] {
+        let edit = ["edit", "T1", "-t", "changed there"];
+        said(
+            &world.ready(machine, &edit).output().expect("run tsk"),
+            &edit,
+        );
+    }
+    routes.reachable(true);
+    let stuck = routes.at(&outside, &["sync", "--all-homes"]);
+    assert_eq!(stuck.status.code(), Some(1));
+    let states = || {
+        let status = routes.json(&outside, &["sync", "status", "--all-homes"]);
+        [0, 1].map(|home| status[home]["result"]["waiting"][0]["state"].clone())
+    };
+    assert_eq!(states(), [json!("conflict"), json!("conflict")]);
+
+    let before = tree(&routes.two.state());
+    routes.listen();
+    let all = routes.at(&outside, &["sync", "resolve", "1", "--drop", "--all-homes"]);
+    assert_eq!(all.status.code(), Some(2), "{}", text(&all.stderr));
+    refused(
+        &routes.at(&outside, &["sync", "resolve", "1", "--drop"]),
+        "home-required",
+    );
+    routes.nobody_was_called(&"resolve");
+    assert_eq!(tree(&routes.two.state()), before);
+
+    let work = ["sync", "resolve", "1", "--drop", "--home", "work"];
+    routes.ok(&outside, &work);
+    assert_eq!(states(), [json!("conflict"), Value::Null]);
+    assert_eq!(world.words_to("board"), "");
+}
+
+/// It sends what waits for the Home of this repository, and not for the default one.
+#[test]
+fn a_plain_sync_is_for_the_home_of_its_directory() {
+    let routes = Routes::new();
+    routes.two.ok(&["home", "default", "personal"]);
+    routes.reachable(false);
+    routes.ok(&routes.ledger, &["add", "-t", "made on a train"]);
+    routes.ok(&routes.outside(), &["add", "-t", "waits on"]);
+    routes.reachable(true);
+    routes.ok(&routes.ledger, &["sync"]);
+    let office = routes.two.titles("office");
+    assert!(
+        office.contains(&"made on a train".to_string()),
+        "{office:?}"
+    );
+    assert_eq!(routes.two.titles("board"), ["at home"]);
+}
+
+/// A path that begins where the command is run is the same directory as a whole one.
+#[test]
+fn a_directory_nearby_is_looked_up_like_any_other() {
+    let routes = Routes::new();
+    let outside = routes.outside();
+    routes.two.ok(&["home", "default", "personal"]);
+    let add = |path: &str| {
+        let args = ["add", "-t", "canary", "-p", path];
+        routes.at(&outside, &args)
+    };
+    routes.listen();
+    for unknown in ["../code/canary", "./../code/canary/", "../code/gone"] {
+        refused(&add(unknown), "unknown-home");
+        routes.nobody_was_called(&unknown);
+    }
+    said(&add("../code/ledger-clone"), &["add"]);
+    let ledger = routes.scope("office", "close the books");
+    assert_eq!(routes.scope("office", "canary"), ledger);
+    assert_eq!(routes.world().words_to("board"), "");
+}
+
+/// While somebody looks at the names, one of them became another Home's.
+#[test]
+fn a_quick_capture_opens_the_home_that_was_shown() {
+    let routes = Routes::new();
+    let mut asks = routes.on_a_terminal(&routes.canary, &["capture"], &[]);
+    asks.output_until("Esc discards");
+    for (from, to) in [("work", "acme"), ("personal", "work")] {
+        routes.two.ok(&["home", "rename", from, to]);
+    }
+    routes.listen();
+    asks.send(b"\x1b[B\r");
+    let shown = asks.rest();
+    assert!(shown.contains("were changed meanwhile"), "{shown}");
+    assert!(!asks.wait_exit(WAIT).success());
+    routes.nobody_was_called(&"capture");
 }
 
 /// A board of this machine is no Home, and has no name that one could be meant by.

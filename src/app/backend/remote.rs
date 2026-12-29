@@ -10,12 +10,12 @@ use super::{BoardBackend, BoardStamp, LocalBoardBackend};
 use crate::app::bootstrap::launch_snapshot;
 use crate::cli::home::link::HomeLink;
 use crate::cli::home::place::{Known, Launch};
-use crate::cli::home::route::Routed;
+use crate::cli::home::route::{Guard, Routed};
 use crate::cli::home::sync::{About, Choice, Standing, Waiting};
 use crate::cli::home::{name_of, Failure};
 use crate::context::InvocationSnapshot;
 use crate::domain::{DomainState, EnvId, Present, TaskScope};
-use crate::homes::ResolvedHome;
+use crate::homes::{ClientRoot, ResolvedHome};
 use crate::scope::remote_project_key;
 use crate::store::StoreError;
 use crate::text::terminal_text;
@@ -36,6 +36,8 @@ pub struct RemoteBoardBackend {
     here: EnvId,
     /// Where the board was opened, when that is a directory of this device that Home may hear of.
     place: Option<Launch>,
+    /// Who else may have got that directory since. `None` where there is no other Home.
+    guard: Option<Guard>,
 }
 
 impl RemoteBoardBackend {
@@ -54,6 +56,15 @@ impl RemoteBoardBackend {
             home_dir: state_dir,
             here,
             place,
+            guard: None,
+        }
+    }
+
+    /// The same, on a machine that may have other Homes.
+    pub(in crate::app) fn guarded_by(self, guard: Guard) -> Self {
+        Self {
+            guard: Some(guard),
+            ..self
         }
     }
 
@@ -128,7 +139,10 @@ impl BoardBackend for RemoteBoardBackend {
     fn merge_save(&self, state: &mut DomainState) -> Result<Option<String>, StoreError> {
         let mut made = state.made();
         let settled = match &self.place {
-            Some(launch) => self.link.settle(&launch.place, &mut made),
+            Some(launch) => self.link.settle(&launch.place, &mut made, |own| {
+                let guard = self.guard.as_ref();
+                guard.map_or(Ok(()), |guard| guard.check(&launch.place, own))
+            }),
             None => Ok(()),
         };
         let saved = settled.and_then(|()| self.link.save(&made));
@@ -268,12 +282,13 @@ pub(in crate::app) fn open_elsewhere(routed: Routed) -> Result<BoardElsewhere, B
         ..
     } = routed.home;
     let here = credentials.machine();
+    let guard = Guard::new(ClientRoot::new(&machine_dir), credentials.home_id.clone());
     let name = name_of(&credentials);
     let link = HomeLink::keeping(credentials.clone(), &name, &home_dir, &credentials);
     let BoardElsewhere { backend, domain } =
         open_over(link, here, home_dir, routed.launch, OPEN_PATIENCE)?;
     Ok(BoardElsewhere {
-        backend: backend.with_settings_in(machine_dir),
+        backend: backend.with_settings_in(machine_dir).guarded_by(guard),
         domain,
     })
 }

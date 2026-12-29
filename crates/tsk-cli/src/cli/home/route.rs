@@ -6,14 +6,21 @@
 //! not to the default one: a new task would tell that Home where it is and what it is a clone of.
 
 use super::offline::copy_of;
-use super::place::{Known, Launch, Place};
-use super::words::HomeWords;
+use super::place::{Claim, Launch, Place};
+use super::words::{About, HomeWords, Told};
 use super::{Failure, HomeBoard, HomeError};
-use crate::homes::{ClientRoot, HomeName, HomesError, Paired, ResolvedHome, HOME_ENV};
+use crate::domain::EnvId;
+use crate::homes::{
+    ClientRoot, HomeName, HomeSlot, HomesError, Paired, Registry, ResolvedHome, HOME_ENV,
+};
+use crate::scope::{resolve_project_path, with_projects_elsewhere, ProjectResolveError};
 use crate::text::terminal_text;
 
 /// No Home is known by that name, or has that repository.
 pub const UNKNOWN: &str = "unknown-home";
+
+/// It is about something of another Home than the one it is for.
+const OTHER: &str = "other-home";
 
 /// How the Home of a command was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +52,7 @@ pub enum Needs {
 pub enum Unrouted {
     /// Nothing says which of these it is. A person can still choose.
     Unclear {
-        homes: Vec<HomeName>,
+        homes: Vec<HomeSlot>,
         code: &'static str,
         /// What stands in the way.
         why: String,
@@ -90,7 +97,7 @@ struct Copy {
 }
 
 impl Copy {
-    fn of(root: &ClientRoot, home: &crate::homes::HomeSlot) -> Self {
+    fn of(root: &ClientRoot, home: &HomeSlot) -> Self {
         let found = root.at(home).map_err(|error| {
             let why = HomeError::from(error);
             format!("cannot be read here: {}", why.message())
@@ -101,12 +108,27 @@ impl Copy {
         }
     }
 
-    /// Whether that Home has the project of `place`. The error is why nobody can tell.
-    fn has(&self, place: &Place) -> Result<bool, String> {
-        match &self.board {
-            Ok(board) => Ok(place.known(&board.state, board.machine()) != Known::No),
-            Err(why) => Err(format!("{} {why}", self.name)),
-        }
+    /// How much of a claim that Home has to `place`. The error is why nobody can tell.
+    fn claim(&self, place: &Place) -> Result<Claim, String> {
+        let board = self.board()?;
+        Ok(place.known(&board.state, board.machine()).claim())
+    }
+
+    /// Whether that Home has a project that people call `name`, or several.
+    fn calls_one(&self, name: &str) -> Result<bool, String> {
+        let board = self.board()?;
+        // Its paths are none of this disk.
+        let found =
+            with_projects_elsewhere(true, || resolve_project_path(name, &board.state, None));
+        Ok(matches!(
+            found,
+            Ok(_) | Err(ProjectResolveError::Ambiguous(_))
+        ))
+    }
+
+    fn board(&self) -> Result<&HomeBoard, String> {
+        let board = self.board.as_deref();
+        board.map_err(|why| format!("{} {why}", self.name))
     }
 }
 
@@ -115,45 +137,84 @@ impl Copy {
 pub struct Others(Vec<Copy>);
 
 impl Others {
-    /// Why the Home that a command is for is told nothing of `launch`, which that one does not have:
-    /// another one does, or that cannot be ruled out.
-    fn objection(&self, launch: &Launch) -> Option<String> {
+    /// Why a Home is told nothing of `launch`, to which it has the claim `own`. Only one that has
+    /// that very checkout is told whatever the others have: that it has a project with the same
+    /// origin says nothing of where a person keeps their clone for another one.
+    fn objection(&self, launch: &Launch, own: Claim) -> Option<String> {
         let path = &launch.place.path;
-        if self.0.is_empty() {
+        if self.0.is_empty() || own == Claim::Here {
             return None;
         }
         if launch.is_unclear {
             return Some(format!("Git does not say which repository {path} is in"));
         }
-        let (mut theirs, mut unknown) = (Vec::new(), None);
+        let (mut theirs, mut clones, mut unknown) = (Vec::new(), Vec::new(), None);
         for other in &self.0 {
-            match other.has(&launch.place) {
-                Ok(true) => theirs.push(other.name.as_str()),
-                Ok(false) => {}
+            match other.claim(&launch.place) {
+                Ok(Claim::Here) => theirs.push(other.name.as_str()),
+                Ok(Claim::Origin) => clones.push(other.name.as_str()),
+                Ok(Claim::No) => {}
                 Err(why) => unknown = Some(why),
             }
         }
-        match (theirs.as_slice(), unknown) {
-            ([], None) => None,
-            ([], Some(why)) => Some(format!("{why}, so {path} may be a project of that Home")),
-            (theirs, _) => Some(format!("{path} is a project of {}", theirs.join(", "))),
+        match (theirs.as_slice(), clones.as_slice(), unknown) {
+            ([], [], None) => None,
+            ([], [], Some(why)) => Some(format!("{why}, so {path} may be a project of that Home")),
+            ([], clones, _) => Some(format!(
+                "{path} is a clone of a project of {}",
+                clones.join(", ")
+            )),
+            (theirs, ..) => Some(format!("{path} is a project of {}", theirs.join(", "))),
         }
     }
 
-    /// Refuse to tell a Home that does not have `place` of it, where it is another one's.
-    pub(super) fn check(&self, place: &Place) -> Result<(), Failure> {
+    /// Whether one of them has that very checkout, or nobody can tell.
+    pub(super) fn may_have(&self, place: &Place) -> bool {
+        let mut claims = self.0.iter().map(|other| other.claim(place));
+        claims.any(|claim| !matches!(claim, Ok(Claim::No | Claim::Origin)))
+    }
+
+    /// Refuse to tell a Home of `place`, to which it has the claim `own`, where that is another
+    /// one's.
+    pub(super) fn check(&self, place: &Place, own: Claim) -> Result<(), Failure> {
         // Asked again only where there is someone to keep it from.
         let launch = match self.0.is_empty() {
             true => return Ok(()),
             false => Launch::named(&place.path),
         };
-        match self.objection(&launch) {
+        match self.objection(&launch, own) {
             None => Ok(()),
             Some(why) => Err(Failure::Refused {
-                code: "other-home".into(),
+                code: OTHER.into(),
                 message: format!("{why}; nothing was sent"),
             }),
         }
+    }
+}
+
+/// Looks at the other Homes of this machine as they are by now, for a board that stays open: it may
+/// be about to tell its Home of a directory that another one got since.
+#[derive(Debug, Clone)]
+pub struct Guard {
+    root: ClientRoot,
+    home: EnvId,
+}
+
+impl Guard {
+    /// For a board of the Home `home`, on the machine of `root`.
+    pub fn new(root: ClientRoot, home: EnvId) -> Self {
+        Self { root, home }
+    }
+
+    /// Refuse to tell it of `place`, to which it has the claim `own`, where that is another one's.
+    pub fn check(&self, place: &Place, own: Claim) -> Result<(), Failure> {
+        let homes = match self.root.paired().map_err(HomeError::from)? {
+            Paired::Named(registry) => registry.homes,
+            _ => return Ok(()),
+        };
+        let others = homes.iter().filter(|home| home.home_id != self.home);
+        let others = others.map(|home| Copy::of(&self.root, home)).collect();
+        Others(others).check(place, own)
     }
 }
 
@@ -166,6 +227,9 @@ pub struct Routed {
     pub launch: Option<Launch>,
     /// Why not.
     pub withheld: Option<String>,
+    /// That place, for whoever finds that the kept copy of this Home was too old to say that it has
+    /// it. Nobody else looks at it.
+    pub(super) doubted: Option<Launch>,
     pub(super) others: Others,
     /// The names of all Homes here.
     names: Vec<HomeName>,
@@ -179,8 +243,16 @@ impl Routed {
             by: By::Only,
             launch,
             withheld: None,
+            doubted: None,
             others: Others::default(),
         }
+    }
+
+    /// [`Self::withheld`] for a board, which was opened there and has one row for it.
+    pub fn withheld_from_board(&self) -> Option<String> {
+        let path = &self.doubted.as_ref()?.place.path;
+        let why = self.withheld.as_ref()?.replace(path, "this directory");
+        Some(format!("{why}; this is the desk"))
     }
 
     /// Refuse a reference to a task of `home` where that is another one: a board knows only its own.
@@ -196,7 +268,7 @@ impl Routed {
         }
         let own = self.home.name.as_ref().map_or("", HomeName::as_str);
         Err(HomeError::refused(
-            "other-home",
+            OTHER,
             format!("the command is for {own}, and a task there cannot refer to one of {home}; nothing was changed"),
         ))
     }
@@ -245,7 +317,7 @@ pub fn route(
     }
     if let [one, other, ..] = tasks.as_slice() {
         return Err(refused(
-            "other-home",
+            OTHER,
             format!(
                 "one command works on one Home, and these are tasks of {} and {}; nothing was changed",
                 one.name, other.name
@@ -284,60 +356,65 @@ pub fn route(
         .iter()
         .map(|home| home.name.clone())
         .collect();
-    let unclear = |(code, why, how): Unknown| Unrouted::Unclear {
-        homes: names.clone(),
-        code,
-        why,
-        how,
+    let unclear = |unknown: Unknown| match unknown {
+        Unknown::Unclear(code, why, how) => Unrouted::Unclear {
+            homes: registry.homes.clone(),
+            code,
+            why,
+            how,
+        },
+        Unknown::Refused(code, why) => refused(code, why),
     };
-    let several_homes = || format!("this machine has several Homes ({})", registry.names());
 
     let pinned = pin.and_then(|pin| registry.find(pin));
     let said = said.or(pinned.map(|home| (home, By::Pin)));
-    let several = registry.homes.len() > 1;
     // With one there is nobody to keep anything from, and it is that one whatever its copy says.
-    let looks = several && (launch.is_some() || words.path.is_some());
-    let copies = registry.homes.iter().filter(|_| looks);
-    let mut copies: Vec<Copy> = copies.map(|home| Copy::of(root, home)).collect();
+    let several = registry.homes.len() > 1;
+    let mut looked = Looked {
+        copies: match several {
+            true => registry
+                .homes
+                .iter()
+                .map(|home| Copy::of(root, home))
+                .collect(),
+            false => Vec::new(),
+        },
+        launch: launch.as_ref(),
+        registry: &registry,
+    };
     let (home, by) = match (said, registry.homes.as_slice(), needs) {
         (Some(said), ..) => said,
         (None, [only], _) => (only, By::Only),
         (None, _, Needs::Said(how)) => {
-            return Err(unclear(("home-required", several_homes(), how.into())));
+            let why = looked.several_homes();
+            return Err(unclear(Unknown::Unclear("home-required", why, how.into())));
         }
         (None, _, Needs::Any) => {
-            let named = words.path.as_deref().map(Launch::named);
-            let place = named.as_ref().or(launch.as_ref());
-            match by_place(&copies, place).map_err(unclear)? {
-                Some(name) => (find(name.as_str())?, By::Place),
-                None => {
-                    let default = registry.default.as_ref();
-                    let default = default.and_then(|name| registry.find(name.as_str()));
-                    let default = default.ok_or_else(|| {
-                        let why = format!("{}, and nothing here says which", several_homes());
-                        let how = "use --home <name>, or set one for outside of repositories with tsk home default <name>";
-                        unclear(("home-required", why, how.into()))
-                    });
-                    (default?, By::Default)
-                }
-            }
+            let (name, by) = looked.home_of(&words.about).map_err(unclear)?;
+            (find(name.as_str())?, by)
         }
     };
 
-    let own = copies.iter().position(|copy| copy.name == home.name);
-    let own = own.map(|at| copies.remove(at));
-    let others = Others(copies);
-    let is_its = |launch: &Launch| {
-        let has = own.as_ref().map(|own| own.has(&launch.place));
-        has == Some(Ok(true))
+    let own = looked.copies.iter().position(|copy| copy.name == home.name);
+    let own = own.map(|at| looked.copies.remove(at));
+    let others = Others(looked.copies);
+    let claim = |place: &Place| {
+        let claim = own.as_ref().map(|own| own.claim(place));
+        claim.and_then(Result::ok).unwrap_or(Claim::No)
     };
-    let objection = launch.as_ref().filter(|launch| !is_its(launch));
-    let withheld = objection.and_then(|launch| others.objection(launch));
+    check_told(words, by, &others, claim)?;
+    let objection = |launch: &Launch| others.objection(launch, claim(&launch.place));
+    let withheld = launch.as_ref().and_then(objection);
+    let (launch, doubted) = match withheld {
+        None => (launch, None),
+        Some(_) => (None, launch),
+    };
     let routed = Routed {
         home: root.at(home)?,
         by,
-        launch: launch.filter(|_| withheld.is_none()),
+        launch,
         withheld,
+        doubted,
         others,
         names,
     };
@@ -348,49 +425,199 @@ pub fn route(
     Ok(Some(routed))
 }
 
-/// A code, why nobody can tell which Home it is, and how a command says it.
-type Unknown = (&'static str, String, String);
-
-/// The one Home that has `place`, or `None` where the default one may stand in for it.
-fn by_place(copies: &[Copy], place: Option<&Launch>) -> Result<Option<HomeName>, Unknown> {
-    let Some(launch) = place else {
-        return Ok(None);
-    };
-    let path = terminal_text(&launch.place.path);
-    let mut found = Vec::new();
-    for copy in copies {
-        match copy.has(&launch.place) {
-            Ok(true) => found.push(copy.name.clone()),
-            Ok(false) => {}
-            Err(why) => {
-                let why = terminal_text(&why);
-                return Err((
-                    "home-unreadable",
-                    format!("the Home {why}, so nobody can tell whether it has {path}"),
-                    format!(
-                        "say which it is for with --home <name>; tsk list --home {} gets that board again",
-                        copy.name
-                    ),
+/// Refuse a command that would tell a Home of a directory or a file of another one, before that hears
+/// anything at all. `claim` is what the Home of the command has of a place.
+fn check_told(
+    words: &HomeWords,
+    by: By,
+    others: &Others,
+    claim: impl Fn(&Place) -> Claim,
+) -> Result<(), Unrouted> {
+    let is_said = matches!(words.told, Told::Checkout { is_typed: true }) && by == By::Flag;
+    let paths = words.about.iter().filter_map(|about| match about {
+        About::Path(path) if words.told != Told::Nothing && !is_said => Some(path),
+        _ => None,
+    });
+    for path in paths {
+        let launch = Launch::named(path);
+        if let Some(why) = others.objection(&launch, claim(&launch.place)) {
+            return Err(refused(OTHER, format!("{why}; nothing was sent")));
+        }
+    }
+    // Git is asked about each, for nothing where there is no other Home.
+    let files = words.files.iter().filter(|_| !others.0.is_empty());
+    for file in files {
+        for launch in Launch::around(file) {
+            let own = claim(&launch.place);
+            if own == Claim::Here {
+                break;
+            }
+            if let Some(why) = others.objection(&launch, own) {
+                let file = terminal_text(file.trim());
+                return Err(refused(
+                    OTHER,
+                    format!("{file} is not for this Home: {why}; nothing was sent"),
                 ));
             }
         }
     }
-    match found.as_slice() {
-        [only] => Ok(Some(only.clone())),
-        [] if launch.in_git || launch.is_unclear => Err((
-            UNKNOWN,
-            format!("no Home here has {path}"),
-            "say which it is for with --home <name>, which tells that Home of it when you add a task"
+    Ok(())
+}
+
+/// Why nobody can tell which Home it is.
+enum Unknown {
+    /// A code, the reason, and how a command says it.
+    Unclear(&'static str, String, String),
+    /// Naming one would not help.
+    Refused(&'static str, String),
+}
+
+/// What is kept here, to find the Home of a command that names none.
+struct Looked<'a> {
+    copies: Vec<Copy>,
+    launch: Option<&'a Launch>,
+    registry: &'a Registry,
+}
+
+impl Looked<'_> {
+    fn several_homes(&self) -> String {
+        format!("this machine has several Homes ({})", self.registry.names())
+    }
+
+    /// The one Home that all projects in `about` are for, each found as if it were alone.
+    fn home_of(&self, about: &[About]) -> Result<(HomeName, By), Unknown> {
+        let about = match about {
+            [] => &[About::Here],
+            about => about,
+        };
+        let mut found: Option<(HomeName, By)> = None;
+        for about in about {
+            let one = self.home_of_one(about)?;
+            match &found {
+                Some((home, _)) if *home != one.0 => {
+                    return Err(Unknown::Refused(
+                        OTHER,
+                        format!(
+                            "one command works on one Home, and this has tasks for {home} and {}; nothing was changed",
+                            one.0
+                        ),
+                    ));
+                }
+                Some(_) => {}
+                None => found = Some(one),
+            }
+        }
+        found.ok_or_else(|| self.no_default())
+    }
+
+    fn home_of_one(&self, about: &About) -> Result<(HomeName, By), Unknown> {
+        let named = match about {
+            About::Path(path) => Some(Launch::named(path)),
+            _ => None,
+        };
+        if let Some(launch) = named.as_ref().or(self.launch) {
+            if let Some(home) = self.by_place(launch)? {
+                return Ok((home, By::Place));
+            }
+        }
+        // The default one hears no word of a task for a project that it does not have.
+        if let About::Name(name) = about {
+            return Ok((self.by_name(name)?, By::Place));
+        }
+        let default = self.registry.default.clone();
+        let default = default.filter(|name| self.registry.find(name.as_str()).is_some());
+        let default = default.ok_or_else(|| self.no_default())?;
+        Ok((default, By::Default))
+    }
+
+    fn no_default(&self) -> Unknown {
+        Unknown::Unclear(
+            "home-required",
+            format!("{}, and nothing here says which", self.several_homes()),
+            "use --home <name>, or set one for outside of repositories with tsk home default <name>"
                 .into(),
-        )),
-        [] => Ok(None),
-        several => {
-            let names: Vec<_> = several.iter().map(HomeName::as_str).collect();
-            Err((
-                "ambiguous-home",
-                format!("more than one Home has {path} ({})", names.join(", ")),
+        )
+    }
+
+    /// What `ask` says of each Home. One that cannot be read may be the one.
+    fn each<T>(
+        &self,
+        what: &str,
+        ask: impl Fn(&Copy) -> Result<T, String>,
+    ) -> Result<Vec<(HomeName, T)>, Unknown> {
+        let answers = self.copies.iter().map(|copy| {
+            let answer = ask(copy).map_err(|why| {
+                Unknown::Unclear(
+                    "home-unreadable",
+                    format!(
+                        "the Home {}, so nobody can tell whether it has {what}",
+                        terminal_text(&why)
+                    ),
+                    format!(
+                        "say which it is for with --home <name>; tsk list --home {} gets that board again",
+                        copy.name
+                    ),
+                )
+            })?;
+            Ok((copy.name.clone(), answer))
+        });
+        answers.collect()
+    }
+
+    /// The one Home that has a project called `name`.
+    fn by_name(&self, name: &str) -> Result<HomeName, Unknown> {
+        let what = format!("a project called {}", terminal_text(name));
+        let found = self.each(&what, |copy| copy.calls_one(name))?;
+        let found: Vec<_> = found.into_iter().filter(|(_, has)| *has).collect();
+        match found.as_slice() {
+            [(only, _)] => Ok(only.clone()),
+            [] => Err(Unknown::Unclear(
+                UNKNOWN,
+                format!("no Home here has {what}, as far as this machine knows"),
                 "say which it is for with --home <name>".into(),
-            ))
+            )),
+            several => Err(ambiguous(&what, several.iter().map(|(home, _)| home), "")),
         }
     }
+
+    /// The one Home that has the place of `launch`, or `None` where the default one may stand in for
+    /// it. One that has that very checkout goes before every one that has a clone of it elsewhere.
+    fn by_place(&self, launch: &Launch) -> Result<Option<HomeName>, Unknown> {
+        let path = terminal_text(&launch.place.path);
+        let claims = self.each(&path, |copy| copy.claim(&launch.place))?;
+        let best = claims.iter().map(|(_, claim)| *claim).max();
+        let best = best.filter(|best| *best != Claim::No);
+        let found: Vec<_> = claims
+            .iter()
+            .filter(|(_, claim)| Some(*claim) == best)
+            .map(|(home, _)| home)
+            .collect();
+        match found.as_slice() {
+            [only] => Ok(Some((*only).clone())),
+            [] if launch.in_git || launch.is_unclear => Err(Unknown::Unclear(
+                UNKNOWN,
+                format!("no Home here has {path}"),
+                "say which it is for with --home <name>, which tells that Home of it when you add a task"
+                    .into(),
+            )),
+            [] => Ok(None),
+            several => {
+                // Neither is told where a clone of both is, until a person says it outright.
+                let settles = match best {
+                    Some(Claim::Origin) => "; tsk project link <project> <path> --home <name> settles it",
+                    _ => "",
+                };
+                Err(ambiguous(&path, several.iter().copied(), settles))
+            }
+        }
+    }
+}
+
+fn ambiguous<'a>(what: &str, homes: impl Iterator<Item = &'a HomeName>, settles: &str) -> Unknown {
+    let names: Vec<_> = homes.map(HomeName::as_str).collect();
+    Unknown::Unclear(
+        "ambiguous-home",
+        format!("more than one Home has {what} ({})", names.join(", ")),
+        format!("say which it is for with --home <name>{settles}"),
+    )
 }

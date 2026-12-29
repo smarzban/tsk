@@ -2,7 +2,10 @@
 //! task of the Home called `work`. Each verb's own parser reads them, so a title or a reply that
 //! looks like one never says anything.
 
+use serde_json::Value;
+
 use super::place::is_path;
+use crate::cli::artifacts::ArtifactsAction;
 use crate::cli::{approve, list, parser, watch};
 use crate::homes::HomeName;
 
@@ -19,12 +22,44 @@ pub struct HomeWords {
     pub on: Vec<HomeName>,
     /// `--all-homes`.
     pub all: bool,
-    /// The directory that it names, or works on without a word.
-    pub path: Option<String>,
+    /// The projects that it is about. None of them is the same as [`About::Here`].
+    pub about: Vec<About>,
+    /// What the Home is told of the directories among them.
+    pub told: Told,
+    /// The files of this machine that it has the Home keep the names of.
+    pub files: Vec<String>,
 }
 
-/// `word` as the Home that it begins with, and the rest. `None` where it names none.
+/// A project that a command is about.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum About {
+    /// The one of the directory it is given in, or the desk.
+    Here,
+    /// The one of this directory.
+    Path(String),
+    /// The one that people call this.
+    Name(String),
+}
+
+/// What a command tells a Home of the directories that it names.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Told {
+    /// It only looks for them.
+    #[default]
+    Nothing,
+    /// One that the Home does not have becomes a project there.
+    New,
+    /// It is a checkout of a project there. A person may say that to a Home which they name with
+    /// `--home`, when they also typed the directory (`is_typed`).
+    Checkout { is_typed: bool },
+}
+
+/// `word` as the Home that it begins with, and the rest. `None` where it names none, as a UUID that
+/// is written `urn:uuid:…` does.
 pub fn split_home(word: &str) -> Option<(HomeName, &str)> {
+    if parser::parse_task_address(word).is_ok() {
+        return None;
+    }
     let (name, rest) = word.split_once(':')?;
     Some((HomeName::parse(name).ok()?, rest))
 }
@@ -55,10 +90,33 @@ impl HomeWords {
         self.flag.as_deref().into_iter().chain(named).next()
     }
 
-    /// The same, about the directory `token` where that is one and no project's name.
+    /// The same, about the project that `-p` or a word names, if any.
     fn about(self, token: Option<String>) -> Self {
-        let path = token.filter(|token| is_path(token));
-        Self { path, ..self }
+        let about = token.map(About::of).into_iter().collect();
+        Self { about, ..self }
+    }
+
+    /// The same, for the plan `items`: their projects, and the Homes of the tasks they run after.
+    pub(super) fn of_plan(mut self, items: &[Value]) -> Self {
+        let about = items.iter().map(|item| match item["project"].as_str() {
+            Some(project) => About::of(project.to_string()),
+            None => About::Here,
+        });
+        let about: std::collections::BTreeSet<About> = about.collect();
+        self.about = about.into_iter().collect();
+        for home in crate::cli::add::homes_in_plan(items) {
+            self.of_after(home);
+        }
+        self
+    }
+}
+
+impl About {
+    fn of(token: String) -> Self {
+        match is_path(&token) {
+            true => Self::Path(token),
+            false => Self::Name(token),
+        }
     }
 }
 
@@ -68,11 +126,24 @@ pub(super) fn of(args: &[String]) -> Result<HomeWords, String> {
     Ok(match verb {
         "add" => {
             let add = parser::parse_flag_add(args)?;
-            add.homes.about(add.project)
+            HomeWords {
+                told: Told::New,
+                ..add.homes.about(add.project)
+            }
         }
         "approve" => approve::parse(args)?.homes,
         "archive" | "unarchive" => parser::parse_flag_archive(args, verb)?.homes,
-        "artifacts" => parser::parse_flag_artifacts(args)?.homes,
+        "artifacts" => {
+            let artifacts = parser::parse_flag_artifacts(args)?;
+            let files = match artifacts.action {
+                Some(ArtifactsAction::Add { target, .. }) => vec![target],
+                _ => Vec::new(),
+            };
+            HomeWords {
+                files,
+                ..artifacts.homes
+            }
+        }
         "checks" => parser::parse_flag_checks(args)?.homes,
         "edit" => parser::parse_flag_edit(args)?.homes,
         "list" => {
@@ -86,7 +157,10 @@ pub(super) fn of(args: &[String]) -> Result<HomeWords, String> {
                     parser::ProjectAction::Link { path, .. }
                     | parser::ProjectAction::Add { path, .. },
                 ) => HomeWords {
-                    path: Some(path.unwrap_or_else(|| ".".into())),
+                    told: Told::Checkout {
+                        is_typed: path.is_some(),
+                    },
+                    about: vec![About::Path(path.unwrap_or_else(|| ".".into()))],
                     ..project.homes
                 },
                 Some(
@@ -98,7 +172,13 @@ pub(super) fn of(args: &[String]) -> Result<HomeWords, String> {
             }
         }
         "reply" => parser::parse_flag_reply(args)?.homes,
-        "status" => parser::parse_flag_status(args)?.homes,
+        "status" => {
+            let status = parser::parse_flag_status(args)?;
+            HomeWords {
+                files: status.block.artifacts,
+                ..status.homes
+            }
+        }
         "steps" => parser::parse_flag_steps(args)?.homes,
         "watch" => {
             let watch = watch::parse(args)?.list;
@@ -151,7 +231,14 @@ mod tests {
         );
         for (verb, rest) in TAKEN {
             let line = [&[verb], rest].concat();
-            assert_eq!(said(&line), Ok(HomeWords::default()), "{line:?}");
+            let names_none = said(&line).expect("taken");
+            let said_none = HomeWords {
+                about: names_none.about.clone(),
+                told: names_none.told,
+                files: names_none.files.clone(),
+                ..HomeWords::default()
+            };
+            assert_eq!(names_none, said_none, "{line:?}");
             for home in [&["--home", "work"][..], &["--home=work"]] {
                 let line = [&[verb], home, rest].concat();
                 let flag = Some("work".to_string());
@@ -160,7 +247,7 @@ mod tests {
                     words,
                     HomeWords {
                         flag,
-                        ..HomeWords::default()
+                        ..said_none.clone()
                     },
                     "{line:?}"
                 );
@@ -228,25 +315,77 @@ mod tests {
     }
 
     #[test]
-    fn the_directory_a_command_is_about_is_the_one_it_names() {
-        let path = |line: &[&str]| said(line).expect("taken").path;
+    fn a_command_is_about_the_projects_it_names() {
+        // What is a whole path is another thing on Windows.
+        let app = std::env::temp_dir().join("app");
+        let app = app.to_str().expect("utf-8");
+        let about = |line: &[&str]| {
+            let words = said(line).expect("taken");
+            (words.about, words.told)
+        };
+        let path = |path: &str| vec![About::Path(path.into())];
+        let name = |name: &str| vec![About::Name(name.into())];
         assert_eq!(
-            path(&["add", "-t", "x", "-p", "/w/app"]).as_deref(),
-            Some("/w/app")
+            about(&["add", "-t", "x", "-p", app]),
+            (path(app), Told::New)
         );
-        assert_eq!(path(&["list", "-p", "~/app"]).as_deref(), Some("~/app"));
+        for near in [".", "..", "./app", "../app", "~/app"] {
+            let line = ["add", "-t", "x", "-p", near];
+            assert_eq!(about(&line).0, path(near), "{near}");
+        }
+        // A title may look like a path that is not there.
+        for title in ["app", "CI/CD"] {
+            let line = ["add", "-t", "x", "-p", title];
+            assert_eq!(about(&line).0, name(title), "{title}");
+        }
+        for line in [
+            &["list", "-p", app][..],
+            &["watch", "--once", "-p", app],
+            &["project", "archive", app],
+            &["project", "title", app, "x"],
+        ] {
+            assert_eq!(about(line), (path(app), Told::Nothing), "{line:?}");
+        }
+        let checkout = |is_typed| Told::Checkout { is_typed };
         assert_eq!(
-            path(&["watch", "--once", "-p", "/w"]).as_deref(),
-            Some("/w")
+            about(&["project", "link", "app"]),
+            (path("."), checkout(false))
         );
-        assert_eq!(path(&["project", "archive", "/w"]).as_deref(), Some("/w"));
-        assert_eq!(path(&["project", "link", "app"]).as_deref(), Some("."));
         assert_eq!(
-            path(&["project", "add", "App", "../b"]).as_deref(),
-            Some("../b")
+            about(&["project", "add", "App", app]),
+            (path(app), checkout(true))
         );
-        for none in [&["list"][..], &["list", "-p", "app"], &["add", "-t", "/w"]] {
-            assert_eq!(path(none), None, "{none:?}");
+        for none in [&["list"][..], &["edit", "T1", "--title", app]] {
+            assert_eq!(about(none).0, [], "{none:?}");
+        }
+    }
+
+    #[test]
+    fn a_command_names_the_files_that_its_home_is_to_keep() {
+        let files = |line: &[&str]| said(line).expect("taken").files;
+        assert_eq!(files(&["artifacts", "T1", "add", "/w/a.png"]), ["/w/a.png"]);
+        let review = [
+            "status",
+            "T1",
+            "review",
+            "--artifact",
+            "/a",
+            "--artifact=/b",
+        ];
+        assert_eq!(files(&review), ["/a", "/b"]);
+        assert!(files(&["artifacts", "T1", "remove", "1"]).is_empty());
+    }
+
+    /// `urn` could be the name of a Home, and this is one way to write a UUID.
+    #[test]
+    fn a_uuid_with_colons_names_no_home() {
+        let id = "urn:uuid:6ba7b810-9dad-11d1-80b4-00c04fd430c8";
+        for line in [
+            &["status", id, "done"][..],
+            &["list", id],
+            &["reply", id, "x"],
+        ] {
+            assert_eq!(said(line), Ok(HomeWords::default()), "{line:?}");
         }
     }
 

@@ -144,7 +144,7 @@ One machine can be a device of more than one Home, such as your own board and th
 - [Quick capture](/docs/capture/#in-the-terminal) goes by the same order, and asks when it cannot tell.
 - The board shows one Home. Open it with `TSK_HOME=work tsk`.
 - An approval is for one Home: `tsk approve work:T12`.
-- `TSK_HOME=work` holds for every command it is set for. A name that is not here refuses with `unknown-home`, also on a machine with a board of its own.
+- `TSK_HOME=work` holds for every command it is set for. Naming another Home, or `--all-homes`, then refuses with `home-pinned`. A name that is not here refuses with `unknown-home`, also on a machine with a board of its own.
 - `tsk join` goes by `TSK_HOME` too, for a Home that is here already. Only `--home` pairs a new one.
 - `tsk join --home work --replace` with another Home starts afresh: it gets no copy and no approval key of the one before. It refuses while changes wait.
 - Settings in `config.toml` belong to the machine, and hold for the boards of all its Homes.

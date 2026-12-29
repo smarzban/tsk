@@ -1229,38 +1229,47 @@ fn add_output<R: Read>(
     context: &InvocationContext,
 ) -> CliOutput {
     share_fetch_window(&input.state_dir);
-    if input.has_item_flags {
-        if input.title.is_none() {
-            return presenter::usage("title is required");
+    let values = match read_plan(&input, stdin, stdin_is_tty) {
+        Ok(Some((_, values))) => values,
+        Ok(None) => {
+            let json = input.json;
+            return match add::run(input, context) {
+                Ok(result) => presenter::added(result, json),
+                Err(error) => presenter::rejected(error),
+            };
         }
-        let json = input.json;
-        return match add::run(input, context) {
-            Ok(result) => presenter::added(result, json),
-            Err(error) => presenter::rejected(error),
-        };
-    }
-
-    const NOTHING_TO_ADD: &str = "title is required: use -t <title>, or pipe a JSON plan";
-    if input.file.is_none() && stdin_is_tty {
-        return presenter::usage(NOTHING_TO_ADD);
-    }
-
-    let source = match read_plan_source(&input, stdin) {
-        Ok(source) => source,
-        Err(reason) => return presenter::usage(&reason),
-    };
-    // Nobody piped a plan: `tsk add --json` without its title, in a harness that closes stdin.
-    if input.file.is_none() && source.trim_start_matches('\u{feff}').trim().is_empty() {
-        return presenter::usage(NOTHING_TO_ADD);
-    }
-    let values = match parse_plan(&source) {
-        Ok(values) => values,
         Err(reason) => return presenter::usage(&reason),
     };
     match add::run_plan(values, input.state_dir, context) {
         Ok(result) => presenter::plan(result),
         Err(error) => presenter::rejected(error),
     }
+}
+
+/// The JSON plan of `tsk add`, as it was typed and as its items. `None` for one task that the flags
+/// name. The error is what is wrong with the command, whatever board it is for.
+fn read_plan<R: Read + ?Sized>(
+    input: &parser::FlagAdd,
+    stdin: &mut R,
+    stdin_is_tty: bool,
+) -> Result<Option<(String, Vec<Value>)>, String> {
+    const NOTHING_TO_ADD: &str = "title is required: use -t <title>, or pipe a JSON plan";
+    if input.has_item_flags {
+        return match input.title {
+            Some(_) => Ok(None),
+            None => Err("title is required".into()),
+        };
+    }
+    if input.file.is_none() && stdin_is_tty {
+        return Err(NOTHING_TO_ADD.into());
+    }
+    let source = read_plan_source(input, stdin)?;
+    // Nobody piped a plan: `tsk add --json` without its title, in a harness that closes stdin.
+    if input.file.is_none() && source.trim_start_matches('\u{feff}').trim().is_empty() {
+        return Err(NOTHING_TO_ADD.into());
+    }
+    let items = parse_plan(&source)?;
+    Ok(Some((source, items)))
 }
 
 fn read_plan_source<R: Read + ?Sized>(

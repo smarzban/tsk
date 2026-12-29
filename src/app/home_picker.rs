@@ -9,7 +9,7 @@ use ratatui_core::layout::Rect;
 use ratatui_core::style::{Modifier, Style};
 
 use crate::app::terminal::{is_redraw_request, TerminalSession};
-use crate::homes::HomeName;
+use crate::homes::{HomeSlot, ResolvedHome};
 use crate::wrap::wrap_text_lines;
 
 const QUESTION: &str = "Which Home is this for?";
@@ -18,9 +18,20 @@ const KEYS: &str = "↑↓ choose · Enter opens the draft · Esc discards";
 /// Said where the directory is new to every Home: saving tells one of them of it.
 pub(super) const IS_TOLD: &str = "The one you choose hears of this directory once you save.";
 
+/// Said where that name is another Home by the time it is chosen.
+pub(super) const CHANGED: &str =
+    "the Homes of this machine were changed meanwhile; nothing was opened, run it again";
+
+/// Whether `found` is the Home that was `offered`. A name may be another one's by now.
+pub(super) fn is_offered(offered: &HomeSlot, found: &ResolvedHome) -> bool {
+    let slot = offered.slot.to_string();
+    found.home_dir.file_name() == Some(slot.as_ref())
+        && found.credentials.home_id == offered.home_id
+}
+
 struct Picker {
     why: Vec<String>,
-    homes: Vec<HomeName>,
+    homes: Vec<HomeSlot>,
     at: usize,
 }
 
@@ -28,12 +39,12 @@ struct Picker {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Answer {
     Open,
-    Home(HomeName),
+    Home(HomeSlot),
     Nothing,
 }
 
 impl Picker {
-    fn new(why: Vec<String>, homes: Vec<HomeName>) -> Self {
+    fn new(why: Vec<String>, homes: Vec<HomeSlot>) -> Self {
         Self { why, homes, at: 0 }
     }
 
@@ -80,7 +91,7 @@ impl Picker {
             } else {
                 (" ", plain)
             };
-            let end = add(&format!("{mark} {home}"), style);
+            let end = add(&format!("{mark} {}", home.name), style);
             if is_chosen {
                 chosen = end - 1;
             }
@@ -102,7 +113,7 @@ impl Picker {
 }
 
 /// Ask on this terminal which of `homes` it is, below `why` that is asked. `None` discards.
-pub(super) fn pick(why: Vec<String>, homes: Vec<HomeName>) -> io::Result<Option<HomeName>> {
+pub(super) fn pick(why: Vec<String>, homes: Vec<HomeSlot>) -> io::Result<Option<HomeSlot>> {
     let mut picker = Picker::new(why, homes);
     let mut session = TerminalSession::enter_live()?;
     let terminal = session.terminal_mut();
@@ -127,11 +138,23 @@ pub(super) fn pick(why: Vec<String>, homes: Vec<HomeName>) -> io::Result<Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device::Secret;
+    use crate::devices::HomeCredentials;
+    use crate::domain::EnvId;
+    use crate::homes::HomeName;
+
+    fn slot(name: &str) -> HomeSlot {
+        HomeSlot {
+            name: HomeName::parse(name).expect("a name"),
+            slot: uuid::Uuid::from_u128(
+                name.bytes().fold(0, |id, byte| id << 8 | u128::from(byte)),
+            ),
+            home_id: EnvId::parse(&format!("home-{name}")).expect("an id"),
+        }
+    }
 
     fn picker(homes: &[&str]) -> Picker {
-        let homes = homes
-            .iter()
-            .map(|home| HomeName::parse(home).expect("a name"));
+        let homes = homes.iter().map(|home| slot(home));
         let why = "no Home here has /w/a-long-name-of-a-repository".to_string();
         Picker::new(vec![why, IS_TOLD.into()], homes.collect())
     }
@@ -157,7 +180,7 @@ mod tests {
         let mut picker = picker(&["personal", "work"]);
         assert_eq!(press(&mut picker, KeyCode::Char('w')), Answer::Open);
         assert_eq!(press(&mut picker, KeyCode::Up), Answer::Open);
-        let work = HomeName::parse("work").expect("a name");
+        let work = slot("work");
         for _ in 0..3 {
             assert_eq!(press(&mut picker, KeyCode::Down), Answer::Open);
         }
@@ -170,23 +193,41 @@ mod tests {
         assert_eq!(picker.key(quit), Answer::Nothing);
     }
 
+    /// The name alone is not the Home: it may be another one's by now, or paired anew.
+    #[test]
+    fn only_the_home_that_was_offered_is_opened() {
+        let offered = slot("work");
+        let at = |slot: uuid::Uuid, home_id: &EnvId| ResolvedHome {
+            name: Some(offered.name.clone()),
+            machine_dir: "/state".into(),
+            home_dir: std::path::Path::new("/state/homes").join(slot.to_string()),
+            credentials: HomeCredentials {
+                version: HomeCredentials::VERSION,
+                home_id: home_id.clone(),
+                board_generation: uuid::Uuid::nil(),
+                device_id: uuid::Uuid::nil(),
+                name: "laptop".into(),
+                urls: Vec::new(),
+                ssh: None,
+                token: Secret::new([0; 32]),
+            },
+        };
+        let other = slot("personal");
+        assert!(is_offered(&offered, &at(offered.slot, &offered.home_id)));
+        assert!(!is_offered(&offered, &at(other.slot, &offered.home_id)));
+        assert!(!is_offered(&offered, &at(offered.slot, &other.home_id)));
+    }
+
     #[test]
     fn it_says_why_it_asks_and_wraps() {
-        let wide = screen(&picker(&["personal", "work"]), 60, 9);
-        assert_eq!(
-            wide,
-            [
-                QUESTION,
-                "no Home here has /w/a-long-name-of-a-repository",
-                IS_TOLD,
-                "",
-                "▸ personal",
-                "  work",
-                "",
-                KEYS,
-                "",
-            ]
-        );
+        let wide = screen(&picker(&["personal", "work"]), 60, 20);
+        let at = |text: &str| {
+            let row = wide.iter().position(|row| row == text);
+            row.unwrap_or_else(|| panic!("{text}: {wide:?}"))
+        };
+        let why = "no Home here has /w/a-long-name-of-a-repository";
+        let rows = [QUESTION, why, IS_TOLD, "▸ personal", "  work", KEYS].map(at);
+        assert!(rows.is_sorted(), "{wide:?}");
         let narrow = screen(&picker(&["personal", "work"]), 24, 16).join("");
         for word in ["repository", "save.", "▸ personal", "work", "discards"] {
             assert!(narrow.contains(word), "{word}: {narrow}");

@@ -8,16 +8,19 @@ use crate::agents::MergeMethod;
 use crate::cli::args::ArgCursor;
 use crate::cli::common;
 use crate::cli::context::InvocationContext;
+use crate::cli::home::offline::copy_of;
 use crate::cli::home::words::HomeWords;
 use crate::cli::home::HomeSession;
 use crate::cli::parser::TaskAddress;
 use crate::cli::runner::what_is_approved;
 use crate::cli::status::launch_released_after_done;
+use crate::device::Role;
 use crate::dispatch::exec::{home_router, way_of};
 use crate::dispatch::{self, Released};
 use crate::domain::{
     ApprovedAction, Brief, DomainState, EnvId, LaunchManifest, TargetEnv, Task, TaskScope, OWNER,
 };
+use crate::homes::{HomeName, ResolvedHome};
 use crate::signing::{digest_of, OwnerKey, OwnerPublicKey};
 use crate::text::terminal_text;
 use uuid::Uuid;
@@ -184,8 +187,8 @@ fn refused(code: &'static str, message: impl Into<String>) -> ApproveError {
     }
 }
 
-fn is_the_owner(context: &InvocationContext) -> Result<(), ApproveError> {
-    match context.actor == OWNER {
+fn is_the_owner(actor: &str) -> Result<(), ApproveError> {
+    match actor == OWNER {
         true => Ok(()),
         false => Err(refused(
             "owner-only",
@@ -245,10 +248,47 @@ pub fn key(
     state_dir: Option<PathBuf>,
     context: &InvocationContext,
 ) -> Result<OwnerPublicKey, ApproveError> {
-    is_the_owner(context)?;
+    is_the_owner(&context.actor)?;
     let key = context.make_owner_key(state_dir);
     let key = key.map_err(|error| ApproveError::Store(error.to_string()))?;
+    // What is printed is the key alone, and says of no Home. A runner trusts it for one.
+    if let Some((home, called)) = context.home().and_then(|home| Some((home, home.called()?))) {
+        home.note_once(format!("this is your key for the Home {called}"));
+    }
     Ok(key.public())
+}
+
+/// What this machine alone can say against the approval that `args` ask for, before the Home it is
+/// for hears of it: an agent asks, or the owner has no key for that Home here.
+pub(crate) fn check_here(
+    args: &[String],
+    home: &ResolvedHome,
+    actor: &str,
+) -> Result<(), ApproveError> {
+    // A mistake in the words is told by the verb itself.
+    let Ok(input) = parse(args) else {
+        return Ok(());
+    };
+    is_the_owner(actor)?;
+    if input.task.is_none() {
+        return Ok(());
+    }
+    // A device has one role for as long as it is paired, so the kept copy is right about it. With
+    // none the Home says so itself.
+    let role = copy_of(home).ok().map(|board| board.you.role);
+    if let Some(role) = role.filter(|role| *role < Role::Owner) {
+        let why = format!(
+            "this machine is a {} device, and only an owner one approves",
+            role.key()
+        );
+        return Err(refused("role-refused", why));
+    }
+    if input.what != What::Withdraw {
+        let key = OwnerKey::read(&home.home_dir);
+        let key = key.map_err(|error| ApproveError::Store(error.to_string()))?;
+        key.ok_or_else(|| no_key(home.name.as_ref()))?;
+    }
+    Ok(())
 }
 
 /// What was approved, and what that started.
@@ -273,7 +313,7 @@ pub fn run(
     confirm: Option<&str>,
     stdin: &mut dyn Read,
 ) -> Result<Approved, ApproveError> {
-    is_the_owner(context)?;
+    is_the_owner(&context.actor)?;
     let state_dir = context.state_dir(state_dir);
     let store = context.store(Some(state_dir.clone()));
     // Whoever takes an approval back signs nothing.
@@ -301,7 +341,8 @@ pub fn run(
     {
         // Nobody is asked on Home. A digest that is given there still has to be the right one.
         if home.is_some() || confirm.is_some() {
-            ask(&draft.shown(&board, home), confirm, stdin)?;
+            let named = home.map(|home| (home.title(), home.home_id()));
+            ask(&draft.shown(&board, named), confirm, stdin)?;
         }
         if let Some(home) = home {
             // They may have taken their time.
@@ -363,17 +404,18 @@ pub fn run(
 fn owner_key(context: &InvocationContext, state_dir: &Path) -> Result<OwnerKey, ApproveError> {
     let key = context.owner_key(Some(state_dir.to_path_buf()));
     let key = key.map_err(|error| ApproveError::Store(error.to_string()))?;
-    // A key of another Home may be here, and is none for this one.
-    let called = context.home().and_then(HomeSession::called);
+    key.ok_or_else(|| no_key(context.home().and_then(HomeSession::called)))
+}
+
+/// A key of another Home may be here, and is none for the one that is `called` so.
+fn no_key(called: Option<&HomeName>) -> ApproveError {
     let (for_it, flag) = called.map_or_else(Default::default, |home| {
         (format!(" for the Home {home}"), format!(" --home {home}"))
     });
-    key.ok_or_else(|| {
-        refused(
-            "no-key",
-            format!("you have no key{for_it} on this machine; tsk approve --key{flag} makes one, for tsk runner trust on each runner"),
-        )
-    })
+    refused(
+        "no-key",
+        format!("you have no key{for_it} on this machine; tsk approve --key{flag} makes one, for tsk runner trust on each runner"),
+    )
 }
 
 /// The commit that the base of `task` is at on its runner. `None` when the runner cannot say, and
@@ -509,15 +551,15 @@ impl Draft {
     }
 
     /// All that is signed, for the owner to read. What `board` calls the project and the machine
-    /// stands beside what the approval names them by. It begins with the Home that `home` is a link
-    /// to: what they call it, and the id that it proved as it let this machine in. The digest is of
+    /// stands beside what the approval names them by. It begins with the `home` that
+    /// it is for: what they call it, and the id that it proved as it let this machine in. The digest is of
     /// that too, so a yes to one Home is none to another with the same task.
-    fn shown(&self, board: &DomainState, home: Option<&HomeSession>) -> Shown {
+    fn shown(&self, board: &DomainState, home: Option<(&str, &EnvId)>) -> Shown {
         let manifest = &self.manifest;
         let project = &manifest.project_id;
         let mut lines = vec![format!("This is what you sign for {}:", self.name)];
-        if let Some(home) = home {
-            lines.push(format!("Home: {} ({})", home.title(), home.home_id()));
+        if let Some((called, id)) = home {
+            lines.push(format!("Home: {called} ({id})"));
         }
         lines.push(format!(
             "Machine: {} ({})",
@@ -641,6 +683,39 @@ mod tests {
         let mut typed = "n\ny\n".as_bytes();
         assert!(ask(&shown, None, &mut typed).is_err());
         assert_eq!(ask(&shown, None, &mut typed), Ok(()), "a line each");
+    }
+
+    /// Two Homes may have the same task and be called the same, one after the other. A yes to the
+    /// one is none to the other.
+    #[test]
+    fn the_digest_is_of_the_home_too() {
+        let mut board = DomainState::new();
+        let env = EnvId::of_device(Uuid::from_u128(1));
+        board.register_environment(&env, "devbox").expect("join");
+        let path = "/w/app".to_string();
+        let task = board.create_assigned(
+            "for an agent",
+            None,
+            TaskScope::Project { path },
+            crate::domain::ProvenanceOrigin::Manual,
+            None,
+            Some("claude".into()),
+        );
+        let task = task.expect("a task");
+        board.set_task_env(task, Some(env)).expect("sent there");
+        board.assign_numbers_for_persistence();
+        board.set_board_generation(Uuid::from_u128(2));
+        let draft = Draft::of(&board, TaskAddress::Id(task), &What::Launch, None);
+        let draft = draft.expect("a draft");
+        let [one, other] = ["home-one", "home-two"].map(|id| EnvId::parse(id).expect("an id"));
+        let shown = |home: &EnvId| draft.shown(&board, Some(("work", home)));
+        for home in [&one, &other] {
+            let line = format!("Home: work ({home})");
+            let text = shown(home).text;
+            assert!(text.lines().any(|it| it == line), "{line}: {text}");
+        }
+        assert_eq!(shown(&one).digest, shown(&one).digest);
+        assert_ne!(shown(&one).digest, shown(&other).digest);
     }
 
     #[test]

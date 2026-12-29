@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::offline::{needs_home, Keeper, Kept};
-use super::place::{is_path, Known, Launch, Place};
+use super::place::{absolute, is_path, Claim, Known, Launch, Place};
 use super::route::{By, Others, Routed};
 use super::translate::{translate, Untranslated};
 use super::{joined, name_of, Client, Failure, HomeBoard, HomeError, ANSWER};
@@ -23,7 +23,7 @@ use crate::dispatch::exec::BaseWord;
 use crate::domain::{DomainState, EnvId, TaskScope, OWNER};
 use crate::homes::HomeName;
 use crate::scope::{
-    expand_home, remote_project_key, resolve_permissive_project_path, ProjectResolveError,
+    remote_project_key, resolve_permissive_project_path, resolve_project_path, ProjectResolveError,
 };
 use crate::transport::{Handler, Peer, RpcError};
 
@@ -112,6 +112,8 @@ pub(crate) struct HomeSession {
     board: RefCell<HomeBoard>,
     /// What to say beside what the command says.
     notes: RefCell<Vec<String>>,
+    /// The one of them that tells of the board that is kept here.
+    away: RefCell<Option<String>>,
     /// What it is called on this machine, when it has a name.
     called: Option<HomeName>,
     /// Somebody said `--home` for this very command.
@@ -150,6 +152,7 @@ impl HomeSession {
         let keeper = Keeper::new(&state_dir, credentials);
         let name = name_of(credentials);
         let mut notes = Vec::new();
+        let mut away_note = None;
         let opened = dial(credentials, bell.clone()).and_then(|client| {
             keeper.entered();
             if let Some(why) = keeper.names_broken() {
@@ -169,7 +172,9 @@ impl HomeSession {
             // Nothing was asked for yet, so it does not matter whether Home heard any of it.
             Err(away) if away.may_pass() => {
                 let kept = keeper.kept(&away)?;
-                notes.push(offline(&name, &kept));
+                let note = offline(&name, &kept);
+                away_note = Some(note.clone());
+                notes.push(note);
                 (None, kept.board)
             }
             Err(refused) => return Err(refused),
@@ -183,6 +188,7 @@ impl HomeSession {
             client: RefCell::new(client),
             board: RefCell::new(board),
             notes: RefCell::new(notes),
+            away: RefCell::new(away_note),
             called: None,
             is_flagged: false,
             launch: None,
@@ -198,12 +204,28 @@ impl HomeSession {
 
     /// For the one command that `routed` is for.
     pub(super) fn for_command(self, routed: Routed) -> Self {
+        // The copy that was looked at may be older than what this Home has by now. Then it is told
+        // nothing that it does not say itself: it has that very checkout, and no other one has.
+        let doubted = routed.doubted.filter(|launch| {
+            let board = self.board.borrow();
+            let known = launch.place.known(&board.state, board.machine());
+            known.claim() == Claim::Here && !routed.others.may_have(&launch.place)
+        });
+        let withheld = routed.withheld.filter(|_| doubted.is_none());
         Self {
             called: routed.home.name,
             is_flagged: routed.by == By::Flag,
-            launch: routed.launch,
-            withheld: routed.withheld,
+            launch: routed.launch.or(doubted),
+            withheld,
             others: routed.others,
+            ..self
+        }
+    }
+
+    /// For a command that every Home gets: this one is called `name` here.
+    pub(super) fn called_as(self, name: Option<HomeName>) -> Self {
+        Self {
+            called: name,
             ..self
         }
     }
@@ -355,8 +377,18 @@ impl HomeSession {
             Not::Kept(setback) => self.set_back(setback),
         })?;
         self.released.replace(queued.released);
-        // It takes the place of what was said as the board was opened.
-        self.notes.replace(vec![offline(&self.name, &queued.kept)]);
+        // It takes the place of what was said of that as the board was opened, and of nothing else.
+        let now = offline(&self.name, &queued.kept);
+        let before = self.away.replace(Some(now.clone()));
+        let mut notes = self.notes.borrow_mut();
+        match notes
+            .iter_mut()
+            .find(|note| Some(&**note) == before.as_ref())
+        {
+            Some(note) => *note = now,
+            None => notes.push(now),
+        }
+        drop(notes);
         self.board.replace(queued.kept.board);
         Ok(queued.made)
     }
@@ -427,8 +459,8 @@ impl HomeSession {
         }
     }
 
-    /// A scope is asked for more than once in a command.
-    fn note_once(&self, note: String) {
+    /// Say `note` beside what the command says. A scope is asked for more than once in a command.
+    pub(crate) fn note_once(&self, note: String) {
         let mut notes = self.notes.borrow_mut();
         if !notes.contains(&note) {
             notes.push(note);
@@ -448,12 +480,26 @@ impl HomeSession {
         let machine = self.machine();
         let place = Place::named(token);
         let scope = place.map(|place| place.scope(board, &machine));
-        let gone = || board.project_at(&machine, token);
+        let path = absolute(token);
+        let gone = || board.project_at(&machine, &path);
         match scope {
             Some(TaskScope::Project { path }) => Ok(path),
             _ => gone()
-                .or_else(|| remote_project_key(&machine, token))
+                .or_else(|| remote_project_key(&machine, &path))
                 .ok_or_else(|| ProjectResolveError::NoDirectory(token.to_string())),
+        }
+    }
+
+    /// [`Self::project`], for a new task. Home hears nothing of one for a project that is not on its
+    /// board.
+    pub(crate) fn project_of_new(
+        &self,
+        token: &str,
+        board: &DomainState,
+    ) -> Result<String, ProjectResolveError> {
+        match is_path(token) {
+            true => self.project(token, board),
+            false => resolve_project_path(token, board, None),
         }
     }
 
@@ -473,7 +519,7 @@ impl HomeSession {
                 Some(token) if is_path(token) => {
                     let named = Place::named(token);
                     let place = named.clone().unwrap_or_else(|| Place {
-                        path: expand_home(token),
+                        path: absolute(token),
                         origin: None,
                     });
                     self.may_tell(&place).map_err(|why| self.fail(why))?;
@@ -517,13 +563,11 @@ impl HomeSession {
         Ok(())
     }
 
-    /// Whether Home may hear of `place`: it has it already, or no other Home of this machine does.
+    /// Whether Home may hear of `place`: it has that checkout already, or no other Home of this
+    /// machine has anything of it.
     fn may_tell(&self, place: &Place) -> Result<(), Failure> {
         let known = place.known(&self.board.borrow().state, &self.machine());
-        match known {
-            Known::No => self.others.check(place),
-            _ => Ok(()),
-        }
+        self.others.check(place, known.claim())
     }
 
     /// [`Self::tell`], for a person who says what `place` is. One that another Home has goes only to

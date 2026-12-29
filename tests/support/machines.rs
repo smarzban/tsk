@@ -98,6 +98,7 @@ export HOME="$root/$machine/home" TSK_STATE_DIR="$root/$machine/state"
 export PATH="$root/remote-bin:/usr/bin:/bin"
 mkdir -p "$HOME"
 cd "$HOME"
+if [ -e "$root/$machine-last-link" ]; then mv "$root/$machine-last-link" "$root/$machine-is-off"; fi
 echo $$ >"$root/$machine-serves"
 if [ -e "$root/$machine-is-heard" ]; then
   while IFS= read -r line; do
@@ -149,6 +150,11 @@ exec /bin/sh -c "exec $*"
             true => std::fs::remove_file(off).expect("on"),
             false => std::fs::write(off, "").expect("off"),
         }
+    }
+
+    /// Have `machine` out of reach once one more link was opened there.
+    pub(crate) fn last_link_to(&self, machine: &str) {
+        std::fs::write(self.flag_of(machine, "last-link"), "").expect("flag");
     }
 
     /// End the link to the board that was opened last, as a network does.

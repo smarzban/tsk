@@ -668,7 +668,7 @@ fn names(spool: &Spool) -> HandleNames {
 
 /// The copy of the board of `home` that is kept here, as it came: nobody is asked, nothing is sent,
 /// and what waits is not on it. The error is why there is none, after the name of that Home.
-pub(super) fn copy_of(home: &ResolvedHome) -> Result<HomeBoard, String> {
+pub(in crate::cli) fn copy_of(home: &ResolvedHome) -> Result<HomeBoard, String> {
     let mirror = read_mirror(&home.home_dir, &Link::of(&home.credentials));
     let mirror = mirror.map_err(|error| format!("cannot be read here: {error}"))?;
     let mirror = mirror.ok_or("has no copy of its board here yet")?;

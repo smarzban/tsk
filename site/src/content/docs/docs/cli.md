@@ -95,7 +95,7 @@ Rows the board paints as `N1`, `N2`… are notices: starter tasks and release no
 | `--all` (`list` and `watch` only) | Every project and the desk |
 
 - A bare name for `add` must match exactly one project the board knows: one with tasks, an archived one, or the repository you are in. Otherwise it refuses with `unknown-project`.
-- Only an absolute path to an existing directory creates a new project. Relative and missing paths refuse.
+- Only an absolute path to an existing directory creates a new project. Relative and missing paths refuse. On a [paired device](/docs/environments/#work-on-a-device), a relative path to an existing directory works too.
 - `tsk list -p <name>` lists nothing for an unknown name. When two or more projects share a name, it refuses with `unknown-project` and prints their paths (`Title (path)` when titled); pass a path instead.
 - A title matches before a basename, so `-p atlas` names the project titled `atlas` even when another project's folder is `atlas`.
 
@@ -108,13 +108,19 @@ A machine with [several Homes](/docs/environments/#several-homes) finds the Home
 | 1 | The Home you name: `--home work`, or a task such as `work:T12` |
 | 2 | The Home in `TSK_HOME` |
 | 3 | The only Home there is |
-| 4 | The one Home that has this directory, or a project with the same Git `origin` |
-| 5 | Outside of Git repositories, the default Home: [`tsk home default work`](#home) |
+| 4 | The one Home that has this repository as a checkout. A worktree counts as its main checkout |
+| 5 | The one Home that has a project with the same Git `origin` |
+| 6 | Outside of Git repositories, the one Home that has the project you name with `-p atlas` |
+| 7 | Outside of Git repositories, the default Home: [`tsk home default work`](#home) |
+
+**`TSK_HOME` is a fence.** While it is set, a command that names another Home refuses with `home-pinned`: by `--home`, by `work:T12`, or by `--all-homes` on a machine with several.
 
 - It goes by the copies of the boards on this machine, so it works offline too. While it looks, no Home hears of your directory.
-- `-p <path>` stands in for the directory you are in.
+- `-p <path>` stands in for the directory you are in, also a path such as `../atlas`. In a JSON plan each `project` does, and all of them have to lead to one Home.
 - A repository that no Home has refuses with `unknown-home`, also when there is a default. Add one task with `--home work`, and `work` has it from then on.
-- A Home is not told of a directory that is another Home's. `tsk add --home work` there adds to the desk of `work`, and a line on stderr says so.
+- A Home is not told of a directory that is another Home's. `tsk add --home work` there adds to the desk of `work`, and a line on stderr says so. The same `origin` does not change that.
+- To have two Homes share a directory, say it to the second one: `tsk project link atlas ~/code/atlas --home work`.
+- A file of a repository that is another Home's refuses as an artifact with `other-home`.
 - One command changes tasks of one Home. `--after work:T12` on a task of another Home refuses with `other-home`, and so does a plan with tasks of two. Nothing is saved then.
 - `approve` and `sync resolve` never go by the directory. Name the Home, or set `TSK_HOME`.
 - `tsk list --all-homes` and [`tsk sync --all-homes`](#sync) ask every Home.
@@ -126,10 +132,10 @@ tsk status work:T12 done
 | Code | Cause |
 | --- | --- |
 | `home-required` | Nothing says which Home it is |
-| `unknown-home` | No Home here has that name, or has this repository |
-| `ambiguous-home` | More than one Home has this directory or its `origin` |
+| `unknown-home` | No Home here has that name, this repository, or the project you named |
+| `ambiguous-home` | More than one Home has this checkout, its `origin`, or a project of that name |
 | `home-mismatch` | `--home` and the task name different Homes |
-| `home-pinned` | `TSK_HOME` is another Home than the one the command names |
+| `home-pinned` | `TSK_HOME` is another Home than the one the command names, or the command has `--all-homes` |
 | `other-home` | The command is about tasks of two Homes, or tells one Home of another one's directory |
 | `home-unreadable` | The copy of a Home's board is missing or damaged, so nobody can tell. `tsk list --home <name>` gets it again |
 
@@ -292,6 +298,8 @@ tsk list --all --thread release --json
 ```json
 [{"home":"personal","result":[]},{"home":"work","error":{"code":"revoked","message":"…"}}]
 ```
+
+`--on work:T12` finds what waits on T12 of `work`, and nothing in any other Home.
 
 A `result` is what `tsk list --json` prints for that Home. When a Home cannot answer, the others are still listed, and the exit is 1.
 
@@ -883,7 +891,7 @@ tsk approve --key [--home <name>] [--state-dir <dir>]
 | `--key` | Print your public key for [`tsk runner trust`](#runner). Makes a key when there is none |
 | `--confirm <digest>` | Sign without a question, and only what has this digest |
 
-On a machine with [several Homes](#which-home) each Home has a key of its own. Name the Home, also for `--key`: `tsk approve work:T12`. Without a name it refuses with `home-required`.
+On a machine with [several Homes](#which-home) each Home has a key of its own. Name the Home, also for `--key`: `tsk approve work:T12`. `TSK_HOME` names one too. Otherwise it refuses with `home-required`. `--key` prints the key alone on stdout, and on stderr which Home it is for.
 
 On Home it signs at once. On a device it first shows, on stderr, all that you sign and the Home it is for, then a `Digest:` line and `Sign it? [y/N]`. Where nobody can answer, it refuses with `needs-terminal`. Read the text, then sign exactly that:
 

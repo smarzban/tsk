@@ -403,19 +403,28 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - `ClientRoot::resolve` refuses rather than guess, and a `TSK_HOME` that names none never falls back to a
   board here.
 - Which Home a command, a board or a quick capture is for is found by `home/route.rs` alone, before anything
-  is asked, sent or run. It reads the list of Homes and the kept copies, without a lock (`spool::read_mirror`). Never open a session to find it: that sends
-  what waits, and tells a Home that has nothing to do with the command.
+  is asked, sent or run. It reads the list of Homes and the kept copies, without a lock
+  (`spool::read_mirror`). Never open a session to find it: that sends what waits, and tells a Home that has
+  nothing to do with the command.
 - A repository that no Home has goes to none, also not to the default Home: a new task would tell that one
-  where the repository is and what it is a clone of. A copy that cannot be read stops the guess.
+  where the repository is and what it is a clone of. A copy that cannot be read stops the guess. Nor does
+  the default one hear of a task for a project by a name that is not on its board.
+- How a board knows a place is a `Claim`: `Here` for that very checkout, `Origin` for a project with the same
+  address. `Here` wins the choice of a Home. And it alone lets a Home be told of a place that another one
+  has: anyone may have a project with that address, and it says nothing of a checkout of somebody else.
 - A Home is never told of a directory that another one has (`Others::objection`). `Routed::launch` is then
   `None`, for the board and quick capture too. A session gets its place from there, never from the process.
-  Only a person who names both, the directory and the Home, has it told (`check_out`).
+  Only a person who names both, the directory and the Home, has it told (`check_out`). `check_told` refuses
+  before the first dial, for directories, files and every project of a plan.
+- An open board asks once more before it tells of its directory (`Guard`), and the picker compares the slot
+  and the id of what it showed: names and claims change while they are open.
 - `approve` and `sync resolve` need a Home that somebody named (`Needs::Said`). Each Home has its own
   `owner-key.json`, and the text that is signed begins with the Home and its id: the digest of one is
   never that of another.
 - `--all-homes` runs one session for each Home, and none is told of another or of where the command was
   given. One that failed is an error in the answer, never an empty list.
-- A plan is read once, before anyone is asked, and is refused whole when it names two Homes.
+- A plan is read once, before its Home is looked for: its projects say which that is, and whoever pipes it may
+  take their time. It is refused whole when it is for two Homes.
 - Every change to the Homes goes through `ClientRoot::locked`. It writes `homes/pending.json` first, and
   replaces `home.json` in one step. That file alone says which Homes there are: `settle` finishes or takes
   back what was noted by it. Without the note nothing of a Home is ever removed. With it a slot goes only

@@ -208,7 +208,7 @@ impl InvocationContext {
         if let Some(home) = self.home() {
             return match project {
                 Some(token) => home
-                    .project(token, domain)
+                    .project_of_new(token, domain)
                     .map(|path| TaskScope::Project { path }),
                 None if global => Ok(TaskScope::Global),
                 None => Ok(home.scope(domain)),

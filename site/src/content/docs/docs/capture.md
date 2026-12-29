@@ -120,7 +120,7 @@ When tsk cannot tell which Home it is, it asks before the draft opens:
 | `Enter` | Open the draft for that Home |
 | `Esc`, `ctrl+c` | Discard |
 
-No Home hears of the directory until you save.
+No Home hears of the directory until you save. If a Home was renamed or replaced while tsk asked, nothing opens: run it again.
 
 ## From an agent or script
 

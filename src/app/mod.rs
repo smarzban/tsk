@@ -181,7 +181,15 @@ fn board_of(
             }
             match home_picker::pick(said, homes)? {
                 None => return Ok(Whose::Nobodys),
-                Some(home) => find(Some(home.to_string())),
+                Some(offered) => {
+                    let found = find(Some(offered.name.to_string()));
+                    match &found {
+                        Ok(Some(found)) if !home_picker::is_offered(&offered, &found.home) => {
+                            return Err(home_picker::CHANGED.into());
+                        }
+                        _ => found,
+                    }
+                }
             }
         }
         routed => routed,
@@ -205,7 +213,7 @@ fn run_capture(state_dir: PathBuf) -> Result<(), Box<dyn Error>> {
 /// The board of Home, or a quick capture onto it.
 fn run_elsewhere(routed: Routed, quick_capture: bool) -> Result<(), Box<dyn Error>> {
     crate::scope::with_projects_elsewhere(true, || {
-        let withheld = routed.withheld.clone();
+        let withheld = routed.withheld_from_board();
         let mut board = backend::open_elsewhere(routed)?;
         let mut model = bootstrap::model_elsewhere(&board, !quick_capture);
         if let Some(why) = withheld {

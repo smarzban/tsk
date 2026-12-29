@@ -11,7 +11,7 @@ use super::session::HomeSession;
 use super::sync::{self, FlagSync};
 use super::{name_of, Failure, HomeError};
 use crate::cli::context::InvocationContext;
-use crate::cli::list::{self, ListError, ListFormat, ListOutput};
+use crate::cli::list::{self, ListError, ListFormat, ListOutput, OnFilter};
 use crate::cli::presenter::{self, OfHome};
 use crate::cli::{args, as_context, CliOutput};
 use crate::homes::{ClientRoot, HomeName, Paired, ResolvedHome, HOME_ENV};
@@ -123,9 +123,12 @@ pub(super) fn list(
     };
     let output = list::parse(words).map(|input| input.output);
     let output = output.unwrap_or_default();
+    let names: Vec<_> = homes.iter().filter_map(|home| home.name.clone()).collect();
     // One in another thread cannot be read by this one's owner name, so each reads the words anew.
     let answers = each(&homes, |asked| {
-        of_home(asked, |home| list_at(home, words, terminal_width, given))
+        of_home(asked, |home| {
+            list_at(home, &names, words, terminal_width, given)
+        })
     });
     let is_table = output.format == ListFormat::Tsv && !(output.count || output.summary);
     presenter::each_home(
@@ -138,17 +141,25 @@ pub(super) fn list(
 
 fn list_at(
     home: &ResolvedHome,
+    names: &[HomeName],
     words: &[String],
     terminal_width: Option<usize>,
     given: &Given,
 ) -> Result<(String, Vec<String>), Failure> {
     let dial = std::sync::Arc::clone(&given.dial);
     let session = HomeSession::open_by(dial, &home.credentials, home.home_dir.clone())?;
-    let session = Rc::new(session);
+    let session = Rc::new(session.called_as(home.name.clone()));
     let context = InvocationContext::at_home(&given.actor, Rc::clone(&session));
     let listed = with_projects_elsewhere(true, || {
         as_context(args::scan_state_dir(words), &context, || {
-            let input = list::parse(words).map_err(|why| ("usage".to_string(), why))?;
+            let mut input = list::parse(words).map_err(|why| ("usage".to_string(), why))?;
+            let on = input.homes.on.iter().find(|on| names.contains(on));
+            if let (Some(_), Some((filter, _))) = (
+                on.filter(|on| home.name.as_ref() != Some(on)),
+                &mut input.on,
+            ) {
+                *filter = OnFilter::Elsewhere;
+            }
             let output = ListOutput {
                 home: home.name.clone(),
                 ..input.output.clone()

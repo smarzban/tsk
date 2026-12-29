@@ -30,7 +30,25 @@ pub enum Known {
     No,
 }
 
+/// How much of a claim a board has to a [`Place`], from none to all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Claim {
+    No,
+    /// It has a project with the same origin. Anyone may clone that, here too.
+    Origin,
+    /// It has this very repository as a checkout. A worktree is one of its main checkout.
+    Here,
+}
+
 impl Known {
+    pub fn claim(&self) -> Claim {
+        match self {
+            Self::Here(_) => Claim::Here,
+            Self::Clone(_) | Self::Several(_) => Claim::Origin,
+            Self::No => Claim::No,
+        }
+    }
+
     /// Why nobody can tell which project it is, for [`Self::Several`].
     pub(crate) fn ambiguous(projects: &[String], board: &DomainState) -> Failure {
         let names = projects.iter().map(|project| board.project_name(project));
@@ -134,12 +152,45 @@ impl Launch {
         let found = place.and_then(|place| Self::of(Path::new(&place.path)));
         found.unwrap_or_else(|| Self {
             place: Place {
-                path: expand_home(path),
+                path: absolute(path),
                 origin: None,
             },
             in_git: false,
             is_unclear: true,
         })
+    }
+
+    /// The places that the name of `file` tells of: its repository, and each directory that it is
+    /// below. None for a URL, and for what is no whole path here.
+    pub fn around(file: &str) -> Vec<Self> {
+        let file = Path::new(file.trim());
+        if !file.has_root() {
+            return Vec::new();
+        }
+        let mut around = Vec::new();
+        for directory in file.ancestors() {
+            let is_there = directory.is_dir();
+            let launch = match is_there {
+                true => Self::of(directory),
+                // A checkout may be gone, and its Home still has it.
+                false => Some(Self {
+                    place: Place {
+                        path: directory.to_string_lossy().into_owned(),
+                        origin: None,
+                    },
+                    in_git: false,
+                    is_unclear: false,
+                }),
+            };
+            if let Some(launch) = launch.filter(|launch| !around.contains(launch)) {
+                around.push(launch);
+            }
+            // What is above a repository is not what it is in.
+            if around.last().is_some_and(|it: &Self| it.in_git) {
+                break;
+            }
+        }
+        around
     }
 
     /// The project it is on `board`, when it is one or may become one.
@@ -152,7 +203,20 @@ impl Launch {
     }
 }
 
-/// Whether `token` names a directory and not a project.
+/// Whether `token` names a directory and not a project. A title may have a `/` in it, so between the
+/// two only a directory that is there says that it is one.
 pub fn is_path(token: &str) -> bool {
-    token.starts_with('~') || Path::new(token).is_absolute()
+    let is_separator = |c: char| c == '/' || (cfg!(windows) && c == '\\');
+    let first = token.split(is_separator).next();
+    token.starts_with('~')
+        || Path::new(token).is_absolute()
+        || matches!(first, Some("." | ".."))
+        || token.contains(is_separator) && Path::new(token).is_dir()
+}
+
+/// The directory `path` that a person named, from the root on, also when it is not there.
+pub fn absolute(path: &str) -> String {
+    let path = expand_home(path);
+    let whole = std::path::absolute(&path);
+    whole.map_or(path, |whole| whole.to_string_lossy().into_owned())
 }

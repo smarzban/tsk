@@ -36,7 +36,9 @@ fn git(directory: &Path, args: &[&str]) {
 
 impl Two {
     fn new() -> Self {
+        // Git on Windows makes no worktree at a path with `\\?\` before it.
         let root = temp_dir("two").canonicalize().expect("root");
+        let root = crate::repository::plain(root);
         let device = root.join("device");
         std::fs::create_dir_all(&device).expect("device");
         let homes = ["personal", "work"].map(|name| {
@@ -104,15 +106,49 @@ impl Two {
     }
 
     fn run(&self, from: Option<&Path>, pin: Option<&str>, args: &[&str], typed: &str) -> CliOutput {
+        self.run_reading(from, pin, args, &mut typed.as_bytes(), typed.is_empty())
+    }
+
+    fn run_as(
+        &self,
+        actor: &str,
+        from: Option<&Path>,
+        pin: Option<&str>,
+        args: &[&str],
+    ) -> CliOutput {
+        self.run_by(actor, from, pin, args, &mut std::io::empty(), true)
+    }
+
+    fn run_reading(
+        &self,
+        from: Option<&Path>,
+        pin: Option<&str>,
+        args: &[&str],
+        typed: &mut impl std::io::Read,
+        is_tty: bool,
+    ) -> CliOutput {
+        self.run_by(OWNER, from, pin, args, typed, is_tty)
+    }
+
+    fn run_by(
+        &self,
+        actor: &str,
+        from: Option<&Path>,
+        pin: Option<&str>,
+        args: &[&str],
+        typed: &mut impl std::io::Read,
+        is_tty: bool,
+    ) -> CliOutput {
         let dir = self.device.to_str().expect("utf-8");
         // What comes after a `--` is a text.
         let (verb, rest) = args.split_first().expect("a verb");
         let args = [&["tsk", verb, "--state-dir", dir][..], rest].concat();
         let args: Vec<String> = args.into_iter().map(str::to_string).collect();
         let from = from.map(Path::to_path_buf);
+        let actor = actor.to_string();
         let homes = self.homes.each_ref().map(|(_, _, way)| way.clone());
         let given = || Given {
-            actor: OWNER.into(),
+            actor,
             pin: pin.map(str::to_string),
             launch: Box::new(move || Launch::of(from.as_deref()?)),
             dial: Arc::new(move |own: &HomeCredentials, bell: Bell| {
@@ -121,12 +157,7 @@ impl Two {
                 way.expect("a way").client(own, bell)
             }),
         };
-        let output = run_by(
-            &args,
-            &mut typed.as_bytes(),
-            (typed.is_empty(), None),
-            given,
-        );
+        let output = run_by(&args, typed, (is_tty, None), given);
         output.unwrap_or_else(|| panic!("{args:?} is left to a board of this machine"))
     }
 
@@ -154,6 +185,17 @@ impl Two {
         assert_eq!(output.stdout, "", "{args:?}");
         assert_eq!(self.heard(), before, "{args:?}: a Home heard of it");
         output.stderr
+    }
+
+    /// The same for a plan that is piped, with `flags`.
+    fn refuses_plan(&self, from: Option<&Path>, flags: &[&str], plan: &Value, code: &str) {
+        let before = self.heard();
+        let args = [&["add"], flags].concat();
+        let output = self.run(from, None, &args, &plan.to_string());
+        assert_eq!(output.code, 1, "{plan}: {output:?}");
+        let said = output.stderr.contains(&format!(": {code}: "));
+        assert!(said, "{plan}: {output:?}");
+        assert_eq!(self.heard(), before, "{plan}: a Home heard of it");
     }
 
     /// The desk's first task of the Home that `args` in `from` went to.
@@ -232,13 +274,13 @@ fn a_repository_leads_to_the_one_home_that_has_it() {
         if away {
             two.homes.iter().for_each(|home| home.2.go_away());
         }
-        for (from, home) in [
-            (&ours, "work"),
-            (&below, "work"),
-            (&worktree, "work"),
-            (&clone, "personal"),
+        for (what, from, home) in [
+            ("checkout", &ours, "work"),
+            ("below", &below, "work"),
+            ("worktree", &worktree, "work"),
+            ("clone", &clone, "personal"),
         ] {
-            let title = format!("{away} {}", from.display());
+            let title = format!("{what} {away}");
             let output = two.ok(Some(from), &["add", "-t", &title]);
             assert_eq!(
                 output.stderr.contains("cannot be reached"),
@@ -259,40 +301,127 @@ fn a_repository_leads_to_the_one_home_that_has_it() {
     assert_eq!(garden.count(), 1, "the clone's, and nothing of the other's");
 }
 
+/// Two Homes that each have a project of it, or each have this very checkout: only a person can say.
 #[test]
 fn a_repository_of_two_homes_goes_to_neither() {
     let two = Two::new();
-    let both = two.repository("both", Some("app"));
+    let clone = two.repository("clone", Some("app"));
     two.give_origin("personal", "App", "app");
-    // It has only the directory: the project there is a clone of something else.
-    git(&both, &["remote", "remove", "origin"]);
-    let path = both.to_str().expect("utf-8");
-    two.ok(None, &["project", "add", "Other", path, "--home", "work"]);
-    git(
-        &both,
-        &[
-            "remote",
-            "add",
-            "origin",
-            &format!("https://example.com/app/{CANARY}"),
-        ],
-    );
-    let said = two.refused(Some(&both), None, &ADD, "ambiguous-home");
-    assert!(
-        said.contains("personal, work") && said.contains("--home <name>"),
-        "{said}"
-    );
-    assert_eq!(
-        two.went_to(Some(&both), &["list", "--home", "work"]),
-        "work"
-    );
-    assert_eq!(
-        two.went_to(Some(&both), &["list", "--home", "personal"]),
-        "personal"
-    );
+    two.give_origin("work", "Tools", "app");
+    let shared = two.repository("shared", None);
+    two.give("personal", &shared);
+    two.give("work", &shared);
     // Also with a default: that is for outside of repositories.
-    set_default(&two, "work");
-    two.refused(Some(&both), None, &["list"], "ambiguous-home");
+    for default in [None, Some("work")] {
+        if let Some(default) = default {
+            set_default(&two, default);
+        }
+        for (both, settles) in [(&clone, true), (&shared, false)] {
+            let said = two.refused(Some(both), None, &ADD, "ambiguous-home");
+            assert!(
+                said.contains("personal, work") && said.contains("--home <name>"),
+                "{said}"
+            );
+            assert_eq!(said.contains("tsk project link"), settles, "{said}");
+            for home in ["personal", "work"] {
+                assert_eq!(two.went_to(Some(both), &["list", "--home", home]), home);
+            }
+        }
+    }
+}
+
+/// Anyone may have a project with that origin. The Home that has this very checkout goes first.
+#[test]
+fn a_checkout_goes_before_a_clone_of_another_home() {
+    let two = Two::new();
+    let ours = two.repository("ours", Some("app"));
+    two.give("personal", &ours);
+    two.give_origin("work", "App", "app");
+    let commit = "-c user.name=t -c user.email=t@e commit -qm1 --allow-empty";
+    git(&ours, &commit.split(' ').collect::<Vec<_>>());
+    let worktree = two.root.join("elsewhere");
+    let at = worktree.to_str().expect("utf-8");
+    git(&ours, &["worktree", "add", "-q", "-b", "wt", at]);
+    let clone = two.repository("a-clone", Some("app"));
+    for (from, title) in [(&ours, "from one"), (&worktree, "from another")] {
+        assert_eq!(two.went_to(Some(from), &["list"]), "personal");
+        two.ok(Some(from), &["add", "-t", title]);
+    }
+    let made = two.state("personal");
+    let made = made
+        .tasks()
+        .iter()
+        .filter(|task| task.title.starts_with("from"));
+    assert!(made.clone().count() == 2 && made.clone().all(|task| task.scope != TaskScope::Global));
+    // Another clone is no more the one's than the other's.
+    two.refused(Some(&clone), None, &ADD, "ambiguous-home");
+}
+
+/// `work` has a project with that origin. That `personal` has a checkout of it, and where, is no
+/// word for `work`, whoever asks for what there.
+#[test]
+fn a_home_with_the_same_origin_never_hears_of_the_checkout_of_another() {
+    let two = Two::new();
+    let ours = two.repository("ours", Some("app"));
+    two.give("personal", &ours);
+    two.give_origin("work", "App", "app");
+    let from = Some(&*ours);
+    let here = ours.to_str().expect("utf-8");
+    for (title, pin) in [("flagged", None), ("pinned", Some("work"))] {
+        let flag: &[&str] = if pin.is_none() {
+            &["--home", "work"]
+        } else {
+            &[]
+        };
+        let added = two.run(from, pin, &[&["add", "-t", title], flag].concat(), "");
+        assert_eq!(added.code, 0, "{added:?}");
+        assert!(
+            added
+                .stderr
+                .contains("so work is not told of it; this is the desk there"),
+            "{added:?}"
+        );
+        let named = [&["add", "-t", "x", "-p", here], flag].concat();
+        two.refused(from, pin, &named, "other-home");
+        two.refused(None, pin, &named, "other-home");
+    }
+    assert_eq!(two.titles("work")[2..], ["flagged", "pinned"]);
+    let made = two.state("work");
+    assert!(made
+        .tasks()
+        .iter()
+        .all(|task| task.scope == TaskScope::Global));
+    assert!(!two.way("work").heard().contains(CANARY));
+    // A person who names both has it told.
+    two.ok(from, &["project", "link", "App", here, "--home", "work"]);
+    assert!(two.way("work").heard().contains(CANARY));
+}
+
+/// The copy of `work` here is from before it got this checkout. It says so itself by the time it is
+/// asked, and no other Home has that one.
+#[test]
+fn a_home_that_has_the_checkout_by_now_is_taken_at_its_word() {
+    for personal_has_it in [false, true] {
+        let two = Two::new();
+        let ours = two.repository("ours", Some("app"));
+        let mirror = two.slot("work").join("mirror.json");
+        let old = std::fs::read(&mirror).expect("a copy");
+        two.give("work", &ours);
+        match personal_has_it {
+            true => two.give("personal", &ours),
+            false => two.give_origin("personal", "App", "app"),
+        }
+        std::fs::write(&mirror, old).expect("write");
+        let added = two.ok(Some(&ours), &[&ADD[..], &["--home", "work"]].concat());
+        assert_eq!(
+            added.stderr.contains("not told of it"),
+            personal_has_it,
+            "{added:?}"
+        );
+        let made = two.state("work");
+        let made = made.tasks().last().expect("a task");
+        assert_eq!(made.scope == TaskScope::Global, personal_has_it);
+    }
 }
 
 fn set_default(two: &Two, name: &str) {
@@ -512,12 +641,259 @@ fn a_plan_with_a_task_of_another_home_is_not_made_at_all() {
         {"title": "new", "project": new},
         {"title": "theirs", "project": theirs},
     ]);
-    let before = two.way("personal").changes().len();
-    let output = two.run(Some(&ours), None, &["add"], &plan.to_string());
-    assert_eq!(output.code, 1, "{output:?}");
-    assert!(output.stderr.contains(": other-home: "), "{output:?}");
-    assert_eq!(two.way("personal").changes().len(), before);
+    two.refuses_plan(Some(&ours), &[], &plan, "unknown-home");
+    two.refuses_plan(Some(&ours), &["--home", "personal"], &plan, "other-home");
     assert_eq!(two.titles("personal").len(), 2);
+}
+
+/// Every project in a plan says where the plan goes, each as if its task were added alone.
+#[test]
+fn a_plan_goes_where_all_of_its_projects_are() {
+    let two = Two::new();
+    set_default(&two, "personal");
+    let (ours, theirs) = (two.repository("ours", None), two.repository("theirs", None));
+    let unknown = two.repository("unknown", Some("unknown"));
+    two.give("personal", &ours);
+    two.give("work", &theirs);
+    let plan = |projects: &[Value]| {
+        let items = projects.iter().enumerate();
+        let item = |(at, project)| json!({"title": format!("{CANARY} {at}"), "project": project});
+        Value::from(items.map(item).collect::<Vec<_>>())
+    };
+    let called = json!("work's theirs-canary");
+    // The default Home is for what is in no repository, and hears nothing of this one.
+    two.refuses_plan(None, &[], &plan(&[json!(unknown)]), "unknown-home");
+    for mixed in [
+        plan(&[json!(ours), json!(theirs)]),
+        plan(&[json!(theirs), Value::Null]),
+        plan(&[called.clone(), json!(ours)]),
+    ] {
+        two.refuses_plan(None, &[], &mixed, "other-home");
+    }
+    let before = two.heard();
+    for broken in ["[{", "{}", "[1] [2]"] {
+        let output = two.run(None, None, &["add", "--home", "work"], broken);
+        assert_eq!(output.code, 2, "{output:?}");
+    }
+    assert_eq!(two.heard(), before, "nobody hears of a plan that is none");
+    let output = two.run(
+        None,
+        None,
+        &["add"],
+        &plan(&[json!(theirs), called]).to_string(),
+    );
+    assert_eq!(output.code, 0, "{output:?}");
+    assert_eq!(two.titles("work").len(), 4);
+    assert_eq!(two.heard()[0], before[0]);
+}
+
+/// Whoever pipes a plan may take their time. What another Home got meanwhile is that one's.
+#[test]
+fn a_plan_is_read_before_anyone_is_looked_for() {
+    struct Slow<'a>(&'a Two, &'a Path, Option<std::io::Cursor<Vec<u8>>>);
+    impl std::io::Read for Slow<'_> {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            let Self(two, path, typed) = self;
+            let typed = typed.get_or_insert_with(|| {
+                two.give("personal", path);
+                std::io::Cursor::new(json!([{"title": "x", "project": path}]).to_string().into())
+            });
+            typed.read(into)
+        }
+    }
+    let two = Two::new();
+    let late = two.repository("late", None);
+    let mut typed = Slow(&two, &late, None);
+    let output = two.run_reading(None, None, &["add", "--home", "work"], &mut typed, false);
+    assert!(output.stderr.contains(": other-home: "), "{output:?}");
+    assert!(!two.way("work").heard().contains(CANARY));
+}
+
+/// A name leads to the Home that has the project, and never makes the default one hear of a task
+/// that is for another.
+#[test]
+fn a_project_is_found_by_its_name_outside_of_repositories() {
+    let two = Two::new();
+    two.give_origin("work", "Ledger", "ledger");
+    two.give_origin("work", "Shared", "one");
+    two.give_origin("personal", "Shared", "another");
+    let add = |project| ["add", "-t", CANARY, "-p", project];
+    for default in [None, Some("personal")] {
+        if let Some(default) = default {
+            set_default(&two, default);
+        }
+        assert_eq!(two.went_to(None, &add("ledger")), "work");
+        two.refused(None, None, &add("nobodys"), "unknown-home");
+        two.refused(None, None, &add("shared"), "ambiguous-home");
+        two.refuses_plan(
+            None,
+            &[],
+            &json!([{"title": CANARY, "project": "nobodys"}]),
+            "unknown-home",
+        );
+    }
+    // Nor does a Home that was named hear of a task for a project that it does not have.
+    let before = two.way("personal").changes().len();
+    let named = [&add("ledger")[..], &["--home", "personal"]].concat();
+    let output = two.run(None, None, &named, "");
+    assert!(output.stderr.contains(": unknown-project: "), "{output:?}");
+    assert_eq!(two.way("personal").changes().len(), before);
+    // A mistake here is no reason to send what waits.
+    let mirror = two.slot("work").join("mirror.json");
+    std::fs::remove_file(mirror).expect("remove");
+    two.refused(None, None, &add("ledger"), "home-unreadable");
+}
+
+/// What is refused here sends nothing that waits, either.
+#[test]
+fn a_refused_command_sends_nothing_that_waits() {
+    let two = Two::new();
+    let ours = two.repository("ours", None);
+    two.give("personal", &ours);
+    let here = ours.to_str().expect("utf-8");
+    two.way("work").go_away();
+    two.ok(None, &["add", "-t", "waits", "--home", "work", "--desk"]);
+    two.way("work").come_back();
+    let outbox = || std::fs::read(two.slot("work").join("outbox.jsonl")).expect("it waits");
+    let before = outbox();
+    let from = Some(&*ours);
+    two.refused(
+        from,
+        None,
+        &["add", "-t", "x", "-p", here, "--home", "work"],
+        "other-home",
+    );
+    two.refused(
+        from,
+        Some("work"),
+        &["project", "link", "x", here],
+        "other-home",
+    );
+    // Git cannot tell whose this one is.
+    let broken = two.root.join(format!("broken-{CANARY}"));
+    std::fs::create_dir_all(broken.join(".git")).expect("directory");
+    let broken = broken.to_str().expect("utf-8");
+    two.refused(
+        None,
+        None,
+        &["add", "-t", "x", "-p", broken, "--home", "work"],
+        "other-home",
+    );
+    two.refused(None, None, &["approve", "work:T1"], "no-key");
+    assert_eq!(outbox(), before);
+    assert!(!two.way("work").heard().contains(CANARY));
+    let agent = two.run_as("claude", None, None, &["approve", "work:T1"]);
+    assert!(agent.stderr.contains(": owner-only: "), "{agent:?}");
+    assert_eq!(outbox(), before);
+}
+
+/// The name of a file says where a repository is, as much as `-p` does.
+#[test]
+fn a_file_of_another_home_is_no_artifact() {
+    let two = Two::new();
+    let ours = two.repository("ours", Some("app"));
+    two.give("personal", &ours);
+    two.give_origin("work", "App", "app");
+    let notes = two.root.join(format!("notes-{CANARY}"));
+    std::fs::create_dir_all(&notes).expect("directory");
+    two.give("personal", &notes);
+    let file = |directory: &Path| {
+        directory
+            .join("src/a.png")
+            .to_str()
+            .expect("utf-8")
+            .to_string()
+    };
+    for secret in [file(&ours), file(&notes)] {
+        two.refused(
+            None,
+            None,
+            &["artifacts", "work:T1", "add", &secret],
+            "other-home",
+        );
+        let review = [
+            "status",
+            "work:T1",
+            "review",
+            "--done",
+            "x",
+            "--artifact",
+            &secret,
+        ];
+        two.refused(None, None, &review, "other-home");
+        two.ok(None, &["artifacts", "personal:T1", "add", &secret]);
+    }
+    assert!(!two.way("work").heard().contains(CANARY));
+    let plain = file(&two.root);
+    for fine in [&*plain, "https://example.com/pull/42"] {
+        two.ok(None, &["artifacts", "work:T1", "add", fine]);
+    }
+    // Nor does a file that a task had to be told of make that a file of work's.
+    assert_eq!(
+        two.state("work")
+            .task_by_number(1)
+            .expect("T1")
+            .artifacts
+            .len(),
+        2
+    );
+}
+
+/// One task of one Home. The others have a T1 as well, and text that only looks like it.
+#[test]
+fn a_task_that_others_wait_on_is_of_one_home() {
+    let two = Two::new();
+    for home in ["personal", "work"] {
+        let task = format!("{home}:T2");
+        two.ok(None, &["status", &task, "blocked", "--on", "T1"]);
+    }
+    let looks = ["status", "personal:T1", "blocked", "--on", "other:work:T1"];
+    two.ok(None, &looks);
+    let all = ["list", "--all-homes", "--on", "work:T1", "--format", "tsv"];
+    let listed = two.ok(None, &all).stdout;
+    assert!(
+        listed.lines().count() == 1 && listed.starts_with("work:T2"),
+        "{listed}"
+    );
+    let watch = ["watch", "--once", "--immediate", "--desk", "--timeout", "1"];
+    let watch = [&watch[..], &["--on", "work:T1", "--home", "work"]].concat();
+    let seen = two.ok(None, &watch).stdout;
+    assert!(seen.contains("work two"), "{seen}");
+}
+
+/// Without a network a person is told where the task went, as they are with one.
+#[test]
+fn what_a_home_is_not_told_is_said_offline_too() {
+    let two = Two::new();
+    let ours = two.repository("ours", None);
+    two.give("personal", &ours);
+    two.way("work").go_away();
+    let added = two.ok(Some(&ours), &[&ADD[..], &["--home", "work"]].concat());
+    let notes: Vec<_> = added.stderr.lines().collect();
+    assert_eq!(notes.len(), 2, "{added:?}");
+    let has = |text: &str| notes.iter().any(|note| note.contains(text));
+    assert!(
+        has("so work is not told of it; this is the desk there"),
+        "{added:?}"
+    );
+    assert!(has("1 change to be sent"), "{added:?}");
+}
+
+/// What waits for a Home says nothing of whose repository this is.
+#[test]
+fn a_broken_outbox_of_another_home_stops_no_command() {
+    let two = Two::new();
+    let ours = two.repository("ours", None);
+    two.give("personal", &ours);
+    let outbox = two.slot("work").join("outbox.jsonl");
+    let _ = std::fs::remove_file(&outbox);
+    std::fs::create_dir(&outbox).expect("nobody reads that");
+    let before = two.way("work").heard().len();
+    two.ok(Some(&ours), &ADD);
+    two.way("personal").go_away();
+    two.ok(Some(&ours), &ADD);
+    assert_eq!(two.way("work").heard().len(), before);
+    assert_eq!(two.titles("personal")[2..], [ADD[2]]);
 }
 
 /// Whatever is asked of `work` in a repository that is `personal`'s, it hears no word of that.
@@ -665,8 +1041,8 @@ fn a_home_that_cannot_be_read_stops_the_guess_and_nothing_else() {
             added.stderr.contains("may be a project of that Home"),
             "{added:?}"
         );
-        let told = unknown.to_str().expect("utf-8");
-        assert!(!two.way("personal").heard().contains(told), "{damage}");
+        let told = format!("unknown-{CANARY}");
+        assert!(!two.way("personal").heard().contains(&told), "{damage}");
         two.ok(Some(&ours), &["add", "-t", "y", "--home", "personal"]);
         let last = two
             .state("personal")
@@ -712,15 +1088,22 @@ fn an_approval_is_only_for_a_home_that_is_named() {
             two.refused(from, None, args, "home-required");
         }
     }
+    let named = two.ok(None, &["approve", "--key", "--home", "work"]);
+    assert!(
+        named.stderr.contains("your key for the Home work"),
+        "{named:?}"
+    );
+    assert_eq!(named.stdout.lines().count(), 1, "the key alone");
+    let pinned = two.run(None, Some("work"), &["approve", "--key"], "");
+    assert_eq!((pinned.stdout, pinned.stderr), (named.stdout, named.stderr));
     let key = |args: &[&str]| two.ok(None, args).stdout;
     let work = key(&["approve", "--key", "--home", "work"]);
     assert_ne!(work, key(&["approve", "--key", "--home", "personal"]));
     // One that lies in the state directory itself is of no Home.
     let slot = two.slot("work").join("owner-key.json");
     std::fs::rename(&slot, two.device.join("owner-key.json")).expect("move");
-    let output = two.run(None, None, &["approve", "work:T1"], "");
-    assert!(output.stderr.contains(": no-key: "), "{output:?}");
-    assert!(output.stderr.contains("--home work"), "{output:?}");
+    let said = two.refused(None, None, &["approve", "work:T1"], "no-key");
+    assert!(said.contains("--home work"), "{said}");
 }
 
 #[test]

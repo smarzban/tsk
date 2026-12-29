@@ -10,7 +10,7 @@ use super::route::{route, Needs, Routed};
 use super::session::{HomeSession, OpenLink, Setback};
 use super::{everywhere, words, Client, Failure, HomeError};
 use crate::cli::context::InvocationContext;
-use crate::cli::{add, args, list, parser, presenter, run_in, verb_help_requested, CliOutput};
+use crate::cli::{approve, args, list, parser, presenter, run_in, verb_help_requested, CliOutput};
 use crate::domain::actor_from_env;
 use crate::homes::{self, ClientRoot};
 use crate::scope::with_projects_elsewhere;
@@ -104,18 +104,43 @@ pub(super) fn run_by(
         ));
     }
     // A mistake in the words is told by the verb itself, which reads them before anything else.
-    let words = words::of(args).ok()?;
+    let mut words = words::of(args).ok()?;
     let given = given();
     if words.all {
         return Some(everywhere::list(&root, args, terminal_width, &given));
     }
+    let mut args = args.to_vec();
+    let mut piped = Vec::new();
+    let add = parser::parse_flag_add(&args).ok();
+    if let Some(mut add) = add.filter(|_| is_joined) {
+        // Before anyone is looked for, let alone asked: whoever pipes it may take their time, and
+        // its projects say which Home it is for. It is read once, as the command may run again.
+        let plan = match crate::cli::read_plan(&add, stdin, stdin_is_tty) {
+            Ok(plan) => plan,
+            Err(reason) => return Some(presenter::usage(&reason)),
+        };
+        if let Some((source, items)) = plan {
+            words = words.of_plan(&items);
+            piped = source.into_bytes();
+            if add.file.replace(PathBuf::from("-")).is_some() {
+                args = add.plan_words();
+            }
+        }
+    }
+    let verb = args[1].as_str();
     let launch = is_joined.then(|| (given.launch)()).flatten();
     let routed = route(&root, &words, given.pin.as_deref(), launch, needs(verb));
     let routed = match routed.map_err(HomeError::from) {
         Ok(routed) => routed?,
         Err(error) => return Some(presenter::home_rejected(verb, &error)),
     };
-    let output = on_home(args, routed, &given, stdin, (stdin_is_tty, terminal_width));
+    if verb == APPROVE {
+        if let Err(error) = approve::check_here(&args, &routed.home, &given.actor) {
+            return Some(presenter::approve_rejected(&error));
+        }
+    }
+    let typed = (&mut *stdin as &mut dyn Read, piped.as_slice());
+    let output = on_home(&args, routed, &given, typed, (stdin_is_tty, terminal_width));
     Some(output.unwrap_or_else(|failure| presenter::home_failed(verb, &failure)))
 }
 
@@ -169,28 +194,9 @@ fn on_home(
     args: &[String],
     routed: Routed,
     given: &Given,
-    stdin: &mut impl Read,
-    (stdin_is_tty, terminal_width): (bool, Option<usize>),
+    typed: (&mut dyn Read, &[u8]),
+    terminal: (bool, Option<usize>),
 ) -> Result<CliOutput, Failure> {
-    let mut args = args.to_vec();
-    let mut piped = Vec::new();
-    let plan = parser::parse_flag_add(&args).ok();
-    let plan = plan.filter(|add| !add.has_item_flags && (add.file.is_some() || !stdin_is_tty));
-    if let Some(mut add) = plan {
-        // Read once, as the command may run again, and before Home hears anything: what it runs
-        // after may be on another one.
-        let source = match crate::cli::read_plan_source(&add, stdin) {
-            Ok(source) => source,
-            Err(reason) => return Ok(presenter::usage(&reason)),
-        };
-        for home in add::homes_in_plan(&crate::cli::parse_plan(&source).unwrap_or_default()) {
-            routed.check_is_own(&home)?;
-        }
-        piped = source.into_bytes();
-        if add.file.replace(PathBuf::from("-")).is_some() {
-            args = add.plan_words();
-        }
-    }
     let verb = args.get(1).map_or("", String::as_str);
     let dial = Arc::clone(&given.dial);
     let (own, dir) = (&routed.home.credentials, routed.home.home_dir.clone());
@@ -199,14 +205,7 @@ fn on_home(
     if session.is_offline() && verb == "watch" {
         return Err(Failure::Away("nobody tells what changes there".into()));
     }
-    let input = (&mut *stdin as &mut dyn Read, piped.as_slice());
-    on_session(
-        &args,
-        &given.actor,
-        &session,
-        input,
-        (stdin_is_tty, terminal_width),
-    )
+    on_session(args, &given.actor, &session, typed, terminal)
 }
 
 /// Run the command on the board that `session` has, and again once that moved on under it. `input` is

@@ -120,6 +120,8 @@ pub enum OnFilter {
     Other(String),
     /// A bare name: an agent profile of that name, or other text equal to it.
     Name(String),
+    /// A task of another Home. Nothing on this board waits on that, whatever text looks like it.
+    Elsewhere,
 }
 
 impl OnFilter {
@@ -151,6 +153,9 @@ impl OnFilter {
 
     fn admits(&self, on: &crate::domain::BlockOn, typed: &str) -> bool {
         use crate::domain::BlockOn;
+        if *self == Self::Elsewhere {
+            return false;
+        }
         // Text typed at block time stays other text, so `--on task:32` also finds it.
         if matches!(on, BlockOn::Other(text) if text == typed.trim()) {
             return true;

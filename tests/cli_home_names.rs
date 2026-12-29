@@ -477,6 +477,31 @@ fn a_join_that_fails_leaves_the_machine_as_it_was() {
     two.ok(&["list"]);
 }
 
+/// The code is used up by the time that Home goes away, so the pairing holds, and a person is told
+/// what is missing and how to get it.
+#[test]
+fn a_join_without_a_first_copy_is_still_one() {
+    let two = Two::joined();
+    two.ok(&["home", "name", "personal"]);
+    let code = two.homes.code_at("office", "laptop", "owner");
+    two.homes.0.last_link_to("office");
+    let args = ["--ssh", "office", "--home", "work"];
+    let output = two.homes.join(&args, &code);
+    let beside = text(&output.stderr);
+    said(&output, &args);
+    assert!(
+        beside.contains("no copy of its board is here yet"),
+        "{beside}"
+    );
+    assert!(beside.contains("tsk list --home work"), "{beside}");
+    assert!(!two.slot("work").join("mirror.json").exists());
+    // Nothing is guessed meanwhile, and the credentials are good.
+    two.refused(&["list"], "home-unreadable");
+    two.homes.0.reachable_at("office", true);
+    assert!(two.ok(&["list", "--home", "work"]).contains("at work"));
+    two.refused(&["list"], "home-required");
+}
+
 #[test]
 fn a_forgotten_home_leaves_nothing_here() {
     let two = Two::both();

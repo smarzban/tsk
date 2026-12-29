@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::offline::{needs_home, Keeper, Kept};
-use super::place::{Known, Place};
+use super::place::{Claim, Known, Place};
 use super::sync::{Choice, Waiting};
 use super::translate::{is_there, translate, Untranslated};
 use super::{copy, Client, Failure, HomeBoard};
@@ -519,8 +519,14 @@ impl HomeLink {
 
     /// Have the tasks of `made` that are of the directory `place` go to its project at Home, and
     /// have Home know that this device has it. It finds the project by where it is, then by what it
-    /// is a clone of, and makes one of it last. Only what is saved there makes it one.
-    pub fn settle(&self, place: &Place, made: &mut Made) -> Result<(), Failure> {
+    /// is a clone of, and makes one of it last. Only what is saved there makes it one. Right before
+    /// Home is told, `may_tell` has the last word, given what Home knows of the place itself.
+    pub fn settle(
+        &self,
+        place: &Place,
+        made: &mut Made,
+        may_tell: impl FnOnce(Claim) -> Result<(), Failure>,
+    ) -> Result<(), Failure> {
         let offline = self.offline();
         let copy = match &offline {
             Some(away) => self.shared.kept(away)?,
@@ -560,7 +566,10 @@ impl HomeLink {
                 );
                 return Err(needs_home(&what));
             }
-            _ => self.check_out(place)?,
+            known => {
+                may_tell(known.claim())?;
+                self.check_out(place)?
+            }
         };
         for task in made.new.iter_mut().chain(&mut made.changed) {
             if of(task, unknown) {
