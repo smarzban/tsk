@@ -437,7 +437,8 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   and conflict number, as a restored copy of a board has. Never look one up by its id alone.
 - One seat has the cursor of that list, and does what is asked with its own session. `intents::on_list` says who each
   intent is for, without a `_`: a new one is decided on there. How the list is looked at (`Lens`) is all that goes from it
-  to the others. Each seat has two views, for the list and for its own board, and they never share a selection.
+  to the others. Each seat has two views, for the list and for its own board, and they never share a selection. It is
+  kept as a board closes (`Seat::lens`) and while the board of one Home shows (`AllHomes::lens`), and is never for the latter.
 - A verb there is for the task that was seen, or for none (`NO_LONGER_HERE`). What comes to its place may be another Home's:
   a click compares what was under it as the button went down, and a save what the store has by then.
 - Marks are in one Home. Each way to mark asks `other_marks`, and a verb looks again (`marked_at`).
