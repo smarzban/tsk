@@ -444,7 +444,11 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - Marks are in one Home. Each way to mark asks `other_marks`, and a verb looks again (`marked_at`).
 - `ctrl+u` on the list takes back the very entry that this terminal made last (`AllHomes::done`: a slot and the name that
   Home gave the entry), never what that Home has last by then. `undo_target` alone says what it is for, for the key and
-  the palette. An entry that nobody can tell from another terminal's is kept without a name, and refuses.
+  the palette. An entry that nobody can tell from another terminal's is kept without a name, and refuses. So is one of a
+  change that was sent twice: by then the new entry may be of whoever did the same again. One of no task (a title, a hidden
+  name) is known by its word alone, and only while the board has what it says (`link::own_entry`).
+- No plain `Undo` runs on the list (`UndoElsewhere` in the orchestrator): it is for whatever is the last thing there. The
+  undo of a delete notice names its Home (`UndoDeleteIn`), and the notice goes once that entry does.
 - What may pass keeps that entry, and only what Home refuses for good drops it (`link::ends_an_undo`). One of a closed Home
   stays the last: an older one, of another Home, is not what a person means then.
 - An archived row is restored by `ctrl+u` only when a person went there (`is_led`; a press is going there), and only while

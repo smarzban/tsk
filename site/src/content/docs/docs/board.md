@@ -162,7 +162,7 @@ On a machine with [several Homes](/docs/environments/#several-homes), one board 
 | `something else was done in work since; switch to work to undo it` | `shift+H` to `work`, whose own `ctrl+u` undoes its last change |
 | `work is closed · nothing undone` | Wait until `work` opens. Your earlier changes in other Homes wait too |
 
-It skips a change that waits for its Home, and one in a Home where this device is not an `owner`.
+It skips a change that waits for its Home, and one in a Home where this device is not an `owner`. A change that you had to retry reads as the first case: only `work` itself knows which change was the last.
 
 ### When a Home is away
 
