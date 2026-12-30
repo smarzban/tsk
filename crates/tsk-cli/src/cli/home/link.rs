@@ -195,6 +195,25 @@ enum AtHome {
     InPart,
 }
 
+/// Which entry of the history `now` is the one that was just saved here, of the tasks `of`. `before` are those
+/// that were known then.
+fn own_entry(
+    before: &BTreeSet<String>,
+    now: &[UndoView],
+    of: &BTreeSet<Uuid>,
+    at_home: AtHome,
+) -> Undoable {
+    // Home may have started tasks with it, and others may have done something meanwhile.
+    let mut new = now.iter().filter(|undo| {
+        !before.contains(&undo.entry) && of.iter().all(|id| undo.tasks.contains(id))
+    });
+    match (new.next(), new.next()) {
+        // A board that came in part has a history from before it, which may lack this one.
+        (Some(only), None) if at_home == AtHome::Whole => Undoable::Entry(only.entry.clone()),
+        _ => Undoable::Unknown,
+    }
+}
+
 /// Whether nothing more comes of asking for the same undo again. All else may pass.
 pub fn ends_an_undo(failure: &Failure) -> bool {
     const FOR_GOOD: [&str; 4] = [UNDO_CHANGED, NOTHING_TO_UNDO, ROLE_REFUSED, "stale-undo"];
@@ -453,18 +472,9 @@ impl HomeLink {
         let before: BTreeSet<String> = before.map(|undo| undo.entry.clone()).collect();
         let (board, note, at_home) = self.save_or_keep(made)?;
         let of = of.filter(|_| at_home != AtHome::Not && board.you.role == Role::Owner);
-        let Some(of) = of else {
-            return Ok((board, note, Undoable::Nothing));
-        };
-        // Home may have started tasks with it, and others may have done something meanwhile.
-        let is_it = |undo: &&UndoView| {
-            !before.contains(&undo.entry) && of.iter().all(|id| undo.tasks.contains(id))
-        };
-        let mut new = board.undo.iter().filter(is_it);
-        let undoable = match (new.next(), new.next()) {
-            (Some(only), None) if at_home == AtHome::Whole => Undoable::Entry(only.entry.clone()),
-            _ => Undoable::Unknown,
-        };
+        let undoable = of.map_or(Undoable::Nothing, |of| {
+            own_entry(&before, &board.undo, of, at_home)
+        });
         Ok((board, note, undoable))
     }
 
@@ -1646,5 +1656,37 @@ mod tests {
         let settled = keeper.resolve(read.seq, Choice::KeepMine, None);
         assert_eq!(settled, Ok(None));
         eventually("it is there", || laptop.at_home() == ["mine"]);
+    }
+
+    #[test]
+    fn a_saved_change_is_told_from_what_others_did() {
+        let [mine, theirs] = [1, 2].map(Uuid::from_u128);
+        let entry = |name: &str, tasks: &[Uuid]| UndoView {
+            entry: name.into(),
+            tasks: tasks.to_vec(),
+            what: Vec::new(),
+        };
+        let before = BTreeSet::from(["old".to_string()]);
+        let of = BTreeSet::from([mine]);
+        let (old, own) = (entry("old", &[mine]), entry("own", &[mine]));
+        // The start of another task may have come with it.
+        let more = entry("own", &[theirs, mine]);
+        let elsewhere = entry("elsewhere", &[theirs]);
+        let twin = entry("twin", &[mine]);
+        let is_own = Undoable::Entry("own".into());
+        let unknown = Undoable::Unknown;
+        for (now, at_home, is) in [
+            (vec![&old, &own], AtHome::Whole, &is_own),
+            (vec![&old, &more], AtHome::Whole, &is_own),
+            (vec![&old, &elsewhere, &own], AtHome::Whole, &is_own),
+            (vec![&old, &own, &elsewhere], AtHome::Whole, &is_own),
+            (vec![&old, &twin, &own], AtHome::Whole, &unknown),
+            (vec![&old, &twin], AtHome::InPart, &unknown),
+            (vec![&old, &elsewhere], AtHome::Whole, &unknown),
+            (vec![&old], AtHome::Whole, &unknown),
+        ] {
+            let now: Vec<UndoView> = now.into_iter().cloned().collect();
+            assert_eq!(own_entry(&before, &now, &of, at_home), *is, "{now:?}");
+        }
     }
 }

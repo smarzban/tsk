@@ -1303,6 +1303,7 @@ fn a_page_says_whose_it_is_and_leads_to_the_others() {
     let laptop = Laptop::new(&home);
     let mut alone = laptop.open(&home);
     alone.shows("the first");
+    alone.shows("1/1 connected");
     alone.press(KeyCode::Enter);
     let screen = alone.screen();
     assert_eq!(screen.lines().next().map(str::trim), Some(""), "{screen}");

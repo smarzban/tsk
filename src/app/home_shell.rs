@@ -371,8 +371,6 @@ impl HomeShell {
 
     fn show(&mut self, at: usize) {
         let area = self.seats[self.shown].session.area();
-        // A key that waits there for its frame was for what showed then.
-        self.seats[self.shown].session.drop_input();
         self.shown = at;
         self.seats[at].session.shows_in(area);
     }

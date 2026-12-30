@@ -121,6 +121,36 @@ fn a_drag_over_a_closed_home_copies_nothing_of_it() {
     }
 }
 
+/// The second click of two opens the row of the first one, also where the list moved meanwhile. Not where it
+/// moved as a Home closed: nobody clicked twice on what is there now.
+#[test]
+fn a_first_click_is_forgotten_as_a_home_closes() {
+    for closes in [false, true] {
+        let (both, mut here, [_, id]) = one_each("at work", "canary");
+        elsewhere(both.home("personal"), id, HumanStatus::Started);
+        here.resize(160);
+        here.until("it is above", |it| {
+            let screen = it.screen();
+            screen.find("canary") < screen.find("at work")
+        });
+        let at = here.place("at work");
+        if closes {
+            // The next look is half a second away: the click comes right before that, or the second one
+            // would be too late to be the second.
+            both.refuse("revoked");
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        here.click_at(at);
+        assert_eq!(here.shell.shown(), "work");
+        if closes {
+            here.until("it is closed", |it| !it.shell.is_open("personal"));
+        }
+        here.click_at(at);
+        let is_on_list = here.shell.session("work").model.list_rests();
+        assert_eq!(is_on_list, closes, "{}", here.screen());
+    }
+}
+
 /// What is open on the board that closes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum On {
@@ -190,22 +220,30 @@ fn the_list_is_looked_at_as_before_once_the_home_under_the_cursor_closed() {
     }
 }
 
-/// The only board there is closes, and opens again.
+/// The only board there is closes, and opens again. The keys are on the list then, also where a page was open.
 #[test]
 fn the_list_is_looked_at_as_before_once_any_board_is_there_again() {
-    let both = Both::new(&["at work"], &TITLES);
-    both.home("work").way.hold_boards();
-    let mut here = both.begin(None, None);
-    here.until("personal is open", |it| it.shell.is_open("personal"));
-    look_closer(&mut here);
-    both.refuse("revoked");
-    here.until("it is closed", |it| !it.shell.is_open("personal"));
-    assert!(!here.shell.is_open("work"));
-    both.leave();
-    both.home("personal").way.come_back();
-    here.until("it is back", |it| it.shell.is_open("personal"));
-    is_looked_at_closer(&here);
-    both.home("work").way.let_boards_go();
+    for on_page in [false, true] {
+        let both = Both::new(&["at work"], &TITLES);
+        both.home("work").way.hold_boards();
+        let mut here = both.begin(None, None);
+        here.until("personal is open", |it| it.shell.is_open("personal"));
+        look_closer(&mut here);
+        if on_page {
+            here.resize(160);
+            here.press(KeyCode::Enter);
+            assert!(!here.shell.session("personal").model.list_rests());
+        }
+        both.refuse("revoked");
+        here.until("it is closed", |it| !it.shell.is_open("personal"));
+        assert!(!here.shell.is_open("work"));
+        both.leave();
+        both.home("personal").way.come_back();
+        here.until("it is back", |it| it.shell.is_open("personal"));
+        is_looked_at_closer(&here);
+        assert!(here.shell.session("personal").model.list_rests());
+        both.home("work").way.let_boards_go();
+    }
 }
 
 /// So does a search that is being written.

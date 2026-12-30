@@ -104,14 +104,29 @@ fn undo_never_takes_back_what_another_terminal_did() {
     assert_eq!(statuses(), [ready, ready]);
 }
 
-/// Another terminal did something to the same task as this one saved. Nobody can say which entry is whose, so
-/// neither is taken back.
+/// Another terminal did something since and took it back, all before this one heard of the latter.
 #[test]
-fn undo_takes_back_nothing_that_may_be_of_another_terminal() {
-    let both = Both::new(&["shared"], &["at home"]);
+fn undo_goes_by_the_history_as_it_is_at_home_now() {
+    let both = Both::new(&["mine", "theirs"], &["at home"]);
     let mut here = both.open(None, None);
     let work = both.home("work");
-    let id = work.task(1).id;
+    here.select("work", work.task(1).id);
+    here.ctrl('n');
+    let theirs = work.task(2).id;
+    elsewhere(work, theirs, HumanStatus::Started);
+    here.shows("IN MOTION");
+    work.change(|state| state.undo().map(drop)).expect("undone");
+    here.ctrl('u');
+    here.shows("work · undone");
+    let statuses = [1, 2].map(|number| work.status(number));
+    assert_eq!(statuses, [HumanStatus::Open; 2]);
+}
+
+/// Another terminal did something to the same task as this one saved. That stays, whatever is undone here.
+#[test]
+fn undo_leaves_what_another_terminal_did_to_the_same_task() {
+    let (both, mut here, [id, _]) = one_each("shared", "at home");
+    let work = both.home("work");
     here.select("work", id);
     let assigned = |state: &mut DomainState| state.assign(id, Some(Assignee::you())).map(drop);
     // It comes to this machine only with the answer to the change.
@@ -121,9 +136,59 @@ fn undo_takes_back_nothing_that_may_be_of_another_terminal() {
     work.way.let_boards_go();
     here.until("both are there", |it| it.screen().contains("ON DECK"));
     here.ctrl('u');
-    let state = work.load();
-    let task = state.get(id).expect("task");
+    let task = work.task(1);
     assert!(task.assignee.is_some(), "{}", here.screen());
+}
+
+/// An undo on the board of one Home lost its answer. The next one, on the list, is for what was done here, and is
+/// not taken for the one before.
+#[test]
+fn an_undo_whose_answer_was_lost_is_not_the_one_that_the_list_asks_for() {
+    let both = Both::new(&["mine", "theirs"], &["at home"]);
+    let mut here = both.open(None, None);
+    let personal = both.home("personal");
+    let work = both.home("work");
+    here.select("work", work.task(1).id);
+    here.ctrl('n');
+    elsewhere(work, work.task(2).id, HumanStatus::Started);
+    here.shows("IN MOTION");
+    here.go_to("work");
+    work.way.cut(Cut::BeforeTheAnswer);
+    here.ctrl('u');
+    let statuses = || [1, 2].map(|number| work.status(number));
+    assert_eq!(statuses(), [HumanStatus::Ready, HumanStatus::Open]);
+    let asked = Instant::now();
+    while !here.shell.session("work").store.is_linked() {
+        here.step();
+        assert!(asked.elapsed() < WAIT, "never back");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    here.go_to(ALL);
+    here.ctrl('u');
+    here.shows("work · undone");
+    assert_eq!(statuses(), [HumanStatus::Open; 2]);
+    assert_eq!(personal.status(1), HumanStatus::Open);
+}
+
+/// The board did not come with the answer to the change, so nobody here can say which entry is its own. What
+/// is the last one there may be of another terminal, and stays.
+#[test]
+fn undo_takes_back_nothing_that_nobody_can_name() {
+    let (both, mut here, [id, at_home]) = one_each("at work", "at home");
+    let (work, personal) = (both.home("work"), both.home("personal"));
+    here.select("personal", at_home);
+    here.ctrl('n');
+    here.select("work", id);
+    work.way.refuse_all("board", "store-error");
+    here.ctrl('n');
+    assert_eq!(work.status(1), HumanStatus::Ready);
+    work.way.refuse_no_more();
+    here.ctrl('u');
+    here.shows("something else was done in work since; switch to work to undo it");
+    assert_eq!(work.status(1), HumanStatus::Ready);
+    assert_eq!(personal.status(1), HumanStatus::Ready);
+    here.ctrl('u');
+    here.shows("personal · undone");
 }
 
 /// A Home that this machine is no owner's device of has no history for it. That is no reason to be stuck.

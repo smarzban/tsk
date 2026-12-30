@@ -61,7 +61,15 @@ fn a_click_on_a_project_is_for_the_one_it_began_on() {
         (5, row as u16)
     };
     let at = personal(&here, "zebra");
-    let before = project_under_the_cursor(&mut here);
+    // Whichever Home is the first here, the cursor is in the other one.
+    let before = ("work".to_string(), "/w/zebra".to_string());
+    for _ in 0..4 {
+        if project_under_the_cursor(&mut here) == before {
+            break;
+        }
+        here.press(KeyCode::Down);
+    }
+    assert_eq!(project_under_the_cursor(&mut here), before);
     here.mouse(MouseEventKind::Down(MouseButton::Left), at);
     both.home("personal")
         .change(|state| make(state, "third", "/w/alpha"));
