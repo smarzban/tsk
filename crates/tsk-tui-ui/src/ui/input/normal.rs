@@ -40,6 +40,7 @@ pub fn map_key(mode: BoardInputMode, key: KeyEvent) -> Option<BoardIntent> {
                 | BoardInputMode::FormDropdown
                 | BoardInputMode::LaunchCard
                 | BoardInputMode::SyncCard
+                | BoardInputMode::TypedCard
                 | BoardInputMode::CleanupConfirm
                 | BoardInputMode::CleanupDirtyConfirm
                 | BoardInputMode::DispatchConfirm
@@ -61,6 +62,7 @@ pub fn map_key(mode: BoardInputMode, key: KeyEvent) -> Option<BoardIntent> {
         BoardInputMode::SaveRecovery => map_save_recovery(key),
         BoardInputMode::LaunchCard => map_launch_card(key),
         BoardInputMode::SyncCard => map_sync_card(key),
+        BoardInputMode::TypedCard => map_typed_card(key),
         BoardInputMode::CleanupConfirm => map_cleanup_confirm(key),
         // Nothing on the card can be cleaned or merged: `n` and the cursor only.
         BoardInputMode::CleanupDirtyConfirm => map_cleanup_confirm(key).filter(|intent| {
@@ -284,6 +286,7 @@ fn map_task_page(key: KeyEvent) -> Option<BoardIntent> {
             Some(BoardIntent::PickOption(digit as usize - '1' as usize))
         }
         KeyCode::Char(':') if !extra => Some(BoardIntent::OpenCommandPalette),
+        KeyCode::Char('H') if !extra => Some(BoardIntent::OpenHomePicker),
         KeyCode::Tab if !extra => Some(BoardIntent::FormFocusNext),
         KeyCode::BackTab
             if !mods
@@ -405,6 +408,24 @@ fn map_sync_card(key: KeyEvent) -> Option<BoardIntent> {
         KeyCode::Enter => Some(BoardIntent::CleanupRunSelected),
         KeyCode::PageUp => Some(BoardIntent::CleanupScrollUp),
         KeyCode::PageDown => Some(BoardIntent::CleanupScrollDown),
+        _ => None,
+    }
+}
+
+/// The card of a text that was typed on a board that closed: `c` copies all of it, page keys and
+/// arrows scroll, `Esc` discards it.
+fn map_typed_card(key: KeyEvent) -> Option<BoardIntent> {
+    if key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+    {
+        return None;
+    }
+    match key.code {
+        KeyCode::Char('c') => Some(BoardIntent::CopyTyped),
+        KeyCode::Esc => Some(BoardIntent::DiscardTyped),
+        KeyCode::Up | KeyCode::PageUp => Some(BoardIntent::CleanupScrollUp),
+        KeyCode::Down | KeyCode::PageDown => Some(BoardIntent::CleanupScrollDown),
         _ => None,
     }
 }

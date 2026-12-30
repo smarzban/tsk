@@ -864,6 +864,21 @@ fn capture_env_selects_capture_mode() {
     );
 }
 
+/// A Home may be called `capture`, and `--home` in front of anything else opens a board.
+#[test]
+fn a_board_flag_opens_the_board_whatever_the_home_is_called() {
+    for (env, args) in [
+        (None, &["tsk", "--home", "capture"][..]),
+        (None, &["tsk", "--home=capture"]),
+        (Some("capture"), &["tsk", "--home", "work"]),
+        (Some("capture"), &["tsk", "--home", "capture"]),
+    ] {
+        assert_eq!(resolve_mode_from(env, args), AppMode::Board, "{args:?}");
+    }
+    let capture = ["tsk", "capture", "--home", "work"];
+    assert_eq!(resolve_mode_from(None, capture), AppMode::Capture);
+}
+
 /// requires every listed control to remain operable down to 40x10, so a
 /// mutating control must reach its intent through the same route `run_board` drives
 /// (surface resolution -> key map -> area gate -> command-surface resolution) at the

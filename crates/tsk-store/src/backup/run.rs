@@ -54,6 +54,12 @@ pub fn run(state_dir: &Path, mode: RunMode, now: SystemTime) -> Result<Vec<Targe
             RunMode::Now | RunMode::Due(_) => targets,
         }
     };
+    // One target would get what belongs to several Homes, whose owners need not be the same.
+    if crate::homes::has_named_homes(state_dir) {
+        return Err(
+            "this machine works on another machine's board, which is backed up there".into(),
+        );
+    }
     // A first look without the lock only to skip the common no-target case; the targets
     // backed up are read again once the run lock is held.
     if select(load_targets(state_dir)?).is_empty() {

@@ -99,6 +99,80 @@ On a board that [other machines have joined](/docs/environments/), each surface 
 
 Press `e` to choose where the selected task or the marked set runs. The first choice, such as **default (local)**, leaves it to the project. One `ctrl+u` undoes the choice. A task with a live dispatch refuses: `clean up the active dispatch before changing where this task runs`.
 
+## Switch Home
+
+On a machine with [several Homes](/docs/environments/#several-homes), one board window holds the board of each Home, and [a list of all of them](#all-homes). The header names what shows, and an open task page names its Home.
+
+1. Press `shift+H` on the board or a task page, click the Home in the header, or choose **switch Home…** in the palette.
+2. Pick `all` or a Home with `↑` / `↓`, or type part of its name.
+3. Press `Enter`.
+
+| The switcher says | Means |
+| --- | --- |
+| `online` | The board is live |
+| `offline` | The Home is out of reach; its last board shows, and changes wait |
+| `opening` | No answer yet |
+| `closed` | There is no board to show. Switch there to read why |
+| `2 waiting` | That many changes are still to be sent |
+
+- Each Home keeps its own tab, selection, search, filters, and open task page while another one shows.
+- Your name and the agents you can assign are those of the Home that shows.
+- A closed board opens by itself once its Home answers.
+- A Home that [removed this device](/docs/environments/#remove-a-device), or refuses it for another reason, closes its board at once.
+- New text you had not saved then stays on a "Not saved" card, exactly as typed: `c` copies it, `Esc` discards it. That is a quick-add line, a new task, a new step, a blank reply, or a new block or review.
+- Changes to text that came from the board close with the board: an existing title, notes, step, reply, block, or project name.
+- Text selected in a pane fills the title of a new task only on the board of the Home that has that directory.
+- An unsaved draft, a failed save, or an open card holds the switch. Quitting checks the board of every Home.
+- With one Home there is nothing to switch, and `shift+H` does nothing.
+
+[What shows first](/docs/cli/#the-board) depends on where you open it.
+
+## All Homes
+
+`all` lists the tasks of every open Home together. Each row ends with its Home: `T12 Fix login timeout  app · work`. Two Homes can both have a `T12`: they are two rows, and nothing you do to one touches the other.
+
+| Tab | Shows |
+| --- | --- |
+| Desk | What needs you and what is in motion in every Home, then every desk's backlog. Starter tasks and What's new stay on each Home's own board |
+| Projects | The projects of each Home, under its name. `Enter` opens one on the board of its Home |
+
+- A key, a click, and every list to choose from belong to the Home of the row under the cursor. The status row and cards name that Home.
+- Search, sort, group, fold, and the done drawer apply to all Homes.
+- A thread or assignee view opens on the board of its Home. `t` and `v` filter one Home, so they refuse here: `shift+H` goes to it.
+- Clicking a task number copies it with its Home: `work:T12`.
+- At 110 columns or wider, the page beside the list is the one of the row's own Home.
+
+### Add a task
+
+`+` adds to the Home that has the directory you opened the board in. Outside of Git repositories it adds to the default Home. When neither says which, the board asks before you type.
+
+- The line names where the task goes, such as `work · desk`. `!p`, `!a`, `!e`, `!b`, `!t`, and `!w` look in that Home only.
+- In a repository that no Home has, the task goes to the desk of the Home you pick, which does not hear of the directory. Open the board with `--home work` to add the first task of that project.
+
+### Mark and undo
+
+- Marks stay in one Home. The first one decides which, and marking a row of another Home refuses: `the marked tasks are in work · one verb works on one Home`.
+- `ctrl+u` undoes your last change from this window, in the Home where you made it, wherever the cursor is. The status row says which, `work · undone`, and the palette says it before: **undo in work**.
+- `ctrl+u` on an archived row restores that row.
+
+`ctrl+u` undoes nothing, and says why, in these cases:
+
+| The status row says | Do this |
+| --- | --- |
+| `something else was done in work since; switch to work to undo it` | `shift+H` to `work`, whose own `ctrl+u` undoes its last change |
+| `work is closed · nothing undone` | Wait until `work` opens. Your earlier changes in other Homes wait too |
+
+It skips a change that waits for its Home, and one in a Home where this device is not an `owner`. A change that you had to retry reads as the first case: only `work` itself knows which change was the last.
+
+### When a Home is away
+
+| The header says | Means |
+| --- | --- |
+| `all ▾` | Every Home is on the list |
+| `all (1/2) ▾` | One of two has no board to show |
+
+The status row says how the others are, such as `personal offline, 2 waiting` or `personal closed`. Switch to a closed Home to read why. A Home that refuses this device leaves the list at once, with any page of it that is open.
+
 ## Search
 
 Press `/` to filter the rows the current tab shows. Typing filters at once: empty sections disappear, and section counts show only matches.
@@ -308,6 +382,8 @@ After an upgrade, one `What's new in tsk` notice can appear in NEEDS YOU, in rev
 | Action | Result |
 | --- | --- |
 | Click a tab, selector, or the `group:` or `sort:` control | Change view, or open its choices |
+| Click the Home or `all` in the header, with several Homes | [Switch Home](#switch-home) |
+| Click a task number on the list of [all Homes](#all-homes) | Copy it with its Home, such as `work:T12` |
 | Click the search field | Focus search |
 | Click a task | Peek it in a narrow pane; open its details beside the board in a wide one |
 | Click the same task again, in a narrow pane | Close its peek |
@@ -320,7 +396,7 @@ After an upgrade, one `What's new in tsk` notice can appear in NEEDS YOU, in rev
 | Double-click a header that opens nothing: `no thread`, `unassigned`, `desk` on the desk, the inbox, archived | Fold or unfold it |
 | Click the narrow left rail in wide Task or Projects Rail view | Slide back to Split (or switch project in Projects Rail) |
 | Click `[x]` or outside a popup (palette, pickers, Help) | Close it |
-| Click `ctrl+u undo` in a delete notice | Undo the delete |
+| Click `ctrl+u undo` in a delete notice | [Undo the delete](#delete-and-undo) |
 | Click a footer action | Run it |
 | Wheel, or drag a scrollbar | Scroll (including the command palette) |
 | Drag across text | Select it; it is copied on release |
@@ -385,6 +461,8 @@ Undo keeps the last 50 steps, and never stops an agent. A marked set is one step
 
 If a task changed since the action, undo refuses and changes nothing: `T12 changed since it was completed (archived); nothing undone`. On an archived cursor, `ctrl+u` restores that task, unless the last action was an archive.
 
+On a paired machine, clicking `ctrl+u undo` in a delete notice undoes that delete and nothing else. When another change came after it, the click refuses: `something else was done since; press ctrl+u to undo it`.
+
 Deleted tasks wait in the [trash](/docs/storage/#deleted-tasks) for a while. They never appear on the board.
 
 ## Palette
@@ -401,6 +479,7 @@ Press `:` on the board or a task page and type to find an action. Matching takes
 | Set assignee, set base, set after (wait for)… | A task is selected |
 | Set environment | A task is selected and other machines have joined |
 | Approve launch | The selected task needs your approval to launch, and no task is marked |
+| Switch Home… | This machine has several Homes |
 | Settle sync conflict… | A change waits for you to settle it |
 | Set waiting on… | A task with an open block or review is selected or marked |
 | Dispatch again | A task with a dispatch record is selected |
@@ -415,8 +494,8 @@ A task list has focus unless the Projects view or a task page does:
 - **Set assignee**, **set environment**, **set waiting on…**, **set base**, and **set after** act on the marked set when there is one. **Set waiting on…** needs an open block or review on every targeted task.
 - **Set status: started** dispatches an assigned task and also moves `review` and `done` tasks to `started` (reopening `done` without launching).
 - **Set status: blocked** and **set status: review** always set that status rather than toggling back to `ready`.
-- **Approve launch** signs the launch of a task on [another machine](/docs/dispatch/#approve-a-launch) at once, without a question.
-- **Settle sync conflict…** opens the [sync card](/docs/keys/#decision-cards) on a [change Home did not take](/docs/environments/#settle-a-conflict).
+- **Approve launch** signs the launch of a task on [another machine](/docs/dispatch/#approve-a-launch) at once, without a question. With several Homes it names the one it signs for: **approve launch for work**.
+- **Settle sync conflict…** opens the [sync card](/docs/keys/#decision-cards) on a [change Home did not take](/docs/environments/#settle-a-conflict). On the list of all Homes there is one entry for each Home with a conflict: **settle sync conflict in work…**.
 - **Dispatch again** clears the marks and [relaunches](/docs/dispatch/#relaunch) the cursor task. It is not offered for a task assigned to you or a person.
 
 ## Help
@@ -431,6 +510,6 @@ If a save fails, your change stays open and the status row says why. Press `r` o
 
 The board stays open and keeps your drafts, but saves nothing. The status row says why, such as `can't read the task store: Permission denied`, until the file reads again. Then the same key saves.
 
-A board opened on a device works on its last copy [while Home is out of reach](/docs/environments/#while-home-is-out-of-reach). It says `read-only` and why when Home lets the device in no more, or when there is no copy.
+A board opened on a device works on its last copy [while Home is out of reach](/docs/environments/#while-home-is-out-of-reach). It says `read-only` and why when Home refuses the device, another Home answers there, or there is no copy.
 
 `the task store was written by a newer tsk` means `tsk` was updated while this board was open. Copy any draft you need, then quit and open the board again.

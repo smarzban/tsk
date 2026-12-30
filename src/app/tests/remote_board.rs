@@ -12,8 +12,10 @@ use super::*;
 use crate::app::backend::{open_over, BoardBackend, BoardElsewhere, RemoteBoardBackend};
 use crate::app::bootstrap::model_elsewhere;
 use crate::app::runtime::board_session_env;
-use crate::app::session::{BoardEvents, BoardSession, SessionEnv, Step};
+use crate::app::session::{BoardEvents, BoardSession, SessionEnv, Step, Turns};
 use crate::cli::home::link::HomeLink;
+use crate::cli::home::place::Launch;
+use crate::cli::home::route::Guard;
 use crate::cli::home::testing::{temp_dir, Cut, TestHome};
 use crate::device::Role;
 use crate::devices::HomeCredentials;
@@ -22,10 +24,13 @@ use crate::domain::{
     AgentHost, Artifact, Assignee, BlockDraft, BlockOn, Dispatch, EnvId, RepositoryOrigin,
     ReviewDraft, OWNER,
 };
+use crate::homes::ClientRoot;
 use crate::open::Opener;
 use crate::ui::mouse::{enable_terminal_input_on, TerminalInputGuard};
 use crate::ui::queue::NavTab;
 use crate::ui::text_select::frame_rows;
+
+mod home_shell;
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -51,15 +56,25 @@ impl Drop for HomeMachine {
 
 impl HomeMachine {
     fn new(titles: &[&str]) -> Self {
-        let dir = temp_dir("home");
+        Self::at("https://home.example.ts.net:18443", titles)
+    }
+
+    /// The same, reached at `url`: two Homes of one device have two addresses.
+    fn at(url: &str, titles: &[&str]) -> Self {
         let mut state = DomainState::new();
         for title in titles {
             let origin = ProvenanceOrigin::Manual;
             let created = state.create(*title, None, TaskScope::Global, origin, None);
             created.expect("task");
         }
-        TaskStore::new(&dir).save(&state).expect("save");
-        let way = TestHome::open(&dir);
+        Self::serving(url, &state)
+    }
+
+    /// The same, with `state` for its board.
+    fn serving(url: &str, state: &DomainState) -> Self {
+        let dir = temp_dir("home");
+        TaskStore::new(&dir).save(state).expect("save");
+        let way = TestHome::open_at(url, &dir);
         Self { dir, way }
     }
 
@@ -269,7 +284,8 @@ impl Laptop {
         let way = home.way.way(self.own.clone());
         let link = HomeLink::keeping(way, "box", &self.dir, &self.own);
         link.opened_within(WAIT);
-        RemoteBoardBackend::new(link, &self.dir, self.own.machine(), directory)
+        let place = directory.and_then(Launch::of);
+        RemoteBoardBackend::new(link, &self.dir, self.own.machine(), place)
     }
 
     fn open(&self, home: &HomeMachine) -> Seat<RemoteBoardBackend> {
@@ -751,7 +767,13 @@ fn what_waits_on_a_revoked_device_is_still_told() {
 
     let way = home.way.way(laptop.own.clone());
     let link = HomeLink::keeping(way, "box", &laptop.dir, &laptop.own);
-    let opened = open_over(link, laptop.own.machine(), laptop.dir.clone(), WAIT);
+    let opened = open_over(
+        link,
+        laptop.own.machine(),
+        laptop.dir.clone(),
+        Launch::here(),
+        WAIT,
+    );
     let why = opened.map(drop).expect_err("no board").to_string();
     assert!(why.contains("no longer lets this machine in"), "{why}");
     assert!(why.contains(told), "{why}");
@@ -1198,6 +1220,70 @@ fn a_repository_of_a_device_becomes_a_project_with_its_first_task() {
     std::fs::remove_dir_all(&clone).expect("clean up");
 }
 
+/// A board stays open for days. The directory it was opened in may be another Home's by the time
+/// something is added there.
+#[test]
+fn an_open_board_tells_its_home_of_no_directory_that_another_one_got_since() {
+    let homes = ["work", "personal"].map(|name| {
+        let home = HomeMachine::at(&format!("https://{name}.example.ts.net"), &["the first"]);
+        (name, home)
+    });
+    let device = temp_dir("both");
+    let [work, personal] = homes.each_ref().map(|(name, home)| {
+        let own = home
+            .way
+            .join_beside(name, &home.dir, "laptop", Role::Owner, &device);
+        let root = ClientRoot::new(&device);
+        let at = root.resolve(Some(name)).expect("read").expect("a Home");
+        // As a command there does: it leaves a copy of the board.
+        let (mine, dir) = (own.clone(), at.home_dir.clone());
+        let look = move || {
+            let link = HomeLink::keeping(home.way.way(mine.clone()), name, &dir, &mine);
+            assert!(link.opened_within(WAIT));
+            link
+        };
+        drop(look());
+        (home, own, at.home_dir, look)
+    });
+    let clone = temp_dir("canary");
+    let mut git = crate::process::git_command(&clone);
+    assert!(git.args(["init", "-q"]).status().expect("git").success());
+
+    let (home, own, dir, look) = work;
+    let place = Launch::of(&clone);
+    let path = place.as_ref().expect("a place").place.path.clone();
+    let guard = Guard::new(ClientRoot::new(&device), own.home_id.clone());
+    let backend = RemoteBoardBackend::new(look(), &dir, own.machine(), place).guarded_by(guard);
+    let state = backend.latest().expect("a live board");
+    let add = |title: &str, scope: TaskScope| {
+        let mut state = state.clone();
+        let made = state.create(title, None, scope, ProvenanceOrigin::Manual, None);
+        made.expect("a task");
+        backend.merge_save(&mut state).map(drop)
+    };
+    let here = crate::scope::with_projects_elsewhere(true, || backend.snapshot(&state));
+    assert_ne!(here.default_scope, TaskScope::Global, "it goes there");
+
+    let (other, own, _, look) = personal;
+    other.change(|state| {
+        let key = state.add_neutral_project("Mine").expect("a project");
+        let noted = state.add_checkout(&key, Some(&own.machine()), &path);
+        assert!(noted.expect("a checkout"));
+    });
+    drop(look());
+    let refused = add("lost", here.default_scope).expect_err("it is the other one's");
+    let why = refused.to_string();
+    assert!(why.contains("a project of personal"), "{why}");
+    assert!(!home.way.heard().contains("canary"));
+    assert_eq!(home.titles(), ["the first"]);
+    // What is for the desk is none of that.
+    add("on the desk", TaskScope::Global).expect("saved");
+    assert_eq!(home.titles(), ["the first", "on the desk"]);
+    for dir in [&device, &clone] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// Whose undo it is, Home decides: only the owner's history is there.
 #[test]
 fn a_device_that_is_not_the_owners_takes_nothing_back() {
@@ -1251,7 +1337,13 @@ fn a_board_opens_while_its_home_says_nothing() {
     };
     let open = || {
         let patience = Duration::from_millis(300);
-        open_over(link(), laptop.own.machine(), laptop.dir.clone(), patience)
+        open_over(
+            link(),
+            laptop.own.machine(),
+            laptop.dir.clone(),
+            Launch::here(),
+            patience,
+        )
     };
     let board = open().unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(home.way.held_boards(), 1, "it is asked for");
@@ -1318,7 +1410,13 @@ fn a_revoked_device_shows_no_board_without_a_network() {
 
     let way = home.way.way(laptop.own.clone());
     let link = HomeLink::keeping(way, "box", &laptop.dir, &laptop.own);
-    let opened = open_over(link, laptop.own.machine(), laptop.dir.clone(), WAIT);
+    let opened = open_over(
+        link,
+        laptop.own.machine(),
+        laptop.dir.clone(),
+        Launch::here(),
+        WAIT,
+    );
     let why = opened.map(drop).expect_err("no board").to_string();
     assert!(why.contains("no longer lets this machine in"), "{why}");
 }
@@ -1677,6 +1775,192 @@ fn an_undo_never_takes_back_what_was_done_at_home_meanwhile() {
     backend.undo(&mut state).expect("undone");
     assert_eq!(home.status(1), HumanStatus::Started);
     assert_eq!(home.status(2), HumanStatus::Open);
+}
+
+/// What a delete notice has to click.
+const OFFERS_UNDO: &str = "ctrl+u undo";
+
+/// `T1` is ready and `T2` was deleted right after, on the board of a device with this one Home. The notice shows.
+fn deleted_on(home: &HomeMachine, laptop: &Laptop) -> (Seat<RemoteBoardBackend>, (u16, u16)) {
+    let mut here = laptop.open(home);
+    here.shows("the second");
+    here.select(home.task(1).id);
+    here.ctrl('n');
+    here.select(home.task(2).id);
+    here.ctrl('x');
+    here.ctrl('x');
+    assert_eq!(deleted(home), [false, true], "{}", here.screen());
+    let screen = here.screen();
+    let mut rows = screen.lines().enumerate();
+    let (row, line) = rows
+        .find(|(_, line)| line.contains(OFFERS_UNDO))
+        .expect("a notice");
+    let before = line.split(OFFERS_UNDO).next().expect("the start");
+    (here, (before.chars().count() as u16 + 1, row as u16))
+}
+
+/// Which of the two tasks are deleted. One may be in the trash by then.
+fn deleted(home: &HomeMachine) -> [bool; 2] {
+    let state = home.load();
+    [1, 2].map(|number| {
+        let task = state.task_by_number(number);
+        task.is_none_or(|task| task.soft_deleted)
+    })
+}
+
+fn click(here: &mut Seat<RemoteBoardBackend>, (column, row): (u16, u16)) {
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        here.events.0.push_back(Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }));
+        here.step();
+        here.step();
+    }
+}
+
+/// The click is for the delete that the notice names, and leaves what was done before it.
+#[test]
+fn a_click_on_a_delete_notice_brings_that_task_back() {
+    let home = HomeMachine::new(&["the first", "the second"]);
+    let laptop = Laptop::new(&home);
+    let (mut here, at) = deleted_on(&home, &laptop);
+    click(&mut here, at);
+    here.shows("undone: delete");
+    assert!(!here.screen().contains(OFFERS_UNDO), "{}", here.screen());
+    assert_eq!(deleted(&home), [false, false]);
+    click(&mut here, at);
+    assert_eq!(home.status(1), HumanStatus::Ready, "{}", here.screen());
+}
+
+/// Another terminal did something since. The click takes nothing back and the notice goes. `ctrl+u` still is for
+/// the last thing that was done, whoever did it.
+#[test]
+fn a_click_on_a_delete_notice_is_never_for_what_was_done_since() {
+    for by_key in [false, true] {
+        let home = HomeMachine::new(&["the first", "the second"]);
+        let laptop = Laptop::new(&home);
+        let (mut here, at) = deleted_on(&home, &laptop);
+        let id = home.task(1).id;
+        let started = HumanStatus::Started;
+        home.change(|state| state.change_status(&[id], started, false).map(drop))
+            .expect("status");
+        here.until_status(1, started);
+        if by_key {
+            here.ctrl('u');
+            here.shows("undone: status");
+            assert_eq!(home.status(1), HumanStatus::Ready);
+        } else {
+            click(&mut here, at);
+            here.shows("something else was done since; press ctrl+u to undo it");
+            assert_eq!(home.status(1), started);
+        }
+        assert!(!here.screen().contains(OFFERS_UNDO), "{}", here.screen());
+        assert_eq!(deleted(&home), [false, true]);
+        let before = home.load();
+        click(&mut here, at);
+        here.intent(
+            BoardDispatchRoute {
+                area: Rect::new(0, 0, 100, 30),
+                target: BoardIntentTarget::Outer,
+            },
+            BoardIntent::UndoDelete,
+        );
+        here.shows("that delete is not undone from here any more");
+        assert_eq!(home.load().tasks(), before.tasks(), "{}", here.screen());
+        if !by_key {
+            here.ctrl('u');
+            assert_eq!(home.status(1), HumanStatus::Ready, "{}", here.screen());
+        }
+        assert_eq!(deleted(&home), [false, true]);
+    }
+}
+
+/// On the board of this machine the click is what `ctrl+u` is, with what another terminal did since and without.
+#[test]
+fn a_click_on_a_delete_notice_of_a_local_board_is_the_key() {
+    for is_changed in [false, true] {
+        let outcome = [BoardIntent::Undo, BoardIntent::UndoDelete].map(|intent| {
+            let home = HomeMachine::new(&["the first", "the second"]);
+            let mut here = at_home(&home);
+            here.shows("the second");
+            here.select(home.task(2).id);
+            here.ctrl('x');
+            here.ctrl('x');
+            assert_eq!(deleted(&home), [false, true]);
+            if is_changed {
+                let id = home.task(1).id;
+                let ready = HumanStatus::Ready;
+                home.change(|state| state.change_status(&[id], ready, false).map(drop))
+                    .expect("status");
+            }
+            let route = BoardDispatchRoute {
+                area: Rect::new(0, 0, 100, 30),
+                target: BoardIntentTarget::Outer,
+            };
+            here.session.dispatch(route, intent);
+            let said = here.session.model.message().map(str::to_string);
+            let offers = here.session.model.delete_notice().is_some();
+            (home.status(1), deleted(&home), said, offers)
+        });
+        assert_eq!(outcome[0], outcome[1], "changed: {is_changed}");
+        if !is_changed {
+            assert_eq!(outcome[1].1, [false, false]);
+        }
+    }
+}
+
+/// Nobody answered, or nobody is there. The notice stays for as long as it would, and the next click is for the
+/// same delete.
+#[test]
+fn a_click_on_a_delete_notice_that_got_no_answer_is_tried_again() {
+    for cut in [Some(Cut::BeforeTheSave), Some(Cut::BeforeTheAnswer), None] {
+        let home = HomeMachine::new(&["the first", "the second"]);
+        let laptop = Laptop::new(&home);
+        let (mut here, at) = deleted_on(&home, &laptop);
+        match cut {
+            Some(cut) => {
+                let before = home.load();
+                home.way.cut(cut);
+                click(&mut here, at);
+                here.shows("no answer from box; retry is safe");
+                if cut == Cut::BeforeTheAnswer {
+                    landed(&home, &before);
+                }
+            }
+            None => {
+                home.way.go_away();
+                here.shows(OFFLINE);
+                click(&mut here, at);
+                here.shows("undo needs Home");
+                assert_eq!(deleted(&home), [false, true]);
+            }
+        }
+        assert!(
+            here.session.model.delete_notice().is_some(),
+            "{cut:?}: {}",
+            here.screen()
+        );
+        home.way.come_back();
+        here.until("online", |screen| !screen.contains(OFFLINE));
+        live_again(&here.session.store);
+        // The notice may be gone by its own time.
+        here.intent(
+            BoardDispatchRoute {
+                area: Rect::new(0, 0, 100, 30),
+                target: BoardIntentTarget::Outer,
+            },
+            BoardIntent::UndoDelete,
+        );
+        assert_eq!(deleted(&home), [false, false], "{cut:?}: {}", here.screen());
+        assert_eq!(here.session.model.delete_notice(), None);
+        assert_eq!(home.status(1), HumanStatus::Ready, "{cut:?}");
+    }
 }
 
 /// It never got there, and by the second try something newer is on top of what it was for.
@@ -2127,6 +2411,53 @@ fn a_title_is_sent_again_only_for_the_board_that_was_looked_at() {
             }
         }
     }
+}
+
+/// With named Homes the settings are the machine's and the key is the Home's. The one of another Home,
+/// or one that is left in the state directory, signs nothing here.
+#[test]
+fn the_board_of_a_named_home_signs_with_the_key_of_that_home_alone() {
+    let home = HomeMachine::new(&[]);
+    let laptop = Laptop::new(&home);
+    let machine = temp_dir("machine");
+    std::fs::write(
+        machine.join("config.toml"),
+        "[board]\ngroup = \"nonsense\"\n",
+    )
+    .expect("write");
+    // Its machine is on the board from now on.
+    drop(laptop.open(&home));
+    let id = home.change(|state| {
+        let origin = ProvenanceOrigin::Manual;
+        let created = state.create("greet", None, project("/w/app"), origin, None);
+        let id = created.expect("task");
+        let assigned = state.assign(id, Some(Assignee::agent("claude")));
+        assigned.expect("assign");
+        let machine = Some(laptop.own.machine());
+        state.set_task_env(id, machine).expect("env");
+        id
+    });
+    crate::signing::OwnerKey::read_or_make(&machine).expect("key");
+    let backend = laptop.backend(&home).with_settings_in(machine.clone());
+    let mut here = laptop.seat(backend, Opener::new(|_| Ok(())));
+    here.shows("nonsense");
+    let app = Some(PathBuf::from("/w/app"));
+    here.session.model.set_selected_project(app);
+    here.shows("greet");
+    here.select(id);
+    let route = BoardDispatchRoute {
+        area: Rect::new(0, 0, 100, 30),
+        target: BoardIntentTarget::Focused,
+    };
+    here.intent(route, BoardIntent::ApproveLaunch);
+    here.shows("you have no key on this machine");
+    assert_eq!(home.load().launch_approved(id), Some(false));
+    let own = crate::signing::OwnerKey::read_or_make(&laptop.dir).expect("key");
+    here.intent(route, BoardIntent::ApproveLaunch);
+    here.shows("approved T1 for laptop");
+    let kept = home.task(1).approval.expect("on the board");
+    crate::signing::verify(&kept, &[own.public()]).expect("signed with the Home's own");
+    let _ = std::fs::remove_dir_all(&machine);
 }
 
 /// The owner signs with the key of the machine that they sit at, on Home and on a device alike. An

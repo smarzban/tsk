@@ -15,7 +15,7 @@ use super::verbs::{
     board_verb_items, editing_field, nav_paint, status_idle, status_reserve, status_row_content,
     task_header_state, wide_status_hint,
 };
-use super::{board_surface, paint_board_form_toast, OverlayPayloads};
+use super::{all_frame, board_surface, paint_board_form_toast, OverlayPayloads};
 
 /// The wide stage slider: unboxed columns, one rule column, one shared footer.
 ///
@@ -57,7 +57,8 @@ pub(super) fn draw_wide_board(
                 model.input_mode(),
                 BoardInputMode::EditThread | BoardInputMode::EditDue
             ));
-    let board_frame = QueueFrameModel {
+    let mut board_frame = QueueFrameModel {
+        all: None,
         tasks: model.snapshot.tasks(),
         project_titles: model.snapshot.project_titles(),
         project_title_edit: model
@@ -106,6 +107,9 @@ pub(super) fn draw_wide_board(
         folded_groups: model.layout().folded.clone(),
         env: model.env_paint(),
     };
+    let all = model.all_view();
+    let all = all.map(|view| all_frame(model, view, &board_frame));
+    board_frame.all = all.as_ref();
     let (footer_geo, context_extra) = render::with_context_rows(
         &board_frame,
         render::bottom_input_geometry(frame_geo, footer_needs_input),
@@ -141,7 +145,19 @@ pub(super) fn draw_wide_board(
             .map(|task| (form, task))
     });
     let header_identifier = header_task.and_then(|(_, task)| task.board_identifier());
-    let header_state = header_task.map(|(form, task)| task_header_state(model, form, task));
+    // The page alone has no list beside it whose header would say whose board this is, and a list of all
+    // Homes does not say it.
+    let of_home = match model.is_on_all() {
+        true => model.home_name(),
+        false => model.home_chip().filter(|_| responsive.board.width == 0),
+    };
+    let header_state = header_task.map(|(form, task)| {
+        let state = task_header_state(model, form, task);
+        match &of_home {
+            Some(home) => format!("{state} · {home}"),
+            None => state,
+        }
+    });
     let editing_title = task_focus && model.input_mode() == BoardInputMode::EditTitle;
     let header_title: Option<(String, Option<u16>)> = header_task.map(|(form, task)| {
         if editing_title {
@@ -299,6 +315,13 @@ pub(super) fn draw_projects_wide_board(
         right
             .active_project()
             .map(|path| project_option_label(path, &right.project_names()))
+            // Another Home may have one by that name.
+            .map(
+                |name| match model.home_name().filter(|_| model.is_on_all()) {
+                    Some(home) => format!("{name} · {home}"),
+                    None => name,
+                },
+            )
     });
     let right_view = right.map(BoardModel::queue_view);
     let right_payloads = right.map(OverlayPayloads::collect);
@@ -324,7 +347,8 @@ pub(super) fn draw_projects_wide_board(
         outer_modal.as_ref().is_some_and(render::has_bottom_input)
     };
     let outer_verbs = board_verb_items(model);
-    let outer_frame = QueueFrameModel {
+    let mut outer_frame = QueueFrameModel {
+        all: None,
         tasks: model.snapshot.tasks(),
         project_titles: model.snapshot.project_titles(),
         project_title_edit: model
@@ -370,6 +394,9 @@ pub(super) fn draw_projects_wide_board(
     };
 
     // Reserved for the index whichever seat has the focus, so moving there resizes nothing.
+    let all = model.all_view();
+    let all = all.map(|view| all_frame(model, view, &outer_frame));
+    outer_frame.all = all.as_ref();
     let (footer_geo, context_extra) = render::with_context_rows(
         &outer_frame,
         render::bottom_input_geometry(frame_geo, footer_needs_input),
@@ -417,6 +444,9 @@ pub(super) fn draw_projects_wide_board(
                     right_header_glyph = render::task_status_glyph(task, right.snapshot.tasks());
                     right_header_identifier = task.board_identifier();
                     right_header_state = task_header_state(right, form, task);
+                    if let Some(home) = model.home_name().filter(|_| model.is_on_all()) {
+                        right_header_state.push_str(&format!(" · {home}"));
+                    }
                 }
             } else if !form.is_task() {
                 // Expanded quick-add has no durable task to bind, but it still owns the right
@@ -467,6 +497,7 @@ pub(super) fn draw_projects_wide_board(
         let status = right_status.as_ref()?;
         let verbs = right_verbs.as_ref()?;
         Some(QueueFrameModel {
+            all: None,
             tasks: right.snapshot.tasks(),
             project_titles: right.snapshot.project_titles(),
             project_title_edit: None,

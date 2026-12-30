@@ -29,7 +29,8 @@ pub const MAX_INTERVAL_MS: u64 = 1_000;
 const FIRST_INTERVAL_MS: u64 = 100;
 
 /// The list flags a watch does not take: they shape a listing, not a set of tasks.
-const LIST_ONLY_FLAGS: [&str; 10] = [
+const LIST_ONLY_FLAGS: [&str; 11] = [
+    "--all-homes",
     "--count",
     "--summary",
     "--format",
@@ -211,7 +212,8 @@ pub struct Watcher {
 
 impl Watcher {
     /// Read the store and record the matching tasks as they are now.
-    pub fn start(input: WatchInput, context: &InvocationContext) -> Result<Self, ListError> {
+    pub fn start(mut input: WatchInput, context: &InvocationContext) -> Result<Self, ListError> {
+        input.list = input.list.on_own_task(context);
         let store = context.store(input.list.state_dir.clone());
         // Stat before the load: a save between the two shows as a new signature next check.
         let signature = match context.home_session() {

@@ -20,7 +20,9 @@ use super::capture::{
     CaptureField, CaptureModel, CaptureScopeChoice, CAPTURE_FIELD_LABEL_WIDTH,
     CAPTURE_SCOPE_CONTROLS,
 };
-use super::input::{BoardIntent, CaptureIntent, PrimaryCaptureAction, PRIMARY_CAPTURE_ACTIONS};
+use super::input::{
+    BoardIntent, CaptureIntent, HomePress, PrimaryCaptureAction, PRIMARY_CAPTURE_ACTIONS,
+};
 use super::render::{
     form_verb_items, quick_add_verbs, QueueHit, QueueHitMap, QueueHitTarget, OPEN_ARTIFACT_VERB,
 };
@@ -39,6 +41,8 @@ pub enum BoardPopup {
     LaunchCard,
     /// A change that Home did not take awaits a choice.
     SyncCard,
+    /// What was typed on a board that closed, until somebody discards it.
+    TypedCard,
     /// Cleanup confirmation for one cursor-pinned dispatch.
     CleanupConfirm,
     /// Bulk dispatch confirmation for a marked set.
@@ -520,6 +524,71 @@ pub fn wide_mouse_focus_intent(
     .then_some(BoardIntent::StageRight)
 }
 
+/// What a press on a row of the list of all Homes asks for. `None` when it is not on such a row, or
+/// something else than that list takes it.
+fn home_press(
+    model: &BoardModel,
+    hits: &QueueHitMap,
+    responsive: &super::tier::ResponsiveGeometry,
+    mouse: MouseEvent,
+) -> Option<Option<BoardIntent>> {
+    if !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+        return None;
+    }
+    let pos = point(mouse.column, mouse.row);
+    let target = hit_at(hits, pos)?;
+    let is_wide = responsive.presentation == ResponsivePresentation::WideSplit;
+    let mode = model.input_mode();
+    let row = match target {
+        QueueHitTarget::HomeTask(row)
+        | QueueHitTarget::HomeTaskNumber(row)
+        | QueueHitTarget::HomeGroupHeader(row) => row,
+        QueueHitTarget::HomeProject(project) => {
+            let is_index = matches!(mode, BoardInputMode::Normal | BoardInputMode::Search)
+                || model.project_right_seat_focused();
+            return is_index.then_some(Some(BoardIntent::PressHomeProject(project)));
+        }
+        _ => return None,
+    };
+    let press = |press| Some(Some(BoardIntent::PressHomeRow(row, press)));
+    let is_number = matches!(target, QueueHitTarget::HomeTaskNumber(_));
+    match mode {
+        BoardInputMode::QuickAdd if is_number => press(HomePress::CopyNumber),
+        BoardInputMode::QuickAdd => press(HomePress::LeaveQuickAdd),
+        BoardInputMode::Normal | BoardInputMode::Search
+            if matches!(target, QueueHitTarget::HomeGroupHeader(_)) =>
+        {
+            press(HomePress::Header)
+        }
+        BoardInputMode::Normal if model.mark_mode_active() && mouse.modifiers.is_empty() => {
+            press(HomePress::Mark)
+        }
+        BoardInputMode::Normal | BoardInputMode::Search if is_number => {
+            press(HomePress::CopyNumber)
+        }
+        BoardInputMode::Normal if is_wide => press(HomePress::Focus),
+        BoardInputMode::Normal | BoardInputMode::Search => press(HomePress::Select),
+        // Beside a page the list is one more way back from it.
+        BoardInputMode::TaskPage if is_wide => press(HomePress::Focus),
+        // An editor, a card or a list over it. A click beside those means what it does on any board.
+        _ => None,
+    }
+}
+
+/// The row of the list of all Homes that was painted at `pos`, or the project, with whose it is.
+pub fn home_target_at(hits: &QueueHitMap, pos: Position) -> Option<QueueHitTarget> {
+    let is_of_home = |target: &QueueHitTarget| {
+        matches!(
+            target,
+            QueueHitTarget::HomeTask(_)
+                | QueueHitTarget::HomeTaskNumber(_)
+                | QueueHitTarget::HomeGroupHeader(_)
+                | QueueHitTarget::HomeProject(_)
+        )
+    };
+    hit_at(hits, pos).filter(is_of_home)
+}
+
 /// Map pointer input only through the live responsive surface and translated renderer hits.
 pub fn map_responsive_board_mouse(
     model: &BoardModel,
@@ -528,6 +597,9 @@ pub fn map_responsive_board_mouse(
     mouse: MouseEvent,
 ) -> Option<BoardIntent> {
     let responsive = model.responsive_geometry(area);
+    if let Some(press) = home_press(model, hits, &responsive, mouse) {
+        return press;
+    }
     if responsive.presentation != ResponsivePresentation::WideSplit {
         return map_board_mouse(model, hits, mouse);
     }
@@ -802,6 +874,7 @@ fn wheel_board_intent(model: &BoardModel, kind: MouseEventKind) -> Option<BoardI
         BoardInputMode::CleanupConfirm
         | BoardInputMode::CleanupDirtyConfirm
         | BoardInputMode::SyncCard
+        | BoardInputMode::TypedCard
         | BoardInputMode::DispatchConfirm => match kind {
             MouseEventKind::ScrollUp => Some(BoardIntent::CleanupScrollUp),
             MouseEventKind::ScrollDown => Some(BoardIntent::CleanupScrollDown),
@@ -992,6 +1065,7 @@ pub fn map_board_mouse(
         },
         BoardInputMode::TaskPage | BoardInputMode::CapturePage => match hit_at(hits, pos) {
             Some(QueueHitTarget::TaskNumber(id)) => Some(BoardIntent::CopyTaskNumber(id)),
+            Some(QueueHitTarget::NavHome) => Some(BoardIntent::OpenHomePicker),
             Some(QueueHitTarget::FormTitle) if model.task_editing() => {
                 Some(BoardIntent::FocusFormField(CaptureField::Title))
             }
@@ -1111,6 +1185,11 @@ pub fn map_board_mouse(
             }
             _ => None,
         },
+        // Only the `esc` line discards a text that is nowhere else.
+        BoardInputMode::TypedCard => match hit_at(hits, pos) {
+            Some(QueueHitTarget::ModalClose) => Some(BoardIntent::DiscardTyped),
+            _ => None,
+        },
         // The sync card: an option line selects and a double click runs it; the `esc` line closes.
         BoardInputMode::SyncCard => match hit_at(hits, pos) {
             Some(QueueHitTarget::ModalClose) => Some(BoardIntent::CloseSyncCard),
@@ -1164,6 +1243,7 @@ pub fn map_board_mouse(
             Some(QueueHitTarget::GroupHeader(id)) => Some(BoardIntent::ClickHeader(id)),
             Some(QueueHitTarget::NavGroup) => Some(BoardIntent::OpenGroupPicker),
             Some(QueueHitTarget::NavSort) => Some(BoardIntent::OpenSortPicker),
+            Some(QueueHitTarget::NavHome) => Some(BoardIntent::OpenHomePicker),
             Some(QueueHitTarget::TaskNumber(id))
                 if model.mark_mode_active() && mouse.modifiers.is_empty() =>
             {
@@ -1190,7 +1270,10 @@ pub fn map_board_mouse(
                 .map(BoardIntent::SelectIndex),
             Some(QueueHitTarget::ListScroll(offset)) => Some(BoardIntent::ListScrollTo(offset)),
             Some(QueueHitTarget::Verb(index)) => verb_intent(model, index),
-            Some(QueueHitTarget::DeleteNoticeUndo) => Some(BoardIntent::Undo),
+            Some(QueueHitTarget::DeleteNoticeUndo) => Some(match model.home_of_delete() {
+                Some(home) => BoardIntent::UndoDeleteIn(home),
+                None => BoardIntent::UndoDelete,
+            }),
             _ => None,
         },
     }

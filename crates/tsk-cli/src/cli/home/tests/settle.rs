@@ -5,6 +5,7 @@ use super::*;
 use crate::cli::home::sync::{parse, Asked, Choice, FlagSync, Report, Standing, Waiting};
 use crate::cli::serve::rpc::change::{SetChecks, MAX_BASE_ITEMS};
 use crate::domain::{BlockPatch, CheckState, ReviewDraft, ReviewPatch};
+use crate::homes::ClientRoot;
 
 impl World {
     fn settle(&self, choice: Choice) -> Result<Option<Waiting>, Failure> {
@@ -23,10 +24,11 @@ impl World {
     fn report(&self) -> Report {
         let asked = FlagSync {
             asked: Asked::Status,
-            state_dir: Some(self.device.clone()),
             ..FlagSync::default()
         };
-        crate::cli::home::sync::run(&asked).unwrap_or_else(|failure| panic!("{failure:?}"))
+        let home = ClientRoot::new(&self.device).resolve(None);
+        let home = home.expect("read").expect("a Home");
+        crate::cli::home::sync::run_at(&home, &asked).unwrap_or_else(|why| panic!("{why:?}"))
     }
 
     /// A title that both sides changed, stopped.

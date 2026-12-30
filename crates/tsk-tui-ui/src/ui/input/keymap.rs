@@ -308,6 +308,14 @@ pub(super) const NORMAL_KEYMAP: &[NormalKeyEntry] = &[
         help_label: "choose view (projects)",
         modifier: NormalModifier::Bare,
     },
+    // `H` chooses the Home whose board shows. The help card lists it where there are several.
+    NormalKeyEntry {
+        code: KeyCode::Char('H'),
+        intent: BoardIntent::OpenHomePicker,
+        help_chord: "shift+H",
+        help_label: "switch Home",
+        modifier: NormalModifier::Bare,
+    },
     NormalKeyEntry {
         code: KeyCode::Char('/'),
         intent: BoardIntent::FocusSearch,
@@ -347,11 +355,16 @@ pub fn normal_mode_keymap() -> Vec<(KeyCode, BoardIntent)> {
 }
 
 /// Every active-tier help binding (chord, label) of a board of one machine, derived from the
-/// key map. Where a task runs is no question there.
+/// key map. Where a task runs is no question there, and there is no other Home.
 pub fn normal_help_bindings() -> Vec<(&'static str, &'static str)> {
     let mut bindings = Vec::new();
-    let environments = |entry: &&NormalKeyEntry| entry.intent == BoardIntent::OpenEnvPicker;
-    for entry in NORMAL_KEYMAP.iter().filter(|entry| !environments(entry)) {
+    let elsewhere = |entry: &&NormalKeyEntry| {
+        matches!(
+            entry.intent,
+            BoardIntent::OpenEnvPicker | BoardIntent::OpenHomePicker
+        )
+    };
+    for entry in NORMAL_KEYMAP.iter().filter(|entry| !elsewhere(entry)) {
         let binding = (entry.help_chord, entry.help_label);
         if !bindings.contains(&binding) {
             bindings.push(binding);

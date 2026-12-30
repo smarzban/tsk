@@ -17,7 +17,9 @@ pub use crate::store::TaskStore as LocalBoardBackend;
 #[cfg(test)]
 pub(in crate::app) use remote::open_over;
 pub use remote::RemoteBoardBackend;
-pub(in crate::app) use remote::{open_elsewhere, BoardElsewhere};
+pub(in crate::app) use remote::{
+    open_elsewhere, BoardElsewhere, Past, NOT_THAT_DELETE, OPEN_PATIENCE, QUIET,
+};
 
 /// Names one state of a board, cheap to read: while it stays the same there is nothing to load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,17 +31,44 @@ pub enum BoardStamp {
     Link(u64, u64),
 }
 
+/// What the owner's handle reads as on a board. `None` for `you`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnerName(pub Option<String>);
+
+/// Do `work` with the owner's handle as the board of `store` has it, whatever it is on another one.
+pub(in crate::app) fn as_owner_of<T>(store: &dyn BoardBackend, work: impl FnOnce() -> T) -> T {
+    match store.owner_name() {
+        Some(OwnerName(name)) => crate::domain::with_owner_name(name, work),
+        None => work(),
+    }
+}
+
 /// The board a session works on.
 pub trait BoardBackend {
     /// The store, when it is on this machine. Whatever runs something for a task (a dispatch, a
     /// cleanup, a reply to an agent) takes this one, so no board shown elsewhere can start it.
     fn local_store(&self) -> Option<&LocalBoardBackend>;
 
-    /// This machine's state directory.
-    fn state_dir(&self) -> &Path;
+    /// Where the settings of this machine are, whichever board it shows.
+    fn machine_dir(&self) -> &Path;
+
+    /// Where what belongs to this board alone is on this machine, like the owner's key for it. With
+    /// several Homes each has its own.
+    fn home_dir(&self) -> &Path;
 
     /// This machine's id, when it has one.
     fn env_id(&self) -> Option<EnvId>;
+
+    /// What the owner goes by at the board's own machine, as it said last. `None` for the board of
+    /// this machine, whose name is the one of the whole process.
+    fn owner_name(&self) -> Option<OwnerName> {
+        None
+    }
+
+    /// What the Home of this board is called on this machine, where somebody gave it a name.
+    fn home_name(&self) -> Option<&str> {
+        None
+    }
 
     /// Moves whenever [`Self::latest`] may answer differently.
     fn stamp(&self) -> BoardStamp;
@@ -60,6 +89,17 @@ pub trait BoardBackend {
     /// the history of a local one is in its state.
     fn undo(&self, _state: &mut DomainState) -> Result<String, StoreError> {
         Err(StoreError::NotTaken("nothing to undo".into()))
+    }
+
+    /// Take back the delete that a notice names, and nothing else. On a local board the notice goes by the
+    /// history in its state, like `ctrl+u`.
+    fn undo_delete(&self, state: &mut DomainState) -> Result<String, StoreError> {
+        self.undo(state)
+    }
+
+    /// Whether [`Self::undo_delete`] may still take one back. Without it, a notice offers nothing.
+    fn has_delete_to_undo(&self) -> bool {
+        false
     }
 
     /// Have the change that Home did not take go by a person's choice, as `trouble` showed it: made
@@ -89,7 +129,11 @@ impl BoardBackend for LocalBoardBackend {
         Some(self)
     }
 
-    fn state_dir(&self) -> &Path {
+    fn machine_dir(&self) -> &Path {
+        self.path()
+    }
+
+    fn home_dir(&self) -> &Path {
         self.path()
     }
 

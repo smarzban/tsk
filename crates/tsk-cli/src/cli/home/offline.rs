@@ -25,9 +25,11 @@ use crate::cli::serve::rpc::view::{as_seen_by, BoardView, ReleasedView, TaskView
 use crate::cli::serve::rpc::{rehearse, Applied, Replayed};
 use crate::devices::HomeCredentials;
 use crate::domain::{Block, Handle, HandleNames, TaskEvent};
+use crate::homes::ResolvedHome;
 use crate::spool::{
-    delivered, enqueue, note_entry, note_retry, note_stopped, number_past, read_spool, set_mirror,
-    spool_stamp, with_send_lock, Link, Mirror, NewChange, QueuedChange, Refusal, Spool, Stopped,
+    delivered, enqueue, note_entry, note_retry, note_stopped, number_past, read_mirror, read_spool,
+    set_mirror, spool_stamp, with_send_lock, Link, Mirror, NewChange, QueuedChange, Refusal, Spool,
+    Stopped,
 };
 
 /// What a change is stopped with that someone else overtook.
@@ -150,6 +152,10 @@ fn refused(code: &str, message: impl Into<String>) -> Failure {
 
 /// What Home refuses a device with that it lets in no more.
 pub(super) const ENDED: [&str; 2] = ["revoked", "board-restored"];
+
+/// What is refused for a file, a queue or a length that was in the way, here or at Home. It says
+/// nothing against showing the board that is open.
+pub(super) const IN_THE_WAY: [&str; 4] = ["store-error", "busy", "too-long", "home-unreachable"];
 
 fn refused_as(refusal: &Refusal) -> Failure {
     refused(&refusal.code, refusal.message.as_str())
@@ -662,6 +668,17 @@ fn names(spool: &Spool) -> HandleNames {
     named
         .filter_map(|(name, alias)| Some((Handle::parse(name)?, alias.id)))
         .collect()
+}
+
+/// The copy of the board of `home` that is kept here, as it came: nobody is asked, nothing is sent,
+/// and what waits is not on it. The error is why there is none, after the name of that Home.
+pub(in crate::cli) fn copy_of(home: &ResolvedHome) -> Result<HomeBoard, String> {
+    let mirror = read_mirror(&home.home_dir, &Link::of(&home.credentials));
+    let mirror = mirror.map_err(|error| format!("cannot be read here: {error}"))?;
+    let mirror = mirror.ok_or("has no copy of its board here yet")?;
+    let view: BoardView = serde_json::from_str(&mirror.document)
+        .map_err(|_| "has a copy here that another tsk kept".to_string())?;
+    Ok(HomeBoard::of(view))
 }
 
 /// The board of `spool` with every change that it does not show yet. `None` when there is none.

@@ -19,7 +19,8 @@ use super::overlays::{
 use super::primitives::{bound_line, paint_bounded_line, put_line};
 use super::projects_index::paint_rule_row;
 use super::types::{
-    local_rect, BottomInputSlot, QueueFrameModel, QueueHitMap, QueueHitTarget, QueueOverlay,
+    local_rect, BottomInputSlot, HomeFrame, QueueFrameModel, QueueHitMap, QueueHitTarget,
+    QueueOverlay,
 };
 use super::{
     display_width, short_project, strip_color, style_bold, style_dim, style_plain,
@@ -398,10 +399,17 @@ pub(super) fn idle_context_extra_rows(model: &QueueFrameModel<'_>, geo: &TierGeo
     }
     let rows = if model.projects_index && !model.has_update_notice {
         // The index names the cursor row's path; reserve for the longest so moving the
-        // cursor never resizes the list under it.
+        // cursor never resizes the list under it, also not to the projects of another Home.
+        let others = model.all.into_iter().flat_map(|all| {
+            let others = all.homes.iter().filter(|home| home.home != all.own);
+            others.flat_map(|home| {
+                (0..home.frame.projects.len()).map(|cursor| index_path_of(model, home, cursor))
+            })
+        });
         (0..model.projects.len().max(1))
-            .map(|cursor| {
-                let mut context = index_path(model, cursor);
+            .map(|cursor| index_path(model, cursor))
+            .chain(others)
+            .map(|mut context| {
                 push_pinned_search(model, &mut context);
                 idle_context_rows(&context, geo.row_width).len()
             })
@@ -475,6 +483,13 @@ fn index_selected_path(model: &QueueFrameModel<'_>) -> String {
 
 /// Where the project of index row `cursor` is, and how the machines of the board are doing.
 fn index_path(model: &QueueFrameModel<'_>, cursor: usize) -> String {
+    if let Some(all) = model.all {
+        let own = all.homes.iter().find(|home| home.home == all.own);
+        return match own {
+            Some(own) => index_path_of(model, own, cursor),
+            None => format!(" all projects{}", all.standing),
+        };
+    }
     let row = model.projects.get(cursor);
     let mut context = row
         .map(|row| path_context(model, &row.path))
@@ -484,6 +499,18 @@ fn index_path(model: &QueueFrameModel<'_>, cursor: usize) -> String {
         context.push_str(&format!("{separator}{links}"));
     }
     context
+}
+
+/// The same on the list of all Homes, for a project of `home`.
+fn index_path_of(model: &QueueFrameModel<'_>, home: &HomeFrame<'_>, cursor: usize) -> String {
+    let standing = model.all.map_or("", |all| all.standing.as_str());
+    match home.frame.projects.get(cursor) {
+        Some(row) => {
+            let path = path_context(&home.frame, &row.path);
+            format!(" {} ·{path}{standing}", home.name)
+        }
+        None => format!(" all projects{standing}"),
+    }
 }
 
 /// Where the project at `path` is, as the idle status row names it.

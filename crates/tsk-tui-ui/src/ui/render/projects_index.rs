@@ -225,18 +225,20 @@ pub(crate) fn threads_cell(threads: &[String], width: usize) -> String {
 }
 
 /// One projects index row: the name cell (basename, a dim `here` on the invocation
-/// project), the wide-width thread column, and the right-aligned open-work counts.
+/// project), the wide-width thread column, and the right-aligned open-work counts. `envs`: the index has
+/// a column for machines.
 pub(super) fn paint_project_row(
     model: &QueueFrameModel<'_>,
     names: &crate::scope::ProjectNames<'_>,
     index: usize,
     selected: bool,
     width: u16,
+    envs: bool,
 ) -> (Line<'static>, Option<u16>) {
     let Some(row) = model.projects.get(index) else {
         return (paint_bounded_line("", width, style_plain()), None);
     };
-    let columns = index_columns_with(width as usize, model.env.any());
+    let columns = index_columns_with(width as usize, envs);
     let marker = if selected { "\u{25b8} " } else { "  " };
     let basename = crate::ui::board::project_option_label(Path::new(&row.path), names);
     let name_style = if selected {
@@ -549,6 +551,16 @@ pub(super) fn section_title(section: &QueueSection, surface: BoardSurface) -> St
         }
         SectionKind::OnDeck => "ON DECK".to_string(),
     }
+}
+
+/// The one row of a Home without a board: nothing can be done there but leave.
+pub(super) fn paint_closed_hint(width: u16) -> Line<'static> {
+    let spans = vec![
+        Span::styled("    no board to show here — ".to_string(), style_dim()),
+        Span::styled("shift+H".to_string(), style_bold()),
+        Span::styled(" switch Home".to_string(), style_dim()),
+    ];
+    bound_line(Line::from(spans), width as usize)
 }
 
 pub(super) fn paint_empty_hint(width: u16) -> Line<'static> {

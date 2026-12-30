@@ -11,12 +11,13 @@ use std::time::{Duration, Instant};
 
 use super::link::{Dial, Dialed, News};
 use super::{Client, Failure};
-use crate::cli::join::{join, read_code, Opened, Route};
+use crate::cli::join::{join_as, read_code, Opened, Route, Which};
 use crate::cli::serve::link::{serve, Board};
 use crate::cli::serve::log::Log;
 use crate::cli::serve::{pair, HomeError};
 use crate::device::Role;
-use crate::devices::{read_home, HomeCredentials};
+use crate::devices::HomeCredentials;
+use crate::homes::{ClientRoot, HomeName};
 use crate::transport::{Handler, LinkUrl, Streams};
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -36,6 +37,8 @@ pub enum Cut {
 pub struct TestHome(Arc<Inner>);
 
 struct Inner {
+    /// Where it is reached. Two Homes have two addresses.
+    url: String,
     board: Arc<Board>,
     off: AtomicBool,
     open: Mutex<Vec<TcpStream>>,
@@ -56,6 +59,8 @@ struct Inner {
     refuses: AtomicUsize,
     /// Changes that are refused from now on.
     refuses_changes: AtomicUsize,
+    /// A method that is refused until this is another one, and by which code.
+    refuses_all: Mutex<Option<(String, String)>>,
     dialled: AtomicUsize,
     /// How many links there were so far, and how many of them, from the first, are asleep.
     links: AtomicUsize,
@@ -77,11 +82,17 @@ impl TestHome {
 
     /// Serve the board in `state_dir`.
     pub fn open(state_dir: &Path) -> Self {
+        Self::open_at(URL, state_dir)
+    }
+
+    /// [`Self::open`], reached at `url`.
+    pub fn open_at(url: &str, state_dir: &Path) -> Self {
         let board = Board::open(state_dir, Log::to(io::sink(), io::sink()));
         let Ok(board) = board else {
             panic!("no board to serve in {}", state_dir.display());
         };
         Self(Arc::new(Inner {
+            url: url.to_string(),
             board,
             off: AtomicBool::new(false),
             open: Mutex::default(),
@@ -94,6 +105,7 @@ impl TestHome {
             passes: AtomicUsize::new(0),
             refuses: AtomicUsize::new(0),
             refuses_changes: AtomicUsize::new(0),
+            refuses_all: Mutex::default(),
             dialled: AtomicUsize::new(0),
             links: AtomicUsize::new(0),
             asleep: AtomicUsize::new(0),
@@ -102,13 +114,44 @@ impl TestHome {
 
     /// Join the device `name`, whose state directory is `device`, to the board in `state_dir`.
     pub fn join(&self, state_dir: &Path, name: &str, role: Role, device: &Path) -> HomeCredentials {
+        self.join_as(&Which::Only, state_dir, name, role, device)
+    }
+
+    /// [`Self::join`], beside the other Homes of that device and called `home` there.
+    pub fn join_beside(
+        &self,
+        home: &str,
+        state_dir: &Path,
+        name: &str,
+        role: Role,
+        device: &Path,
+    ) -> HomeCredentials {
+        let home = HomeName::parse(home).expect("a name");
+        self.join_as(&Which::Named(home), state_dir, name, role, device)
+    }
+
+    fn join_as(
+        &self,
+        which: &Which,
+        state_dir: &Path,
+        name: &str,
+        role: Role,
+        device: &Path,
+    ) -> HomeCredentials {
         let code = pair(state_dir, name, role, true).unwrap_or_else(|error| panic!("{error:?}"));
         let typed = format!("{}\n", code.code.shown());
         let code = || read_code(&mut typed.as_bytes());
-        let joined = join(&route(), false, device, code, |_| Ok(self.opened()));
-        joined.unwrap_or_else(|error| panic!("{error:?}"));
-        let kept = read_home(device).ok().flatten();
-        kept.expect("joined")
+        let joined = join_as(&self.route(), which, false, device, code, |_| {
+            Ok(self.opened())
+        });
+        let joined = joined.unwrap_or_else(|error| panic!("{error:?}"));
+        let called = joined.name.as_ref().map(HomeName::as_str);
+        let kept = ClientRoot::new(device).resolve(called).ok().flatten();
+        kept.expect("joined").credentials
+    }
+
+    pub(super) fn route(&self) -> Route {
+        Route::Https(LinkUrl::parse(&self.0.url).expect("a link"))
     }
 
     /// The way there of the device of `credentials`.
@@ -196,6 +239,16 @@ impl TestHome {
         self.0.refuses.fetch_add(1, Ordering::SeqCst);
     }
 
+    /// Refuse every request for `method` by `code` from now on, on the links that are open too.
+    pub fn refuse_all(&self, method: &str, code: &str) {
+        *lock(&self.0.refuses_all) = Some((format!("\"method\":\"{method}\""), code.into()));
+    }
+
+    /// End what [`Self::refuse_all`] began.
+    pub fn refuse_no_more(&self) {
+        *lock(&self.0.refuses_all) = None;
+    }
+
     /// How often a device came by its [`Self::way`].
     pub fn dialled(&self) -> usize {
         self.0.dialled.load(Ordering::SeqCst)
@@ -212,7 +265,7 @@ impl TestHome {
         }
         self.0.dialled.fetch_add(1, Ordering::SeqCst);
         let open = |_: &Route| Ok(self.opened());
-        Ok(Client::by(&route(), credentials, handler, open)?)
+        Ok(Client::by(&self.route(), credentials, handler, open)?)
     }
 
     pub(super) fn opened(&self) -> Opened {
@@ -223,9 +276,9 @@ impl TestHome {
         open.push(here.try_clone().expect("clone"));
         drop(open);
         let board = Arc::clone(&self.0.board);
+        let at = self.route().authority();
         let answers = there.try_clone().expect("clone");
         thread::spawn(move || {
-            let at = route().authority();
             let _: Result<(), HomeError> =
                 serve(&board, streams(&there), at.as_deref(), (), |_| {});
         });
@@ -250,10 +303,6 @@ impl TestHome {
             timeout: WAIT,
         }
     }
-}
-
-pub(super) fn route() -> Route {
-    Route::Https(LinkUrl::parse(URL).expect("a link"))
 }
 
 fn streams(socket: &TcpStream) -> Streams {
@@ -326,6 +375,11 @@ impl Write for Writes {
         }
         lock(&self.home.0.heard).extend_from_slice(bytes);
         let text = String::from_utf8_lossy(bytes);
+        let refused = lock(&self.home.0.refuses_all).clone();
+        if let Some((_, code)) = refused.filter(|(method, _)| text.contains(method)) {
+            self.refuse(&text, &code, &format!("it says {code}"))?;
+            return Ok(bytes.len());
+        }
         let changes = ["change", "replay"].map(|method| format!("\"method\":\"{method}\""));
         if changes.iter().any(|method| text.contains(method)) {
             lock(&self.home.0.changes).push(text.to_string());
@@ -335,7 +389,7 @@ impl Write for Writes {
                 then();
             }
             if less(&self.home.0.refuses_changes) {
-                self.refuse(&text)?;
+                self.refuse(&text, "store-error", "the store is busy")?;
                 return Ok(bytes.len());
             }
             match lock(&self.home.0.cut).take() {
@@ -352,7 +406,7 @@ impl Write for Writes {
         }
         if text.contains("\"method\":\"board\"") {
             if less(&self.home.0.refuses) {
-                self.refuse(&text)?;
+                self.refuse(&text, "store-error", "the store is busy")?;
                 return Ok(bytes.len());
             }
             let mut held = lock(&self.home.0.held);
@@ -372,12 +426,12 @@ impl Write for Writes {
 }
 
 impl Writes {
-    /// Answer `request` as a Home does that cannot read its store.
-    fn refuse(&mut self, request: &str) -> io::Result<()> {
+    /// Answer `request` as a Home does that refuses it.
+    fn refuse(&mut self, request: &str, code: &str, message: &str) -> io::Result<()> {
         let request: serde_json::Value = serde_json::from_str(request)?;
         let answer = serde_json::json!({
             "id": request["id"],
-            "error": {"code": "store-error", "message": "the store is busy"},
+            "error": {"code": code, "message": message},
         });
         self.answers.write_all(format!("{answer}\n").as_bytes())
     }

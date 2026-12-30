@@ -44,6 +44,9 @@ pub const PAIRING_ATTEMPTS: u32 = 5;
 
 pub(crate) const VERSION: u32 = 1;
 
+/// The version of a `home.json` that lists named Homes ([`crate::homes::Registry`]).
+pub(crate) const NAMED_VERSION: u32 = 2;
+
 pub(crate) fn is_private_state_name(name: &str) -> bool {
     [
         DEVICES_FILE,
@@ -513,8 +516,20 @@ impl HomeCredentials {
     }
 }
 
-/// The Home this machine was paired with, if any.
+/// The Home whose files are in `state_dir`, if any: that of a machine with one Home that has no
+/// name, or a directory of [`crate::homes`]. Where named Homes are listed it is an error, and never
+/// `None`: whoever began before they had names would take the machine for one that joined nothing.
 pub fn read_home(state_dir: &Path) -> io::Result<Option<HomeCredentials>> {
+    #[derive(Deserialize)]
+    struct Head {
+        version: u32,
+    }
+    let head: Option<Head> = read(state_dir, HOME_FILE)?;
+    if head.is_some_and(|head| head.version == NAMED_VERSION) {
+        return Err(io::Error::other(
+            "the Homes of this machine have names now; run it again",
+        ));
+    }
     let home: Option<HomeCredentials> = read(state_dir, HOME_FILE)?;
     if let Some(home) = &home {
         check_version(HOME_FILE, home.version)?;
