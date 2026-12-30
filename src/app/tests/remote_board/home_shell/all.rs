@@ -1,6 +1,8 @@
 //! The list of all Homes, over the same loop, servers and links.
 
 use super::*;
+use std::rc::Rc;
+
 use crate::ui::input::HomePress;
 use crate::ui::queue::HomeRow;
 use uuid::Uuid;
@@ -115,7 +117,10 @@ fn the_same_task_of_two_homes_is_two_rows_and_a_verb_is_for_one() {
         for row in ["T12 chore 12  app · work", "T12 chore 12  app · personal"] {
             assert_eq!(screen.matches(row).count(), 1, "{row}: {screen}");
         }
-        here.select(name, id);
+        for clicked in [other(name), name] {
+            here.click(&format!("chore 12  app · {clicked}"));
+            assert_eq!(here.shell.cursor(), (clicked, Some(id)));
+        }
         here.ctrl('n');
         let changed = both.home(name).status(12);
         assert_eq!(changed, HumanStatus::Ready, "{}", here.screen());
@@ -241,6 +246,11 @@ fn marked_tasks_are_of_one_home() {
     for direction in [KeyCode::Up, KeyCode::Down] {
         here.key(direction, KeyModifiers::SHIFT);
         assert_eq!(here.marked()[1], 0, "{}", here.screen());
+        assert_eq!(
+            here.shell.shown(),
+            "work",
+            "it ends where the other one begins"
+        );
     }
     let marked = here.marked()[0];
     // With the mouse.
@@ -379,6 +389,37 @@ fn undo_on_an_archived_row_is_for_that_row() {
     here.ctrl('u');
     here.shows("nothing was done from here yet");
     assert!(archived("work") && !archived("personal"));
+}
+
+/// A deleted row may leave the cursor on an archived one. Nobody chose that, so the delete is what is undone.
+#[test]
+fn undo_is_not_for_an_archived_row_that_the_cursor_fell_on() {
+    let mut state = DomainState::new();
+    let origin = ProvenanceOrigin::Manual;
+    let [live, old] = ["live", "old"].map(|title| {
+        let made = state.create(title, None, TaskScope::Global, origin, None);
+        made.expect("task")
+    });
+    state.archive_task(old).expect("archived");
+    let both = Both::with(&DomainState::new(), &state);
+    let mut here = both.open(None, None);
+    here.press(KeyCode::Char('d'));
+    here.ask(BoardIntent::ToggleArchivedGroup);
+    here.shows("old");
+    here.select("personal", live);
+    here.ctrl('x');
+    here.ctrl('x');
+    assert_eq!(
+        here.shell.cursor(),
+        ("personal", Some(old)),
+        "{}",
+        here.screen()
+    );
+    here.ctrl('u');
+    here.shows("personal · undone");
+    let state = both.home("personal").load();
+    assert!(!state.get(live).expect("live").soft_deleted);
+    assert!(state.get(old).expect("old").archived);
 }
 
 /// Of a Home that closes nothing is on the next frame, whatever is open, and its draft stays.
@@ -530,7 +571,7 @@ fn a_click_is_for_the_row_that_it_began_on() {
     let last = here.shell.cursor();
     let (last, row) = (last.0.to_string(), last.1);
     both.home("work").change(|state| {
-        for title in ["one more", "two more"] {
+        for title in ["one more", "two more", "three more"] {
             let origin = ProvenanceOrigin::Manual;
             let made = state.create(title, None, project("/w/app"), origin, None);
             let id = made.expect("task");
@@ -538,13 +579,10 @@ fn a_click_is_for_the_row_that_it_began_on() {
             state.change_status(&[id], started, false).expect("status");
         }
     });
-    here.shows("two more");
-    assert!(!here
-        .screen()
-        .lines()
-        .nth(at.1.into())
-        .expect("a row")
-        .contains("at home"));
+    here.shows("three more");
+    let screen = here.screen();
+    let line = screen.lines().nth(at.1.into()).expect("a row");
+    assert!(line.contains(" · work"), "{screen}");
     here.mouse(MouseEventKind::Up(MouseButton::Left), at);
     assert_eq!(
         here.shell.cursor(),
@@ -640,7 +678,53 @@ fn a_row_has_the_names_of_its_own_home() {
         let screen = here.screen();
         assert!(screen.contains(me) && !screen.contains(not), "{screen}");
     }
+    // Also where people head the groups.
+    here.press(KeyCode::Char('g'));
+    here.write("assignee");
+    here.press(KeyCode::Enter);
+    for (name, me) in [("work", "@sam"), ("personal", "@dana")] {
+        here.select(name, id);
+        here.press(KeyCode::Up);
+        here.shows(&format!("{me} · {name} · 1"));
+    }
     assert_eq!(crate::domain::owner_name(), OWNER);
+}
+
+/// The board in the store may be a newer one than the list shows. A verb is then for the task that was under
+/// the cursor or for none, and never for the one that comes after it.
+#[test]
+fn a_verb_is_for_the_task_that_was_seen_or_for_none() {
+    let store = TaskStore::new(temp_dir("bound"));
+    let mut state = DomainState::new();
+    let origin = ProvenanceOrigin::Manual;
+    for title in ["first", "second"] {
+        let made = state.create(title, None, TaskScope::Global, origin, None);
+        made.expect("task");
+    }
+    store.save(&state).expect("save");
+    for intent in [
+        BoardIntent::Complete,
+        BoardIntent::SetStatus(HumanStatus::Started),
+        BoardIntent::File,
+    ] {
+        let mut state = store.load().expect("load");
+        let mut model = BoardModel::from_domain(&state, None).on_all();
+        let id = nth(&state, 1);
+        model.put_cursor(id);
+        assert_eq!(model.selected_id(), Some(id));
+        let gone =
+            store.locked_transition(|state| state.soft_delete(id).map_err(|it| it.to_string()));
+        gone.expect("deleted");
+        let before = store.load().expect("load");
+        let mut recovery = SaveRecovery::default();
+        let quits =
+            handle_board_intent(&store, &mut state, &mut model, intent, &mut recovery, false);
+        assert!(!quits.expect("done"));
+        assert_eq!(model.message(), Some("that task is no longer here"));
+        assert_eq!(store.load().expect("load").tasks(), before.tasks());
+        let back = store.locked_transition(|state| state.undo().map_err(|it| it.to_string()));
+        back.expect("back");
+    }
 }
 
 fn clone_of(name: &str) -> PathBuf {
@@ -862,6 +946,15 @@ fn a_project_opens_in_the_home_that_has_it() {
             here.press(KeyCode::Down);
         }
         here.shows("personal · /w/app");
+        for (name, at) in [("work", at("work") + 1), ("personal", at("personal") + 1)] {
+            for kind in [
+                MouseEventKind::Down(MouseButton::Left),
+                MouseEventKind::Up(MouseButton::Left),
+            ] {
+                here.mouse(kind, (5, at as u16));
+            }
+            assert_eq!(here.shell.shown(), name, "{}", here.screen());
+        }
         if width == 160 {
             // It is beside the list, and says whose it is.
             here.shows("app · personal");
@@ -1041,4 +1134,36 @@ fn an_approval_on_the_list_is_for_the_home_of_the_row() {
     let approved = |name: &str| both.home(name).load().launch_approved(id);
     assert_eq!(approved("personal"), Some(true));
     assert_eq!(approved("work"), Some(false));
+}
+
+/// A change of one Home makes the rows of that one anew. While nothing changes, nor is the list.
+#[test]
+fn only_the_home_that_changed_is_looked_at_again() {
+    let both = Both::new(&["at work"], &["at home"]);
+    let mut here = both.open(None, None);
+    here.resize(100);
+    let rows = |here: &mut Shell| BOTH.map(|name| here.shell.session(name).model.queue_view());
+    let list = |here: &mut Shell| {
+        let shown = here.shell.shown().to_string();
+        let model = &here.shell.session(&shown).model;
+        model.all_view().cloned().expect("the list")
+    };
+    let (before, last) = (rows(&mut here), list(&mut here));
+    here.step();
+    assert!(Rc::ptr_eq(&last, &list(&mut here)));
+    both.home("work").change(|state| {
+        let made = state.create(
+            "more",
+            None,
+            TaskScope::Global,
+            ProvenanceOrigin::Manual,
+            None,
+        );
+        made.expect("task");
+    });
+    here.shows("more");
+    let after = rows(&mut here);
+    assert!(!Rc::ptr_eq(&last, &list(&mut here)));
+    assert!(!Rc::ptr_eq(&before[0], &after[0]));
+    assert!(Rc::ptr_eq(&before[1], &after[1]));
 }

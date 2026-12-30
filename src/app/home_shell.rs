@@ -170,27 +170,36 @@ impl Seat {
             // Nothing is open there.
             return self.session.model.set_on_all(is_on_all);
         };
-        let mut last = self.session.swap_model(other);
-        if last.is_on_all() {
-            last.clear_marks();
-            last.rest();
+        if self.session.model.is_on_all() {
+            self.with(|it| {
+                it.clear_marks();
+                it.rest();
+            });
         }
+        let last = self.session.swap_model(other);
         self.other = Some(last);
+    }
+
+    /// Have the board do `work`, with the names and places of its own Home. Whatever is asked of it may
+    /// make its rows, which have those in them.
+    fn with<R>(&mut self, work: impl FnOnce(&mut BoardModel) -> R) -> R {
+        self.session.scoped(|it| work(&mut it.model))
     }
 
     /// What the list of all Homes shows of this one, if its board is open.
     fn part(&mut self) -> Option<AllHome> {
-        let (slot, name) = (self.home.slot, self.home.name.as_str());
+        let (slot, name) = (self.home.slot, self.home.name.to_string());
         let owner = self.session.store.owner_name().and_then(|name| name.0);
-        let session = &mut self.session;
         self.is_open
-            .then(|| session.scoped(|it| it.model.as_part_of_all(slot, name, owner)))
+            .then(|| self.with(|it| it.as_part_of_all(slot, &name, owner)))
     }
 
     /// Show nothing of the board any more, whatever is open on it. What somebody typed there and did
     /// not save is theirs: that alone stays, by itself.
     fn close(&mut self) {
+        let behind = self.other.as_ref().map(BoardModel::typed_text);
         let typed = self.session.model.typed_text();
+        let typed = typed.and(behind.unwrap_or_default());
         let mut model = closed_model(&self.home, &self.session.store);
         model.set_on_all(self.session.model.is_on_all());
         model.keep_typed_text(typed);
@@ -339,15 +348,15 @@ impl HomeShell {
 
     /// Go where somebody chose to, unless something here is not done.
     fn go_where_asked(&mut self) {
-        let session = &mut self.seats[self.shown].session;
-        let Some(choice) = session.model.take_chosen_home() else {
+        let seat = &mut self.seats[self.shown];
+        let Some(choice) = seat.session.model.take_chosen_home() else {
             return;
         };
         let slot = match choice {
             HomeChoice::All => return self.show_all(),
             HomeChoice::One(slot) => slot,
         };
-        if session.model.refuse_home_switch() {
+        if seat.with(|it| it.refuse_home_switch()) {
             return;
         }
         let at = self.seats.iter().position(|seat| seat.home.slot == slot);

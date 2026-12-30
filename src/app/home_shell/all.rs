@@ -67,8 +67,9 @@ enum To {
 }
 
 impl HomeShell {
-    fn model(&mut self) -> &mut BoardModel {
-        &mut self.seats[self.shown].session.model
+    /// Have the board with the cursor do `work`.
+    fn with<R>(&mut self, work: impl FnOnce(&mut BoardModel) -> R) -> R {
+        self.seats[self.shown].with(work)
     }
 
     fn at(&self, slot: Uuid) -> Option<usize> {
@@ -81,7 +82,7 @@ impl HomeShell {
 
     /// Show the list of all Homes, unless something here is not done.
     pub(super) fn show_all(&mut self) {
-        if self.all.shows || self.model().refuse_home_switch() {
+        if self.all.shows || self.with(|it| it.refuse_home_switch()) {
             return;
         }
         self.all.shows = true;
@@ -93,7 +94,7 @@ impl HomeShell {
 
     /// Show the board of the Home at `at`, by itself.
     pub(super) fn show_one(&mut self, at: usize) {
-        self.model().set_all_view(None);
+        self.with(|it| it.set_all_view(None));
         self.all.shows = false;
         for seat in &mut self.seats {
             seat.turn_over(false);
@@ -105,25 +106,30 @@ impl HomeShell {
     /// not on it any more.
     pub(super) fn keep_list(&mut self) {
         self.leave_closed();
-        let lens = self.model().lens();
+        let lens = self.with(|it| it.lens());
         let shown = self.shown;
         let mut heard = None;
         for (at, seat) in self.seats.iter_mut().enumerate() {
             if at != shown && seat.is_open {
                 // It may be the answer to something that was asked while the cursor was there.
-                if let Some(said) = seat.session.model.message_of_its_own() {
+                let said = seat.with(|it| {
+                    let said = it.message_of_its_own();
+                    if said.is_some() {
+                        it.clear_message();
+                    }
+                    // The board may have found itself a row as it was brought up to date.
+                    it.rest();
+                    it.look_through(&lens);
+                    said
+                });
+                if let Some(said) = said {
                     let name = terminal_text(seat.home.name.as_str());
                     heard = Some(format!("{name} · {said}"));
-                    seat.session.model.clear_message();
                 }
-                // The board may have found itself a row as it was brought up to date.
-                seat.session.model.rest();
-                let look = |it: &mut super::HomeSession| it.model.look_through(&lens);
-                seat.session.scoped(look);
             }
         }
         if let Some(heard) = heard {
-            self.model().set_ephemeral_message(heard, HEARD_TTL);
+            self.with(|it| it.set_ephemeral_message(heard, HEARD_TTL));
         }
         self.all.done.retain(|slot| {
             let mut seats = self.seats.iter();
@@ -132,7 +138,7 @@ impl HomeShell {
         self.make_view();
         self.keep_cursor();
         let view = self.all.view.clone();
-        self.model().set_all_view(view);
+        self.with(|it| it.set_all_view(view));
     }
 
     fn make_view(&mut self) {
@@ -156,17 +162,16 @@ impl HomeShell {
         let Some(open) = self.seats.iter().position(|seat| seat.is_open) else {
             return;
         };
-        let lens = self.model().lens();
-        self.model().rest();
+        let lens = self.with(|it| it.lens());
+        self.with(|it| it.rest());
         self.show(open);
-        let look = |it: &mut super::HomeSession| it.model.take_cursor(&lens);
-        self.seats[open].session.scoped(look);
+        self.with(|it| it.take_cursor(&lens));
     }
 
     /// Say on the board that shows that the one of `name` closed.
     pub(super) fn tell_closed(&mut self, name: &str, why: &str) {
         let told = format!("{name} closed · {}", terminal_text(why));
-        self.model().set_ephemeral_message(told, HEARD_TTL);
+        self.with(|it| it.set_ephemeral_message(told, HEARD_TTL));
     }
 
     /// Have the cursor on a row that shows. It stays where it is as long as that is there.
@@ -174,19 +179,18 @@ impl HomeShell {
         let Some(view) = self.all.view.clone() else {
             return;
         };
-        if !self.seats[self.shown].is_open || !self.model().list_rests() {
+        if !self.seats[self.shown].is_open || !self.with(|it| it.list_rests()) {
             return;
         }
-        if self.model().projects_overview() {
+        if self.with(|it| it.projects_overview()) {
             return self.keep_project(&view);
         }
         if let Some(left) = self.all.left.take() {
             // A new task that shows keeps the cursor. After any other it is where it was.
-            let is_new = self.model().has_saved_task();
+            let is_new = self.with(|it| it.has_saved_task());
             let slot = self.slot();
             let own = self
-                .model()
-                .cursor_row()
+                .with(|it| it.cursor_row())
                 .map(|id| HomeRow { home: slot, id });
             let stays = is_new && own.is_some_and(|own| view.rows().contains(&own));
             if !stays && view.rows().contains(&left) {
@@ -195,8 +199,7 @@ impl HomeShell {
         }
         let slot = self.slot();
         let own = self
-            .model()
-            .cursor_row()
+            .with(|it| it.cursor_row())
             .map(|id| HomeRow { home: slot, id });
         let own = own.filter(|own| view.rows().contains(own));
         let is_there = |row: &HomeRow| view.rows().contains(row);
@@ -245,37 +248,39 @@ impl HomeShell {
     /// `carries`: what that board said last is said there.
     fn go_to(&mut self, slot: Uuid, to: To, carries: bool) -> bool {
         let Some(at) = self.at(slot).filter(|at| self.seats[*at].is_open) else {
-            self.model().set_message(NO_LONGER_HERE);
+            self.with(|it| it.set_message(NO_LONGER_HERE));
             return false;
         };
         if at != self.shown {
-            if self.model().refuse_home_switch() {
+            if self.with(|it| it.refuse_home_switch()) {
                 return false;
             }
-            let lens = self.model().lens();
-            let said = self.model().take_said();
+            let lens = self.with(|it| it.lens());
+            let said = self.with(|it| it.take_said());
             let first_click = self.seats[self.shown].session.take_first_click();
-            self.model().rest();
+            self.with(|it| it.rest());
             self.show(at);
             let view = self.all.view.clone();
-            let session = &mut self.seats[at].session;
-            session.set_first_click(first_click);
-            session.scoped(|it| it.model.take_cursor(&lens));
-            session.model.set_all_view(view);
-            if carries {
-                session.model.say_too(said);
-            }
+            let seat = &mut self.seats[at];
+            seat.session.set_first_click(first_click);
+            seat.with(|it| {
+                it.take_cursor(&lens);
+                it.set_all_view(view);
+                if carries {
+                    it.say_too(said);
+                }
+            });
         }
         self.all.is_led &= carries;
         match to {
             To::Row(id) => {
-                let is_there = self.model().visible_ids().contains(&id);
+                let is_there = self.with(|it| it.visible_ids()).contains(&id);
                 if !is_there {
-                    self.model().set_message(NO_LONGER_HERE);
+                    self.with(|it| it.set_message(NO_LONGER_HERE));
                 }
                 // The delete notice of another row stays only where the cursor did not go by itself.
                 match carries {
-                    true => is_there && self.model().put_cursor(id),
+                    true => is_there && self.with(|it| it.put_cursor(id)),
                     false => is_there && self.run(BoardIntent::GoToRow(id)).is_ok(),
                 }
             }
@@ -330,13 +335,13 @@ impl HomeShell {
     pub(super) fn do_asked(&mut self) -> io::Result<bool> {
         for (route, intent) in self.seats[self.shown].session.take_asked() {
             self.all.is_used = true;
-            let tab = self.model().nav_tab();
+            let tab = self.with(|it| it.nav_tab());
             if self.do_one(route, intent)? {
                 return Ok(true);
             }
             self.seats[self.shown].session.mark_dirty();
             self.leave_for_one(tab);
-            if let Some(slot) = self.model().take_where_to_add() {
+            if let Some(slot) = self.with(|it| it.take_where_to_add()) {
                 self.add_to(slot)?;
             }
             if !self.all.shows {
@@ -349,7 +354,7 @@ impl HomeShell {
 
     /// A project, a thread or a person is shown by the Home that has it, on its own board.
     fn leave_for_one(&mut self, tab: NavTab) {
-        if !self.model().is_past_all() {
+        if !self.with(|it| it.is_past_all()) {
             return;
         }
         let at = self.shown;
@@ -361,15 +366,15 @@ impl HomeShell {
     }
 
     fn do_one(&mut self, route: BoardDispatchRoute, intent: BoardIntent) -> io::Result<bool> {
-        let is_preview =
-            self.model().project_right_seat_focused() && route.target == BoardIntentTarget::Focused;
+        let is_preview = self.with(|it| it.project_right_seat_focused())
+            && route.target == BoardIntentTarget::Focused;
         let what = on_list(&intent);
         // A project beside the list is a board by itself, of the Home that the cursor is in.
         let goes_on = match what {
             For::Projects | For::Undo | For::Project(..) => false,
             _ => is_preview,
         };
-        let list_has_keys = self.model().list_rests();
+        let list_has_keys = self.with(|it| it.list_rests());
         if goes_on {
             return self.run_at(self.shown, route, intent);
         }
@@ -401,7 +406,7 @@ impl HomeShell {
             }
             For::Marked if list_has_keys => match self.marked_at() {
                 Err(why) => {
-                    self.model().set_message(why);
+                    self.with(|it| it.set_message(why));
                     Ok(false)
                 }
                 Ok(Some(at)) => self.verb_on_marks(at, intent),
@@ -420,21 +425,21 @@ impl HomeShell {
             }
             For::Folds => {
                 let folds = self.all.view.as_ref().and_then(|view| view.folds());
-                match folds.filter(|_| !self.model().projects_overview()) {
+                match folds.filter(|_| !self.with(|it| it.projects_overview())) {
                     Some(folds) => {
                         for seat in self.seats.iter_mut().filter(|seat| seat.is_open) {
                             seat.session.scoped(|it| it.model.fold_all(folds));
                         }
                         self.adopt_cursor();
                     }
-                    None => self.model().set_message("nothing to fold here"),
+                    None => self.with(|it| it.set_message("nothing to fold here")),
                 }
                 Ok(false)
             }
             For::Projects => self.run(BoardIntent::SelectNavTab(NavTab::Projects)),
             For::Nobody(why) => {
-                self.model().close_command_surface();
-                self.model().set_message(why);
+                self.with(|it| it.close_command_surface());
+                self.with(|it| it.set_message(why));
                 Ok(false)
             }
         }
@@ -443,7 +448,7 @@ impl HomeShell {
     /// The cursor is where the board has it, as far as that shows.
     fn adopt_cursor(&mut self) {
         let slot = self.slot();
-        let Some(id) = self.model().cursor_row() else {
+        let Some(id) = self.with(|it| it.cursor_row()) else {
             return;
         };
         if let Some((cursor, _)) = self.all.cursor.as_mut().filter(|_| is_fold_header_id(id)) {
@@ -453,7 +458,7 @@ impl HomeShell {
 
     /// The next row of the list, or the one before.
     fn step_cursor(&mut self, forward: bool) -> io::Result<bool> {
-        if self.model().projects_overview() {
+        if self.with(|it| it.projects_overview()) {
             return self.step_project(forward);
         }
         if let Some(row) = self.row_beside(forward) {
@@ -465,8 +470,7 @@ impl HomeShell {
     fn row_beside(&mut self, forward: bool) -> Option<HomeRow> {
         let slot = self.slot();
         let own = self
-            .model()
-            .cursor_row()
+            .with(|it| it.cursor_row())
             .map(|id| HomeRow { home: slot, id });
         let rows = self.all.view.as_ref()?.rows();
         let last = rows.len().checked_sub(1)?;
@@ -482,7 +486,7 @@ impl HomeShell {
 
     fn step_project(&mut self, forward: bool) -> io::Result<bool> {
         let slot = self.slot();
-        let index = self.model().projects_cursor();
+        let index = self.with(|it| it.projects_cursor());
         let Some(view) = &self.all.view else {
             return Ok(false);
         };
@@ -510,13 +514,13 @@ impl HomeShell {
             let quit = self.run_at(at, route, BoardIntent::CopyTaskNumber(row.id))?;
             if at != self.shown {
                 let said = self.seats[at].session.model.take_said();
-                self.model().say_too(said);
+                self.with(|it| it.say_too(said));
             }
             return Ok(quit);
         }
         if press == HomePress::Mark {
             if let Some(why) = self.other_marks(row.home) {
-                self.model().set_message(why);
+                self.with(|it| it.set_message(why));
                 return Ok(false);
             }
         }
@@ -528,8 +532,8 @@ impl HomeShell {
         if is_other && !self.go_to(row.home, To::Nowhere, false) {
             return Ok(false);
         }
-        let Some(index) = self.model().visible_ids().position(row.id) else {
-            self.model().set_message(NO_LONGER_HERE);
+        let Some(index) = self.with(|it| it.visible_ids()).position(row.id) else {
+            self.with(|it| it.set_message(NO_LONGER_HERE));
             return Ok(false);
         };
         let quit = self.run(match press {
@@ -570,29 +574,31 @@ impl HomeShell {
         let slot = self.slot();
         let refused = match marking {
             // Off is for all, and on for none yet. On a header it marks the group.
-            Marking::Mode if !self.model().group_header_selected() => None,
+            Marking::Mode if !self.with(|it| it.group_header_selected()) => None,
             Marking::Mode | Marking::Toggle | Marking::Extend(_) => self.other_marks(slot),
         };
         if let Some(why) = refused {
-            self.model().set_message(why);
+            self.with(|it| it.set_message(why));
             return Ok(false);
         }
         let quit = match marking {
             Marking::Mode => self.run(BoardIntent::ToggleMarkMode)?,
             Marking::Toggle => self.run(BoardIntent::MarkToggle)?,
             Marking::Extend(direction) => {
-                if !self.model().mark_mode_active() || !self.model().task_list_owns_input() {
+                if !self.with(|it| it.mark_mode_active())
+                    || !self.with(|it| it.task_list_owns_input())
+                {
                     return Ok(false);
                 }
-                self.model().mark_cursor();
+                self.with(|it| it.mark_cursor());
                 let next = self.row_beside(direction == MarkDirection::Down);
                 match next {
-                    Some(next) if next.home == slot || self.model().marked_count() == 0 => {
+                    Some(next) if next.home == slot || self.with(|it| it.marked_count()) == 0 => {
                         self.go_to(next.home, To::Row(next.id), false);
                     }
                     Some(next) => {
                         if let Some(why) = self.other_marks(next.home) {
-                            self.model().set_message(why);
+                            self.with(|it| it.set_message(why));
                         }
                     }
                     None => {}
@@ -606,11 +612,13 @@ impl HomeShell {
     /// `intent` for the marked tasks, which are all of the Home at `at`. The cursor may be in another one.
     fn verb_on_marks(&mut self, at: usize, intent: BoardIntent) -> io::Result<bool> {
         if at != self.shown {
-            let model = &self.seats[at].session.model;
             // The first one that shows. A group is marked without an order.
-            let visible = model.visible_ids();
-            let mut marked = visible.iter().filter(|id| model.marked_ids().contains(id));
-            let Some(first) = marked.next().copied() else {
+            let first = self.seats[at].with(|it| {
+                let visible = it.visible_ids();
+                let mut marked = visible.iter().filter(|id| it.marked_ids().contains(id));
+                marked.next().copied()
+            });
+            let Some(first) = first else {
                 return Ok(false);
             };
             let slot = self.seats[at].home.slot;
@@ -623,11 +631,10 @@ impl HomeShell {
 
     /// `intent` for the row under the cursor, if that is a task that is still there.
     fn verb_on_row(&mut self, route: BoardDispatchRoute, intent: BoardIntent) -> io::Result<bool> {
-        let session = &mut self.seats[self.shown].session;
-        if let Some(id) = session.model.selected_id() {
-            let task = session.domain.get(id);
+        if let Some(id) = self.with(|it| it.selected_id()) {
+            let task = self.seats[self.shown].session.domain.get(id);
             if task.is_none_or(|task| task.soft_deleted) {
-                session.model.set_message(NO_LONGER_HERE);
+                self.with(|it| it.set_message(NO_LONGER_HERE));
                 return Ok(false);
             }
         }
@@ -638,9 +645,9 @@ impl HomeShell {
     /// nothing of it. An archived task under the cursor is taken back itself, as on any board.
     fn undo(&mut self, route: BoardDispatchRoute) -> io::Result<bool> {
         let last = self.all.done.last().and_then(|slot| self.at(*slot));
-        let session = &mut self.seats[self.shown].session;
-        let row = session.model.input_target_mut().selected_id();
-        let is_archived = |id| session.domain.get(id).is_some_and(|task| task.archived);
+        let row = self.with(|it| it.input_target_mut().selected_id());
+        let domain = &self.seats[self.shown].session.domain;
+        let is_archived = |id| domain.get(id).is_some_and(|task| task.archived);
         let is_archived = row.is_some_and(is_archived);
         if is_archived && !self.all.is_led {
             let quit = self.run_at(self.shown, route, BoardIntent::Undo)?;
@@ -648,15 +655,17 @@ impl HomeShell {
             return Ok(quit);
         }
         let Some(at) = last else {
-            self.model().close_command_surface();
-            self.model().set_message(
-                "nothing was done from here yet · shift+H goes to one Home's own undo",
-            );
+            self.with(|it| it.close_command_surface());
+            self.with(|it| {
+                it.set_message(
+                    "nothing was done from here yet · shift+H goes to one Home's own undo",
+                )
+            });
             return Ok(false);
         };
         if at != self.shown || is_archived {
             // An archived row that is selected there would be taken for what is meant.
-            self.seats[at].session.model.leave_row();
+            self.seats[at].with(|it| it.leave_row());
         }
         let route = match at == self.shown {
             true => route,
@@ -682,15 +691,15 @@ impl HomeShell {
         };
         model.clear_message();
         // Whatever this board said before is of something else, a deleted task that is back included.
-        self.model().take_said();
-        self.model().input_target_mut().set_message(said);
+        self.with(|it| it.take_said());
+        self.with(|it| it.input_target_mut().set_message(said));
     }
 
     /// Begin a new task, on the board of the Home that has the directory or, outside of repositories, of
     /// the default one. Where that says nothing somebody is asked, before anything is typed.
     fn add(&mut self) -> io::Result<bool> {
-        self.model().close_command_surface();
-        if self.model().refuse_home_switch() {
+        self.with(|it| it.close_command_surface());
+        if self.with(|it| it.refuse_home_switch()) {
             return Ok(false);
         }
         let adds_from = self.all.adds_from.as_ref();
@@ -698,7 +707,7 @@ impl HomeShell {
         match slot {
             Some(slot) => self.add_to(slot),
             None => {
-                self.model().ask_where_to_add();
+                self.with(|it| it.ask_where_to_add());
                 Ok(false)
             }
         }
@@ -708,15 +717,16 @@ impl HomeShell {
         let seat = self.at(slot).map(|at| &self.seats[at]);
         if let Some(seat) = seat.filter(|seat| !seat.is_open) {
             let name = terminal_text(seat.home.name.as_str());
-            self.model().set_message(format!(
-                "{name} has no board to add to now · shift+H says why"
-            ));
+            self.with(|it| {
+                it.set_message(format!(
+                    "{name} has no board to add to now · shift+H says why"
+                ))
+            });
             return Ok(false);
         }
         let own = self.slot();
         let left = self
-            .model()
-            .cursor_row()
+            .with(|it| it.cursor_row())
             .map(|id| HomeRow { home: own, id });
         if !self.go_to(slot, To::Nowhere, false) {
             return Ok(false);
