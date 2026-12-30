@@ -309,25 +309,32 @@ impl HomeShell {
         self.run_at(self.shown, self.route(), intent)
     }
 
-    /// Have the board at `at` do `intent`, and note when that can be taken back.
+    /// Note what the boards did that can be taken back, and what they took back. Also what was done on the
+    /// board of one Home by itself: it is the same terminal.
+    pub(super) fn note_undo(&mut self) {
+        for seat in &mut self.seats {
+            let slot = seat.home.slot;
+            let (done, undone) = seat.session.store.undo_counts();
+            let last = std::mem::replace(&mut seat.undo_counts, (done, undone));
+            for _ in last.0..done {
+                self.all.done.push(slot);
+            }
+            for _ in last.1..undone {
+                let last = self.all.done.iter().rposition(|of| *of == slot);
+                last.map(|last| self.all.done.remove(last));
+            }
+        }
+    }
+
+    /// Have the board at `at` do `intent`.
     fn run_at(
         &mut self,
         at: usize,
         route: BoardDispatchRoute,
         intent: BoardIntent,
     ) -> io::Result<bool> {
-        let seat = &mut self.seats[at];
-        let slot = seat.home.slot;
-        let (done, undone) = seat.session.store.undo_counts();
-        let quit = seat.session.run(route, intent)?;
-        let now = seat.session.store.undo_counts();
-        for _ in done..now.0 {
-            self.all.done.push(slot);
-        }
-        for _ in undone..now.1 {
-            let last = self.all.done.iter().rposition(|of| *of == slot);
-            last.map(|last| self.all.done.remove(last));
-        }
+        let quit = self.seats[at].session.run(route, intent)?;
+        self.note_undo();
         Ok(quit)
     }
 

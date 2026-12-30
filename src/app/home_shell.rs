@@ -81,6 +81,8 @@ struct Seat {
     /// The view of its board that does not show: its own, or the one on the list of all Homes. `None`
     /// while the board is closed.
     other: Option<BoardModel>,
+    /// What was done and taken back on it so far, as far as [`HomeShell::note_undo`] has seen.
+    undo_counts: (u64, u64),
     /// Its board shows. Else there is only why not.
     is_open: bool,
     entry: Option<Entry>,
@@ -111,6 +113,7 @@ impl Seat {
             routed,
             session,
             other: None,
+            undo_counts: (0, 0),
             is_open: false,
             entry: None,
             looked: None,
@@ -417,6 +420,7 @@ impl Turns for HomeShell {
         let step = self.seats[self.shown]
             .session
             .step(terminal, input, events)?;
+        self.note_undo();
         let step = match self.all.shows && self.do_asked()? {
             true => Step::Quit,
             false => step,

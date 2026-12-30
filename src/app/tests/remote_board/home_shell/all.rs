@@ -352,6 +352,41 @@ fn undo_is_for_the_home_where_something_was_done_last() {
     here.press(KeyCode::Esc);
 }
 
+/// What is done and undone on the board of one Home counts too: it is the same terminal.
+#[test]
+fn undo_on_the_list_knows_what_was_done_on_the_board_of_one_home() {
+    let (both, mut here, _) = twins();
+    let ids = [1, 2].map(|number| both.home("work").task(number).id);
+    let statuses = || [1, 2].map(|number| both.home("work").status(number));
+    let (open, ready) = (HumanStatus::Open, HumanStatus::Ready);
+    // This one is of another terminal, and stays.
+    both.home("work").change(|state| {
+        let done = state.change_status(&[ids[1]], ready, false);
+        done.expect("status");
+    });
+    here.select("work", ids[0]);
+    here.ctrl('n');
+    assert_eq!(statuses(), [ready, ready]);
+    here.go_to("work");
+    here.ctrl('u');
+    assert_eq!(statuses(), [open, ready], "{}", here.screen());
+    here.go_to(ALL);
+    here.ctrl('u');
+    here.shows("nothing was done from here yet");
+    assert_eq!(statuses(), [open, ready], "{}", here.screen());
+
+    here.go_to("personal");
+    here.select("personal", ids[0]);
+    here.ctrl('n');
+    assert_eq!(both.home("personal").status(1), ready);
+    here.go_to(ALL);
+    here.select("work", ids[1]);
+    here.ctrl('u');
+    here.shows("personal · undone");
+    assert_eq!(both.home("personal").status(1), open);
+    assert_eq!(statuses(), [open, ready]);
+}
+
 /// An archived row is taken back by itself, in its own Home, and is never what another undo falls on.
 #[test]
 fn undo_on_an_archived_row_is_for_that_row() {
@@ -534,6 +569,35 @@ fn an_edit_on_the_list_goes_with_the_board_that_closes() {
         !screen.contains("Not saved") && !screen.contains("half a"),
         "{screen}"
     );
+}
+
+/// Text on the view of a board that does not show is no less somebody's: it holds the end, and stays when
+/// the board closes.
+#[test]
+fn a_draft_behind_the_list_is_not_lost() {
+    let both = Both::new(&["at work"], &["at home"]);
+    for is_closed in [false, true] {
+        let mut here = both.open(None, None);
+        here.go_to("work");
+        let area = Rect::new(0, 0, 100, 30);
+        let target = BoardIntentTarget::Outer;
+        for intent in [
+            BoardIntent::OpenCapture,
+            BoardIntent::QuickAddInsertText("half a line".into()),
+        ] {
+            let route = BoardDispatchRoute { area, target };
+            let behind = here.shell.session("personal").run(route, intent);
+            behind.expect("done");
+        }
+        here.go_to(ALL);
+        assert!(!here.screen().contains("half a line"));
+        if is_closed {
+            both.refuse("revoked");
+            here.until("it is closed", |it| !it.shell.is_open("personal"));
+        }
+        assert!(!here.quits());
+        here.shows("half a line");
+    }
 }
 
 /// What is half done on one board holds the cursor there.

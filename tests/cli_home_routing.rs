@@ -939,7 +939,7 @@ fn the_list_of_all_homes_works_on_a_terminal() {
 
     let mut all = routes.on_a_terminal(&outside, &[], &[]);
     all.output_until("all ▾");
-    // The chip counts the Homes until all are there.
+    // It counts the Homes until all are there, which the board of one never does: see the end.
     let find = |all: &mut Session, title: &str| all.send(format!("/{title}\r").as_bytes());
     find(&mut all, "at work");
     all.send(b"\x13");
@@ -970,8 +970,9 @@ fn the_list_of_all_homes_works_on_a_terminal() {
 
     // In a directory of one Home it is that one's board, and the list where it is asked for.
     let mut one = routes.on_a_terminal(&routes.ledger, &[], &[]);
-    let shown = one.output_until("work ▾");
-    assert!(!shown.contains("personal"), "{shown}");
+    let shown = one.output_until(": commands");
+    assert!(shown.contains("work ▾"), "{shown}");
+    assert!(!shown.contains("all desks"), "{shown}");
     quit(one);
     let mut all = routes.on_a_terminal(&routes.ledger, &["--home", "all"], &[]);
     all.output_until("all (1/2) ▾");
