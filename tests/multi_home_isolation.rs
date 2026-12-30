@@ -711,8 +711,8 @@ fn case_03_a_repository_of_nobody_is_told_to_nobody() {
     let title = PERSONAL.says("from there");
     let args = ["add", "--home", PERSONAL.name, "-t", &title];
     isles.ok_at(&isles.checkout(WORK), &args);
-    assert_eq!(isles.scope(PERSONAL, &title), TaskScope::Global);
     isles.sealed();
+    assert_eq!(isles.scope(PERSONAL, &title), TaskScope::Global);
 }
 
 /// Case 4. `work:T12` is Work's, whatever the directory, and one command is for one Home.
@@ -1209,6 +1209,11 @@ fn case_14_a_forgotten_home_leaves_nothing_behind() {
     isles.ok(&["add", "-t", &title]);
     assert!(isles.has(PERSONAL, &title) && !isles.has(WORK, &title));
     isles.sealed();
+    // And hears of every directory by then, as the docs say: there is no other to keep one from.
+    let title = PERSONAL.says("in the clone that was Work's");
+    isles.ok_at(&isles.checkout(WORK), &["add", "-t", &title]);
+    assert_eq!(isles.scope(PERSONAL, &title), isles.scope(PERSONAL, TWIN));
+    assert!(!isles.leaks().is_empty());
 }
 
 /// Case 15. A machine with named Homes runs no agents, and one that runs agents gets no second Home.

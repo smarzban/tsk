@@ -39,6 +39,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - `all` lists the tasks of every Home together, and each row names its Home. It opens outside of their repositories, or with `tsk --home all` ([all Homes](https://gettsk.sh/docs/board/#all-homes)).
 - `tsk list --all-homes` lists the tasks of every Home, and `tsk sync --all-homes` sends what waits for each.
 - `tsk capture` asks which Home a task is for when the directory does not tell.
+- The agent skills cover several Homes: an agent names one, such as `work:T12`, and asks you when tsk cannot tell which it is.
 - `tsk` tries the addresses of a Home in order, then ssh. All addresses together have three seconds to connect.
 - `tsk runner` runs agents on a paired machine, by that machine's own profiles. It is off until its `config.toml` turns it on ([on another machine](https://gettsk.sh/docs/dispatch/#on-another-machine)).
 - `tsk approve`, or `approve launch` on the board, signs one launch on another machine. Nothing runs there without your signature; changing what the agent launches with ends it.
