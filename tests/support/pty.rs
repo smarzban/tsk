@@ -129,6 +129,8 @@ struct Screen {
     was_at: Places,
     /// A frame put it where it was not one frame before.
     appeared: bool,
+    /// Nothing was painted since the last frame ended.
+    is_whole: bool,
 }
 
 /// The second cell of a wide character.
@@ -144,18 +146,19 @@ impl Screen {
             looked_for: String::new(),
             was_at: Vec::new(),
             appeared: false,
+            is_whole: false,
         }
     }
 
     /// Have `appeared` say whether `text` comes from now on. What is there already does not count.
     fn look_for(&mut self, text: &str) {
         self.looked_for = text.to_string();
-        self.was_at = self.places();
+        self.was_at = self.places(text);
         self.appeared = false;
     }
 
-    fn places(&self) -> Places {
-        let wanted: Vec<char> = self.looked_for.chars().collect();
+    fn places(&self, text: &str) -> Places {
+        let wanted: Vec<char> = text.chars().collect();
         if wanted.is_empty() {
             return Vec::new();
         }
@@ -203,6 +206,7 @@ impl Screen {
     }
 
     fn print(&mut self, letter: char) {
+        self.is_whole = false;
         match letter {
             '\r' => self.column = 0,
             '\n' => {
@@ -267,7 +271,8 @@ impl Screen {
             }
             // ratatui shows or hides the cursor once a frame is painted.
             (b'h' | b'l', "?25") => {
-                let places = self.places();
+                let places = self.places(&self.looked_for);
+                self.is_whole = true;
                 self.appeared |= places.iter().any(|place| !self.was_at.contains(place));
                 self.was_at = places;
             }
@@ -504,6 +509,23 @@ impl Session {
         let deadline = Instant::now() + Duration::from_secs(30);
         while !done() {
             assert!(Instant::now() < deadline, "never: {what}");
+            if self.read_tty(&mut [0; 8192]) == 0 {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
+    /// Read until one whole frame shows all of `texts` together, whenever each of them came.
+    #[allow(dead_code)]
+    pub fn read_until_shown(&mut self, texts: &[&str]) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let shows = |screen: &Screen| {
+            let mut texts = texts.iter();
+            screen.is_whole && texts.all(|text| !screen.places(text).is_empty())
+        };
+        while !shows(&self.screen) {
+            let rows = &self.screen.rows;
+            assert!(Instant::now() < deadline, "never: {texts:?} on {rows:?}");
             if self.read_tty(&mut [0; 8192]) == 0 {
                 std::thread::sleep(Duration::from_millis(20));
             }

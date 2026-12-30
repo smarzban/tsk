@@ -817,7 +817,7 @@ fn a_selection_is_offered_only_where_the_pane_belongs() {
     // On the list of all it is for the Home that has the directory too, and in a repository of nobody
     // for none, also not for the one that a person then says.
     let mut all = routes.on_a_terminal(ledger, &["--home", "all"], &[pane]);
-    all.output_until("personal");
+    all.read_until_shown(&["all \u{25be}", "all desks"]);
     all.send(b"+");
     all.output_until("canary audit");
     all.send(b"\x1b");
@@ -827,7 +827,7 @@ fn a_selection_is_offered_only_where_the_pane_belongs() {
     let there = json!({ "focused_pane_cwd": canary, "selected_text": "canary audit" }).to_string();
     let there = [("HERDR_PLUGIN_CONTEXT_JSON", &*there)];
     let mut all = routes.on_a_terminal(canary, &[], &there);
-    all.output_until("personal");
+    all.read_until_shown(&["all \u{25be}", "all desks"]);
     all.send(b"+");
     all.output_until("add to");
     all.send(b"personal\r");
@@ -938,8 +938,8 @@ fn the_list_of_all_homes_works_on_a_terminal() {
     assert_eq!([status("board"), status("office")], [open, open]);
 
     let mut all = routes.on_a_terminal(&outside, &[], &[]);
-    all.output_until("all ▾");
-    // It counts the Homes until all are there, which the board of one never does: see the end.
+    // It counts the Homes until all are there.
+    all.read_until_shown(&["all ▾", "all desks", "at home", "at work"]);
     let find = |all: &mut Session, title: &str| all.send(format!("/{title}\r").as_bytes());
     find(&mut all, "at work");
     all.send(b"\x13");
@@ -964,8 +964,7 @@ fn the_list_of_all_homes_works_on_a_terminal() {
     all.output_until("at home");
 
     routes.world().ok(&["serve", "revoke", "laptop"]);
-    all.output_until("all (1/2) ▾");
-    all.output_until("personal closed");
+    all.read_until_shown(&["all (1/2) ▾", "personal closed", "at work"]);
     quit(all);
 
     // In a directory of one Home it is that one's board, and the list where it is asked for.
