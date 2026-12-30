@@ -101,10 +101,10 @@ Press `e` to choose where the selected task or the marked set runs. The first ch
 
 ## Switch Home
 
-On a machine with [several Homes](/docs/environments/#several-homes), one board window holds the board of each Home. The header names the Home that shows, and so does an open task page.
+On a machine with [several Homes](/docs/environments/#several-homes), one board window holds the board of each Home, and [a list of all of them](#all-homes). The header names what shows, and an open task page names its Home.
 
 1. Press `shift+H` on the board or a task page, click the Home in the header, or choose **switch Home…** in the palette.
-2. Pick a Home with `↑` / `↓`, or type part of its name.
+2. Pick `all` or a Home with `↑` / `↓`, or type part of its name.
 3. Press `Enter`.
 
 | The switcher says | Means |
@@ -125,7 +125,44 @@ On a machine with [several Homes](/docs/environments/#several-homes), one board 
 - An unsaved draft, a failed save, or an open card holds the switch. Quitting checks the board of every Home.
 - With one Home there is nothing to switch, and `shift+H` does nothing.
 
-[Which board shows first](/docs/cli/#the-board) depends on where you open it.
+[What shows first](/docs/cli/#the-board) depends on where you open it.
+
+## All Homes
+
+`all` lists the tasks of every open Home together. Each row ends with its Home: `T12 Fix login timeout  app · work`. Two Homes can both have a `T12`: they are two rows, and nothing you do to one touches the other.
+
+| Tab | Shows |
+| --- | --- |
+| Desk | What needs you and what is in motion in every Home, then every desk's backlog. Starter tasks and What's new stay on each Home's own board |
+| Projects | The projects of each Home, under its name. `Enter` opens one on the board of its Home |
+
+- A key, a click, and every list to choose from belong to the Home of the row under the cursor. The status row and cards name that Home.
+- Search, sort, group, fold, and the done drawer apply to all Homes.
+- A thread or assignee view opens on the board of its Home. `t` and `v` filter one Home, so they refuse here: `shift+H` goes to it.
+- Clicking a task number copies it with its Home: `work:T12`.
+- At 110 columns or wider, the page beside the list is the one of the row's own Home.
+
+### Add a task
+
+`+` adds to the Home that has the directory you opened the board in. Outside of Git repositories it adds to the default Home. When neither says which, the board asks before you type.
+
+- The line names where the task goes, such as `work · desk`. `!p`, `!a`, `!e`, `!b`, `!t`, and `!w` look in that Home only.
+- In a repository that no Home has, the task goes to the desk of the Home you pick, which does not hear of the directory. Open the board with `--home work` to add the first task of that project.
+
+### Mark and undo
+
+- Marks stay in one Home. The first one decides which, and marking a row of another Home refuses: `the marked tasks are in work · one verb works on one Home`.
+- `ctrl+u` undoes your last change from this window, in the Home where you made it, wherever the cursor is. The status row says which: `work · undone`.
+- `ctrl+u` on an archived row restores that row.
+
+### When a Home is away
+
+| The header says | Means |
+| --- | --- |
+| `all ▾` | Every Home is on the list |
+| `all (1/2) ▾` | One of two has no board to show |
+
+The status row says how the others are, such as `personal offline, 2 waiting` or `personal closed`. Switch to a closed Home to read why. A Home that refuses this device leaves the list at once, with any page of it that is open.
 
 ## Search
 
@@ -336,7 +373,8 @@ After an upgrade, one `What's new in tsk` notice can appear in NEEDS YOU, in rev
 | Action | Result |
 | --- | --- |
 | Click a tab, selector, or the `group:` or `sort:` control | Change view, or open its choices |
-| Click the Home in the header, with several Homes | [Switch Home](#switch-home) |
+| Click the Home or `all` in the header, with several Homes | [Switch Home](#switch-home) |
+| Click a task number on the list of [all Homes](#all-homes) | Copy it with its Home, such as `work:T12` |
 | Click the search field | Focus search |
 | Click a task | Peek it in a narrow pane; open its details beside the board in a wide one |
 | Click the same task again, in a narrow pane | Close its peek |
@@ -446,7 +484,7 @@ A task list has focus unless the Projects view or a task page does:
 - **Set status: started** dispatches an assigned task and also moves `review` and `done` tasks to `started` (reopening `done` without launching).
 - **Set status: blocked** and **set status: review** always set that status rather than toggling back to `ready`.
 - **Approve launch** signs the launch of a task on [another machine](/docs/dispatch/#approve-a-launch) at once, without a question. With several Homes it names the one it signs for: **approve launch for work**.
-- **Settle sync conflict…** opens the [sync card](/docs/keys/#decision-cards) on a [change Home did not take](/docs/environments/#settle-a-conflict).
+- **Settle sync conflict…** opens the [sync card](/docs/keys/#decision-cards) on a [change Home did not take](/docs/environments/#settle-a-conflict). On the list of all Homes there is one entry for each Home with a conflict: **settle sync conflict in work…**.
 - **Dispatch again** clears the marks and [relaunches](/docs/dispatch/#relaunch) the cursor task. It is not offered for a task assigned to you or a person.
 
 ## Help
