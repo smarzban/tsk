@@ -547,8 +547,8 @@ fn ends_the_search(all: &mut Session) {
 
 /// Neither desk shows, though both have more than what was looked for.
 fn is_filtered(rows: &[String]) -> bool {
-    let shows = |text: &&str| rows.iter().any(|row| row.contains(*text));
-    !BOTH_DESKS.iter().any(|row| shows(row))
+    let has = |text: &str| rows.iter().any(|row| row.contains(text));
+    !BOTH_DESKS.iter().any(|desk| has(desk))
 }
 
 /// The first row of either desk on the list of all Homes, as it ends.
