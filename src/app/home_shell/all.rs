@@ -420,7 +420,7 @@ impl HomeShell {
         let what = on_list(&intent);
         // A project beside the list is a board by itself, of the Home that the cursor is in.
         let goes_on = match what {
-            For::Projects | For::Undo | For::Add | For::Project(_) => false,
+            For::Projects | For::Undo | For::UndoDelete(_) | For::Add | For::Project(_) => false,
             _ => is_preview,
         };
         let list_has_keys = self.with(|it| it.list_rests());
@@ -472,6 +472,7 @@ impl HomeShell {
             For::Marked | For::Task => self.run_at(self.shown, route, intent),
             For::Mark(marking) => self.mark(marking),
             For::Undo => self.undo(route),
+            For::UndoDelete(home) => self.undo_delete(home, route),
             For::Add => self.add(),
             For::Conflict(slot) => {
                 if self.go_to(slot, To::Nowhere, false) {
@@ -730,6 +731,21 @@ impl HomeShell {
         terminal_text(self.seats[at].home.name.as_str())
     }
 
+    /// The undo of a notice, which says that something was deleted in `home`. Where the last change is of
+    /// another one by now, this is for nobody.
+    fn undo_delete(&mut self, home: Uuid, route: BoardDispatchRoute) -> io::Result<bool> {
+        let is_it = match self.undo_target() {
+            UndoTarget::Entry(at) | UndoTarget::Closed(at) => self.seats[at].home.slot == home,
+            UndoTarget::Restore | UndoTarget::Nothing => false,
+        };
+        if is_it {
+            return self.undo(route);
+        }
+        self.with(|it| it.input_target_mut().take_said());
+        self.with(|it| it.set_message("that delete is not undone from here any more"));
+        Ok(false)
+    }
+
     fn undo(&mut self, route: BoardDispatchRoute) -> io::Result<bool> {
         let target = self.undo_target();
         self.with(|it| it.close_command_surface());
@@ -775,6 +791,8 @@ impl HomeShell {
                 // Asked for again, all else may go through.
                 if link::ends_an_undo(&why) {
                     self.all.done.pop();
+                    // The next one is for something older, and a notice would name the wrong thing.
+                    self.with(|it| it.input_target_mut().take_said());
                 }
                 match link::is_overtaken(&why) {
                     true => format!(

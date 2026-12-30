@@ -1258,7 +1258,10 @@ pub fn map_board_mouse(
                 .map(BoardIntent::SelectIndex),
             Some(QueueHitTarget::ListScroll(offset)) => Some(BoardIntent::ListScrollTo(offset)),
             Some(QueueHitTarget::Verb(index)) => verb_intent(model, index),
-            Some(QueueHitTarget::DeleteNoticeUndo) => Some(BoardIntent::Undo),
+            Some(QueueHitTarget::DeleteNoticeUndo) => Some(match model.home_of_delete() {
+                Some(home) => BoardIntent::UndoDeleteIn(home),
+                None => BoardIntent::Undo,
+            }),
             _ => None,
         },
     }

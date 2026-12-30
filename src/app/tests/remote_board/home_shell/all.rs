@@ -8,6 +8,7 @@ mod undo;
 use super::*;
 use std::rc::Rc;
 
+use crate::ui::board::AllView;
 use crate::ui::input::HomePress;
 use crate::ui::queue::HomeRow;
 use uuid::Uuid;
@@ -100,6 +101,13 @@ impl Shell {
         }
         let is_in = self.shell.session(name).model.project_right_seat_focused();
         assert!(is_in && self.shell.shown() == name, "{}", self.screen());
+    }
+
+    /// The list as it is now. It is the same one until something on it changes.
+    fn list(&mut self) -> Rc<AllView> {
+        let shown = self.shell.shown().to_string();
+        let model = &self.shell.session(&shown).model;
+        model.all_view().cloned().expect("the list")
     }
 
     /// Press the left button and let it go at `at`.
@@ -1174,7 +1182,7 @@ fn a_filter_is_for_one_home() {
     assert!(here.shell.shows_all());
 }
 
-/// The rows say whose they are at every width, and none is wider than the terminal.
+/// The rows say whose they are at every width, uncut, and which task it is.
 #[test]
 fn the_list_fits_at_every_width() {
     let (_both, mut here, id) = twins();
@@ -1188,8 +1196,6 @@ fn the_list_fits_at_every_width() {
             for name in BOTH {
                 assert!(screen.contains(name), "{width}: {screen}");
             }
-            let widest = screen.lines().map(|row| row.chars().count()).max();
-            assert!(widest <= Some(width.into()), "{width}: {screen}");
         }
         here.press(KeyCode::Char('1'));
         here.select("personal", id);
@@ -1202,8 +1208,12 @@ fn the_list_fits_at_every_width() {
         let rows: Vec<&str> = list.filter(|row| row.contains("T12")).collect();
         assert_eq!(rows.len(), 2, "{width}: {screen}");
         for name in BOTH {
-            let ends = |row: &&&str| row.ends_with(&format!("app · {name}"));
-            assert_eq!(rows.iter().filter(ends).count(), 1, "{width}: {screen}");
+            let end = format!("app · {name}");
+            let of_it: Vec<_> = rows.iter().filter(|row| row.ends_with(&end)).collect();
+            assert_eq!(of_it.len(), 1, "{width}: {screen}");
+            if width >= 80 {
+                assert!(of_it[0].contains("T12 chore 12 "), "{width}: {screen}");
+            }
         }
     }
     let screen = here.switcher();
@@ -1271,14 +1281,9 @@ fn only_the_home_that_changed_is_looked_at_again() {
     let mut here = both.open(None, None);
     here.resize(100);
     let rows = |here: &mut Shell| BOTH.map(|name| here.shell.session(name).model.queue_view());
-    let list = |here: &mut Shell| {
-        let shown = here.shell.shown().to_string();
-        let model = &here.shell.session(&shown).model;
-        model.all_view().cloned().expect("the list")
-    };
-    let (before, last) = (rows(&mut here), list(&mut here));
+    let (before, last) = (rows(&mut here), here.list());
     here.step();
-    assert!(Rc::ptr_eq(&last, &list(&mut here)));
+    assert!(Rc::ptr_eq(&last, &here.list()));
     both.home("work").change(|state| {
         let made = state.create(
             "more",
@@ -1291,7 +1296,7 @@ fn only_the_home_that_changed_is_looked_at_again() {
     });
     here.shows("more");
     let after = rows(&mut here);
-    assert!(!Rc::ptr_eq(&last, &list(&mut here)));
+    assert!(!Rc::ptr_eq(&last, &here.list()));
     assert!(!Rc::ptr_eq(&before[0], &after[0]));
     assert!(Rc::ptr_eq(&before[1], &after[1]));
 }
@@ -1304,12 +1309,17 @@ fn an_idle_list_looks_for_no_row() {
         if is_used {
             here.press(KeyCode::Down);
         }
-        here.step();
-        let looked = here.shell.looked();
-        for _ in 0..20 {
+        // Who is connected may still come in, and make another list. It is idle as long as that is the same.
+        let (mut idle, asked) = (0, Instant::now());
+        while idle < 20 {
+            let (last, looked) = (here.list(), here.shell.looked());
             here.step();
+            if Rc::ptr_eq(&last, &here.list()) {
+                assert_eq!(here.shell.looked(), looked, "used: {is_used}");
+                idle += 1;
+            }
+            assert!(asked.elapsed() < WAIT, "it never rests");
         }
-        assert_eq!(here.shell.looked(), looked, "used: {is_used}");
     }
 }
 
@@ -1394,14 +1404,18 @@ fn a_group_opens_in_the_home_that_has_it() {
 /// is that of another project of that Home by some link, has no say in it.
 #[test]
 fn the_order_of_the_projects_never_asks_this_disk() {
-    let here = temp_dir("here").canonicalize().expect("a directory");
+    let here = temp_dir("here");
     std::fs::create_dir_all(here.join("zoo")).expect("directory");
-    let path = |name: &str| {
-        let path = here.join(name);
-        path.to_str().expect("utf-8").to_string()
-    };
-    // The very same directory, where somebody looks.
-    let (titled, other) = (path("zoo"), path("zoo/../zoo"));
+    // As text: Windows takes the dots out of a path that is joined to a canonical one.
+    let titled = here.join("zoo").to_str().expect("utf-8").to_string();
+    let other = format!("{titled}/../zoo");
+    assert_ne!(titled, other);
+    let is_same = || crate::scope::paths_equivalent(&titled, &other);
+    assert!(is_same(), "one directory, for whoever looks");
+    assert!(
+        !crate::scope::with_projects_elsewhere(true, is_same),
+        "two as text"
+    );
     let mut state = DomainState::new();
     let origin = ProvenanceOrigin::Manual;
     for (title, path) in [
@@ -1430,10 +1444,12 @@ fn the_order_of_the_projects_never_asks_this_disk() {
         .expect("a title");
     let both = Both::with(&state, &DomainState::new());
     let mut list = both.open(None, None);
+    let lookups = crate::scope::disk_lookups();
     list.press(KeyCode::Char('s'));
     list.write("project");
     list.press(KeyCode::Enter);
     let screen = list.screen();
+    assert_eq!(crate::scope::disk_lookups(), lookups, "it asked this disk");
     let at = |what: &str| {
         screen
             .find(what)

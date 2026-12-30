@@ -159,6 +159,7 @@ pub(super) fn apply_list_navigation(
         // Whoever has the boards of all Homes answers these. On one board they mean nothing.
         BoardIntent::PressHomeRow(..)
         | BoardIntent::PressHomeProject(..)
+        | BoardIntent::UndoDeleteIn(_)
         | BoardIntent::OpenSyncCardOf(_) => Ok(ArmResult::Handled(IntentOutcome::None)),
         BoardIntent::ListScrollTo(offset) => {
             if model.focused_surface() != FocusedSurface::Board {

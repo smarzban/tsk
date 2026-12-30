@@ -390,6 +390,12 @@ impl BoardModel {
         self.chrome.delete_expires_at = Some(Instant::now() + DELETE_NOTICE_TTL);
     }
 
+    /// The Home that the delete notice is about, on the list of all of them.
+    pub(crate) fn home_of_delete(&self) -> Option<Uuid> {
+        let notice = self.chrome.delete.as_ref().filter(|_| self.is_on_all())?;
+        Some(notice.of.unwrap_or(self.homes.shown))
+    }
+
     /// Take a delete recovery notice down once its few seconds have passed. The footer's
     /// undo seat is untouched: it follows the undo entry, not the notice.
     pub fn expire_delete_notice(&mut self) -> bool {

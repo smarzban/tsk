@@ -3,7 +3,6 @@
 //! read only. No store is ever made on this machine.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -356,10 +355,7 @@ impl BoardBackend for RemoteBoardBackend {
     }
 
     fn merge_save(&self, state: &mut DomainState) -> Result<Option<String>, StoreError> {
-        let of = state.last_undo().map(|entry| {
-            let targets = entry.targets().into_iter();
-            targets.map(|(id, _)| id).collect::<BTreeSet<Uuid>>()
-        });
+        let entry = state.last_undo().cloned();
         let mut made = state.made();
         let settled = match &self.place {
             Some(launch) => self.link.settle(&launch.place, &mut made, |own| {
@@ -368,7 +364,7 @@ impl BoardBackend for RemoteBoardBackend {
             }),
             None => Ok(()),
         };
-        let saved = settled.and_then(|()| self.link.save_to_undo(&made, of.as_ref()));
+        let saved = settled.and_then(|()| self.link.save_to_undo(&made, entry.as_ref()));
         let (copy, note, undoable) = saved.map_err(|failure| self.not_taken(failure))?;
         *state = self.read(&copy);
         let mut history = self.history.borrow_mut();

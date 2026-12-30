@@ -29,6 +29,8 @@ pub(super) enum For {
     Mark(Marking),
     /// The Home where something was done last that can be taken back.
     Undo,
+    /// This Home, where what a notice names was deleted. Never another one.
+    UndoDelete(Uuid),
     /// The Home that a new task is for, which may have to be asked first.
     Add,
     /// The Home that did not take a change.
@@ -64,6 +66,7 @@ pub(super) fn on_list(intent: &BoardIntent) -> For {
         I::MarkToggle => For::Mark(Marking::Toggle),
         I::MarkExtend(direction) => For::Mark(Marking::Extend(*direction)),
         I::Undo => For::Undo,
+        I::UndoDeleteIn(home) => For::UndoDelete(*home),
         I::OpenCapture => For::Add,
         I::OpenSyncCardOf(home) => For::Conflict(*home),
         I::FoldAllGroups => For::Folds,

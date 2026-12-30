@@ -348,3 +348,172 @@ fn the_palette_beside_the_list_says_whose_undo_it_is_now() {
     here.write("undo");
     here.shows("undo in personal");
 }
+
+/// What is deleted where this device may not, or without the Home, is not deleted: nothing offers to undo it,
+/// and a click where that would be goes to no other Home.
+#[test]
+fn a_delete_that_home_does_not_take_offers_no_undo() {
+    for is_offline in [false, true] {
+        let [work, personal] = [["at work"], ["at home"]].map(|titles| {
+            let made = Both::new(&titles, &[]);
+            made.home("work").load()
+        });
+        let role = match is_offline {
+            true => Role::Owner,
+            false => Role::Editor,
+        };
+        let both = Both::with_role(&work, role, &personal);
+        let mut here = both.open(None, None);
+        here.select("personal", nth(&personal, 1));
+        here.ctrl('n');
+        here.select("work", nth(&work, 1));
+        if is_offline {
+            both.home("work").way.go_away();
+            here.shows("work offline");
+        }
+        here.never_says = Some(OFFERS_UNDO);
+        here.ctrl('x');
+        here.ctrl('x');
+        here.shows("save failed");
+        let row = here.place("save failed").1;
+        for column in 0..100 {
+            here.click_at((column, row));
+        }
+        here.press(KeyCode::Char('c'));
+        here.shows("T1 at work");
+        assert!(!both.home("work").task(1).soft_deleted, "{is_offline}");
+        let status = both.home("personal").status(1);
+        assert_eq!(status, HumanStatus::Ready, "{is_offline}");
+    }
+}
+
+/// What a delete notice has to click, and nothing else on these boards.
+const OFFERS_UNDO: &str = "ctrl+u undo";
+
+/// Another terminal did something in that Home after a delete. The notice of it is for nothing then, however often
+/// it is clicked, and never for what was done before in another Home.
+#[test]
+fn a_click_on_a_delete_notice_is_for_that_delete_or_for_nothing() {
+    let both = Both::new(&["mine", "theirs"], &["at home"]);
+    let mut here = both.open(None, None);
+    let (work, personal) = (both.home("work"), both.home("personal"));
+    let [mine, theirs] = [1, 2].map(|number| work.task(number).id);
+    here.select("personal", personal.task(1).id);
+    here.ctrl('n');
+    here.select("work", mine);
+    here.ctrl('x');
+    here.ctrl('x');
+    let at = here.place(OFFERS_UNDO);
+    elsewhere(work, theirs, HumanStatus::Ready);
+    here.click_at(at);
+    here.shows("something else was done in work since");
+    assert!(!here.screen().contains("Deleted"), "{}", here.screen());
+    here.click_at(at);
+    assert_eq!(personal.status(1), HumanStatus::Ready, "{}", here.screen());
+
+    // Whatever stays on a screen: it names its own Home, where nothing of this terminal is the last now.
+    let slot = here.shell.session("work").model.own_slot();
+    here.ask(BoardIntent::UndoDeleteIn(slot));
+    here.shows("that delete is not undone from here any more");
+    assert_eq!(personal.status(1), HumanStatus::Ready);
+    assert!(work.load().get(mine).is_none_or(|task| task.soft_deleted));
+    // The key is for what was done before, and says so.
+    here.ctrl('u');
+    here.shows("personal · undone");
+}
+
+/// The notice is still there as something is done in the other Home. A click on it is not for that.
+#[test]
+fn a_click_on_a_delete_notice_is_never_for_a_newer_change_elsewhere() {
+    let both = Both::new(&["at work", "another"], &["at home"]);
+    let mut here = both.open(None, None);
+    let at_home = both.home("personal").task(1).id;
+    here.select("work", both.home("work").task(1).id);
+    here.ctrl('x');
+    here.ctrl('x');
+    let at = here.place(OFFERS_UNDO);
+    assert_eq!(here.shell.shown(), "work", "beside what is left there");
+    let personal = here.shell.session("personal");
+    assert!(personal.model.put_cursor(at_home));
+    let route = BoardDispatchRoute {
+        area: Rect::new(0, 0, 100, 30),
+        target: BoardIntentTarget::Outer,
+    };
+    personal.dispatch(route, BoardIntent::SetStatus(HumanStatus::Ready));
+    here.step();
+    assert_eq!(here.place(OFFERS_UNDO), at);
+    here.click_at(at);
+    here.shows("that delete is not undone from here any more");
+    let status = both.home("personal").status(1);
+    assert_eq!(status, HumanStatus::Ready, "{}", here.screen());
+}
+
+/// The click does what it says as long as nothing came between, also from the row of the other Home.
+#[test]
+fn a_click_on_a_delete_notice_brings_the_task_back() {
+    let (both, mut here, [_, id]) = one_each("at work", "at home");
+    here.select("personal", id);
+    here.ctrl('x');
+    here.ctrl('x');
+    assert_eq!(here.shell.shown(), "work");
+    let at = here.place(OFFERS_UNDO);
+    here.click_at(at);
+    here.shows("personal · undone");
+    assert!(!both.home("personal").task(1).soft_deleted);
+}
+
+/// Another terminal restored the archived task before this one heard of it. `ctrl+u` on it is for nothing else,
+/// also while something is marked and from the palette.
+#[test]
+fn an_archived_row_that_was_restored_elsewhere_undoes_nothing_while_marks_are_there() {
+    for from_palette in [false, true] {
+        let (state, live, old) = with_an_archived_one();
+        let both = Both::with(&state, &DomainState::new());
+        let mut here = both.open(None, None);
+        let work = both.home("work");
+        // Something that an undo of the last change would take back.
+        here.select("work", live);
+        here.ctrl('n');
+        here.press(KeyCode::Char('d'));
+        here.ask(BoardIntent::ToggleArchivedGroup);
+        here.shows("old");
+        here.select("work", live);
+        here.press(KeyCode::Char('M'));
+        here.press(KeyCode::Char(' '));
+        here.select("work", old);
+        assert_eq!(here.marked(), [1, 0], "{}", here.screen());
+        if from_palette {
+            here.press(KeyCode::Char(':'));
+            here.write("undo");
+            here.shows("undo: unarchive in work");
+        }
+        work.change(|state| state.unarchive_task(old).map(drop))
+            .expect("restored");
+        match from_palette {
+            true => here.press(KeyCode::Enter),
+            false => here.ctrl('u'),
+        }
+        assert_eq!(work.status(1), HumanStatus::Ready, "{}", here.screen());
+        here.shows("that task was restored already · nothing undone");
+        assert_eq!(here.marked(), [1, 0], "nothing was done to them");
+    }
+}
+
+/// A plain undo is for the last change of a Home, whoever made it. No way leads there from the list.
+#[test]
+fn a_plain_undo_never_runs_on_the_list() {
+    let both = Both::new(&["mine", "theirs"], &["at home"]);
+    let mut here = both.open(None, None);
+    let work = both.home("work");
+    elsewhere(work, work.task(2).id, HumanStatus::Ready);
+    here.shows("ON DECK");
+    here.select("work", work.task(1).id);
+    let route = BoardDispatchRoute {
+        area: Rect::new(0, 0, 100, 30),
+        target: BoardIntentTarget::Outer,
+    };
+    let session = here.shell.session("work");
+    session.dispatch(route, BoardIntent::Undo);
+    here.step();
+    assert_eq!(work.status(2), HumanStatus::Ready, "{}", here.screen());
+}

@@ -25,7 +25,7 @@ use crate::cli::serve::rpc::view::UndoView;
 use crate::cli::serve::rpc::{BoardState, Changed, BOARD_CHANGED};
 use crate::device::Role;
 use crate::devices::HomeCredentials;
-use crate::domain::{Made, Present, Task, TaskScope, OWNER};
+use crate::domain::{DomainState, Made, Present, Task, TaskScope, UndoEntry, OWNER};
 use crate::scope::remote_project_key;
 use crate::transport::{Handler, Peer, RpcError};
 use crate::worker_hub::{WorkerEvent, WorkerWaker};
@@ -191,27 +191,60 @@ enum AtHome {
     Not,
     /// It is, and that board came.
     Whole,
-    /// It is, and of that board only its tasks came.
-    InPart,
+    /// It is, and nobody can say more: of that board only its tasks came, or it was sent before, and its
+    /// entry may be gone by now or be among those that were known.
+    Unsure,
 }
 
-/// Which entry of the history `now` is the one that was just saved here, of the tasks `of`. `before` are those
-/// that were known then.
+/// Which entry of the history `now` is the one that was just saved here, which is `own` in the history of the
+/// copy. `before` are those that were known then, and `state` is the board that came.
 fn own_entry(
     before: &BTreeSet<String>,
     now: &[UndoView],
-    of: &BTreeSet<Uuid>,
+    own: &UndoEntry,
+    state: &DomainState,
     at_home: AtHome,
 ) -> Undoable {
+    let of: Vec<Uuid> = own.targets().into_iter().map(|(id, _)| id).collect();
+    // Of no task: only what was done says that it may be this one, and only while that still holds.
+    let words: Option<Vec<&str>> = match of.is_empty() {
+        true => {
+            let leaves = own.leaf_entries().into_iter();
+            leaves.map(|leaf| word_of(leaf, state)).collect()
+        }
+        false => None,
+    };
     // Home may have started tasks with it, and others may have done something meanwhile.
-    let mut new = now.iter().filter(|undo| {
-        !before.contains(&undo.entry) && of.iter().all(|id| undo.tasks.contains(id))
-    });
+    let is_it = |undo: &&UndoView| match (of.is_empty(), &words) {
+        (false, _) => of.iter().all(|id| undo.tasks.contains(id)),
+        (true, Some(words)) => undo.tasks.is_empty() && undo.what == *words,
+        (true, None) => false,
+    };
+    let new = now.iter().filter(|undo| !before.contains(&undo.entry));
+    let mut new = new.filter(is_it);
     match (new.next(), new.next()) {
         // A board that came in part has a history from before it, which may lack this one.
         (Some(only), None) if at_home == AtHome::Whole => Undoable::Entry(only.entry.clone()),
         _ => Undoable::Unknown,
     }
+}
+
+/// What Home calls a change that is of no task, as long as `state` still has it.
+fn word_of(leaf: &UndoEntry, state: &DomainState) -> Option<&'static str> {
+    let (word, is_so) = match leaf {
+        UndoEntry::ProjectTitle { path, title, .. } => (
+            "project-title",
+            state.project_titles().get(path) == title.as_ref(),
+        ),
+        UndoEntry::HideAssignee { name, .. } => {
+            ("hide-assignee", state.hidden_assignees().contains(name))
+        }
+        UndoEntry::ShowAssignee { name, .. } => {
+            ("show-assignee", !state.hidden_assignees().contains(name))
+        }
+        _ => return None,
+    };
+    is_so.then_some(word)
 }
 
 /// Whether nothing more comes of asking for the same undo again. All else may pass.
@@ -460,20 +493,20 @@ impl HomeLink {
         self.shared.fetch(Some(now), self.shared.pace.at_once)
     }
 
-    /// [`Self::save`], and which entry Home has for it in its history. `of` are the tasks that the
-    /// change here is of, or `None` for one that nobody takes back.
+    /// [`Self::save`], and which entry Home has for it in its history. `own` is the one that it has in the
+    /// history of the copy, or `None` for a change that nobody takes back.
     pub fn save_to_undo(
         &self,
         made: &Made,
-        of: Option<&BTreeSet<Uuid>>,
+        own: Option<&UndoEntry>,
     ) -> Result<(Arc<HomeBoard>, Option<String>, Undoable), Failure> {
         let before = self.shared.lock().copy.clone();
         let before = before.iter().flat_map(|copy| &copy.undo);
         let before: BTreeSet<String> = before.map(|undo| undo.entry.clone()).collect();
         let (board, note, at_home) = self.save_or_keep(made)?;
-        let of = of.filter(|_| at_home != AtHome::Not && board.you.role == Role::Owner);
-        let undoable = of.map_or(Undoable::Nothing, |of| {
-            own_entry(&before, &board.undo, of, at_home)
+        let own = own.filter(|_| at_home != AtHome::Not && board.you.role == Role::Owner);
+        let undoable = own.map_or(Undoable::Nothing, |own| {
+            own_entry(&before, &board.undo, own, &board.state, at_home)
         });
         Ok((board, note, undoable))
     }
@@ -508,7 +541,7 @@ impl HomeLink {
                 if again && is_there(&copy.state, made, copy.machine(), &copy.signs) =>
             {
                 self.answered(made);
-                return Ok((copy, None, AtHome::Whole));
+                return Ok((copy, None, AtHome::Unsure));
             }
             Ok(changes) if changes.changes.is_empty() => {
                 // So it is with a title that came through.
@@ -516,7 +549,7 @@ impl HomeLink {
                     return Ok((copy, None, AtHome::Not));
                 }
                 self.answered(made);
-                return Ok((copy, None, AtHome::Whole));
+                return Ok((copy, None, AtHome::Unsure));
             }
             Err(why) => return Err(not_said(why)),
             Ok(changes) => changes,
@@ -546,9 +579,9 @@ impl HomeLink {
             Err(_) => {}
         }
         saved.map(|(board, note, is_whole)| {
-            let at_home = match is_whole {
+            let at_home = match is_whole && !again && !titles_again {
                 true => AtHome::Whole,
-                false => AtHome::InPart,
+                false => AtHome::Unsure,
             };
             (board, note, at_home)
         })
@@ -1229,9 +1262,9 @@ impl Drop for Turn<'_> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::super::testing::{temp_dir, TestHome};
+    use super::super::testing::{temp_dir, Cut, TestHome};
     use super::*;
-    use crate::domain::{DomainState, ProvenanceOrigin, TaskEdit};
+    use crate::domain::{HumanStatus, ProvenanceOrigin, TaskEdit};
     use crate::store::TaskStore;
 
     const WAIT: Duration = Duration::from_secs(20);
@@ -1658,21 +1691,30 @@ mod tests {
         eventually("it is there", || laptop.at_home() == ["mine"]);
     }
 
+    /// The entry of the last change that was made on `state`.
+    fn last(state: &DomainState) -> UndoEntry {
+        state.last_undo().cloned().expect("an entry")
+    }
+
     #[test]
     fn a_saved_change_is_told_from_what_others_did() {
-        let [mine, theirs] = [1, 2].map(Uuid::from_u128);
-        let entry = |name: &str, tasks: &[Uuid]| UndoView {
+        let mut state = DomainState::new();
+        let [mine, theirs] = ["mine", "theirs"].map(|title| create(&mut state, title));
+        let ready = state.change_status(&[mine], HumanStatus::Ready, false);
+        ready.expect("status");
+        let ready = last(&state);
+        let entry = |name: &str, what: &[&str], tasks: &[Uuid]| UndoView {
             entry: name.into(),
             tasks: tasks.to_vec(),
-            what: Vec::new(),
+            what: what.iter().map(|word| word.to_string()).collect(),
         };
+        let status = |name: &str, tasks: &[Uuid]| entry(name, &["status"], tasks);
         let before = BTreeSet::from(["old".to_string()]);
-        let of = BTreeSet::from([mine]);
-        let (old, own) = (entry("old", &[mine]), entry("own", &[mine]));
+        let (old, own) = (status("old", &[mine]), status("own", &[mine]));
         // The start of another task may have come with it.
-        let more = entry("own", &[theirs, mine]);
-        let elsewhere = entry("elsewhere", &[theirs]);
-        let twin = entry("twin", &[mine]);
+        let more = status("own", &[theirs, mine]);
+        let elsewhere = status("elsewhere", &[theirs]);
+        let twin = status("twin", &[mine]);
         let is_own = Undoable::Entry("own".into());
         let unknown = Undoable::Unknown;
         for (now, at_home, is) in [
@@ -1681,12 +1723,152 @@ mod tests {
             (vec![&old, &elsewhere, &own], AtHome::Whole, &is_own),
             (vec![&old, &own, &elsewhere], AtHome::Whole, &is_own),
             (vec![&old, &twin, &own], AtHome::Whole, &unknown),
-            (vec![&old, &twin], AtHome::InPart, &unknown),
+            (vec![&old, &twin], AtHome::Unsure, &unknown),
             (vec![&old, &elsewhere], AtHome::Whole, &unknown),
             (vec![&old], AtHome::Whole, &unknown),
         ] {
             let now: Vec<UndoView> = now.into_iter().cloned().collect();
-            assert_eq!(own_entry(&before, &now, &of, at_home), *is, "{now:?}");
+            let told = own_entry(&before, &now, &ready, &state, at_home);
+            assert_eq!(told, *is, "{now:?}");
         }
+
+        // A title, and a name on the assignee picker, are of no task.
+        let titled = |title: &str| {
+            let mut state = state.clone();
+            let path = state.add_neutral_project("App").expect("a project");
+            state.set_project_title(&path, title).expect("a title");
+            state
+        };
+        let mut hidden = state.clone();
+        assert!(hidden.hide_assignee("sam"));
+        let (title, again) = (titled("one"), titled("two"));
+        let mut taken_back = title.clone();
+        taken_back.undo().expect("undone");
+        for (word, at_home, own_change, other) in [
+            ("project-title", &title, last(&title), &taken_back),
+            ("hide-assignee", &hidden, last(&hidden), &state),
+        ] {
+            let own = entry("own", &[word], &[]);
+            let another = entry("another", &[word], &[]);
+            let named = entry("named", &["show-assignee"], &[]);
+            let mixed = entry("mixed", &[word, "status"], &[theirs]);
+            for (now, board, is) in [
+                (vec![&own], at_home, &is_own),
+                (vec![&elsewhere, &own, &named, &mixed], at_home, &is_own),
+                (vec![&elsewhere], at_home, &unknown),
+                (vec![&named], at_home, &unknown),
+                (vec![&mixed], at_home, &unknown),
+                (vec![&own, &another], at_home, &unknown),
+                // It is not so any more, so this one is another terminal's.
+                (vec![&own], other, &unknown),
+            ] {
+                let now: Vec<UndoView> = now.into_iter().cloned().collect();
+                let told = own_entry(&before, &now, &own_change, board, AtHome::Whole);
+                assert_eq!(told, *is, "{word}: {now:?}");
+            }
+        }
+        let now = [entry("own", &["project-title"], &[])];
+        let told = own_entry(&before, &now, &last(&title), &again, AtHome::Whole);
+        assert_eq!(told, unknown, "another title is there");
+    }
+
+    /// Have another terminal do `change` at Home.
+    fn elsewhere(laptop: &Laptop, change: impl FnOnce(&mut DomainState)) {
+        let done = TaskStore::new(&laptop.home).locked_transition(|state| {
+            change(state);
+            Ok::<_, String>(())
+        });
+        done.expect("save");
+    }
+
+    /// The change came through and only its answer was lost. Whatever is new by the time that it is sent
+    /// again is somebody else's.
+    #[test]
+    fn a_change_that_was_sent_twice_has_no_entry_that_anybody_knows() {
+        for is_title in [false, true] {
+            let laptop = Laptop::new();
+            let mut path = String::new();
+            elsewhere(&laptop, |state| {
+                path = state.add_neutral_project("App").expect("a project");
+            });
+            let link = laptop.link();
+            let id = link.latest().expect("a board").state.tasks()[0].id;
+            eventually("it is here", || {
+                let board = link.latest().expect("a board");
+                board.state.project_titles().contains_key(&path)
+            });
+            let change = |state: &mut DomainState| match is_title {
+                true => drop(state.set_project_title(&path, "mine").expect("a title")),
+                false => {
+                    let ready = state.change_status(&[id], HumanStatus::Ready, false);
+                    ready.map(drop).expect("status");
+                }
+            };
+            let mut state = link.latest().expect("a board").state.clone();
+            change(&mut state);
+            let (made, own) = (state.made(), last(&state));
+            laptop.way.cut(Cut::BeforeTheAnswer);
+            let lost = link.save_to_undo(&made, Some(&own));
+            assert!(matches!(lost, Err(Failure::Unanswered(_))), "{lost:?}");
+            eventually("it is seen here", || {
+                link.opened_within(WAIT) && link.latest().is_ok_and(|board| !board.undo.is_empty())
+            });
+            // Another terminal takes it back, and does the very same itself.
+            elsewhere(&laptop, |state| {
+                state.undo().expect("undone");
+                change(state);
+            });
+            let saved = link.save_to_undo(&made, Some(&own));
+            let (board, _, undoable) = saved.expect("it is there");
+            assert_eq!(board.undo.len(), 1, "theirs: {:?}", board.undo);
+            assert_eq!(undoable, Undoable::Unknown, "title: {is_title}");
+        }
+    }
+
+    /// The first try never got there. The next one does, and tells no more than any that is sent twice.
+    #[test]
+    fn a_change_that_got_there_the_second_time_has_no_known_entry() {
+        let laptop = Laptop::new();
+        let link = laptop.link();
+        let mut state = link.latest().expect("a board").state.clone();
+        let id = state.tasks()[0].id;
+        let ready = state.change_status(&[id], HumanStatus::Ready, false);
+        ready.expect("status");
+        let (made, own) = (state.made(), last(&state));
+        laptop.way.cut(Cut::BeforeTheSave);
+        let lost = link.save_to_undo(&made, Some(&own));
+        assert!(matches!(lost, Err(Failure::Unanswered(_))), "{lost:?}");
+        eventually("it is back", || link.opened_within(WAIT));
+        let (board, _, undoable) = link.save_to_undo(&made, Some(&own)).expect("saved");
+        assert_eq!(board.undo.len(), 1);
+        assert_eq!(undoable, Undoable::Unknown);
+    }
+
+    /// Another terminal changes a task right as a title is saved here. That is not taken for the title.
+    #[test]
+    fn a_title_has_its_own_entry_beside_what_another_terminal_did() {
+        let laptop = Laptop::new();
+        let mut path = String::new();
+        elsewhere(&laptop, |state| {
+            path = state.add_neutral_project("App").expect("a project");
+        });
+        let link = laptop.link();
+        eventually("it is here", || {
+            let board = link.latest().expect("a board");
+            board.state.project_titles().contains_key(&path)
+        });
+        let mut state = link.latest().expect("a board").state.clone();
+        let id = state.tasks()[0].id;
+        state.set_project_title(&path, "mine").expect("a title");
+        elsewhere(&laptop, |state| {
+            let ready = state.change_status(&[id], HumanStatus::Ready, false);
+            ready.map(drop).expect("status");
+        });
+        let saved = link.save_to_undo(&state.made(), Some(&last(&state)));
+        let (board, _, undoable) = saved.expect("saved");
+        assert_eq!(board.undo.len(), 2, "{:?}", board.undo);
+        let title = board.undo.iter().find(|undo| undo.tasks.is_empty());
+        let title = title.expect("an entry of no task").entry.clone();
+        assert_eq!(undoable, Undoable::Entry(title));
     }
 }

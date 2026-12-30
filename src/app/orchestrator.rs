@@ -339,8 +339,11 @@ pub(in crate::app) fn handle_board_intent_with_host(
         model.is_on_all()
             && may_persist
             && is_row
-            && !model.bulk_verb_active()
-            && (intent != BoardIntent::Undo || is_archived())
+            && match intent {
+                // Marks are nothing to it.
+                BoardIntent::Undo => is_archived(),
+                _ => !model.bulk_verb_active(),
+            }
     });
     let baseline = if !may_persist {
         DomainState::new()
@@ -896,7 +899,12 @@ pub(in crate::app) fn handle_board_intent_with_host(
             );
         }
     }
-    if outcome == IntentOutcome::UndoElsewhere {
+    if outcome == IntentOutcome::UndoElsewhere && model.is_on_all() {
+        // What was done last there may be anybody's. On the list only an archived task is taken back this
+        // way, and this one is not archived any more.
+        model.sync_from_domain(domain);
+        model.set_message(ALREADY_RESTORED);
+    } else if outcome == IntentOutcome::UndoElsewhere {
         match store.undo(domain) {
             Ok(note) => {
                 model.sync_from_domain(domain);
