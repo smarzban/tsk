@@ -41,6 +41,33 @@ fn nothing_that_was_said_of_a_closed_home_is_heard_again() {
     }
 }
 
+/// The same for what is on the list of a board that does not show then: the list goes on with it later.
+#[test]
+fn nothing_that_was_said_behind_another_board_is_heard_again() {
+    for undoes in [false, true] {
+        let (both, mut here, [_, id]) = one_each("at work", "canary");
+        here.select("personal", id);
+        here.ctrl('x');
+        here.ctrl('x');
+        if undoes {
+            here.ctrl('u');
+            here.shows("personal · undone");
+        }
+        assert_eq!(here.shell.shown(), "work");
+        here.go_to("personal");
+        here.closed_says = Some(match undoes {
+            true => "undone",
+            false => "canary",
+        });
+        both.refuse("revoked");
+        here.until("it is closed", |it| !it.shell.is_open("personal"));
+        here.go_to(ALL);
+        assert_eq!(here.shell.shown(), "work");
+        here.step();
+        here.shows("at work");
+    }
+}
+
 /// What was done last was done in the Home that closed. Something older of another one is not meant.
 #[test]
 fn undo_is_for_nobody_while_the_home_of_the_last_change_is_closed() {
