@@ -1163,8 +1163,9 @@ fn an_approval_says_which_home_it_is_for() {
     let mut here = both.open(Some("work"), None);
     let app = Some(PathBuf::from("/w/app"));
     here.shell.session("work").model.set_selected_project(app);
-    here.shows("greet");
+    // Nothing asks for a frame when a test sets it, and a new size does.
     here.resize(140);
+    here.shows("greet");
     here.press(KeyCode::Enter);
     // The page alone, which has no list with a header beside it.
     here.press(KeyCode::Right);
