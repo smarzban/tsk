@@ -814,6 +814,30 @@ fn a_selection_is_offered_only_where_the_pane_belongs() {
     quit(board);
     assert!(!routes.world().words_to("board").contains("canary"));
 
+    // On the list of all it is for the Home that has the directory too, and in a repository of nobody
+    // for none, also not for the one that a person then says.
+    let mut all = routes.on_a_terminal(ledger, &["--home", "all"], &[pane]);
+    all.output_until("personal");
+    all.send(b"+");
+    all.output_until("canary audit");
+    all.send(b"\x1b");
+    all.output_until(": commands");
+    quit(all);
+    let canary = routes.canary.as_str();
+    let there = json!({ "focused_pane_cwd": canary, "selected_text": "canary audit" }).to_string();
+    let there = [("HERDR_PLUGIN_CONTEXT_JSON", &*there)];
+    let mut all = routes.on_a_terminal(canary, &[], &there);
+    all.output_until("personal");
+    all.send(b"+");
+    all.output_until("add to");
+    all.send(b"personal\r");
+    let line = all.output_until("personal \u{b7} desk");
+    assert!(!line.contains("canary"), "{line}");
+    all.send(b"water it\r");
+    all.read_until("saved", || saved("water it"));
+    quit(all);
+    assert!(!routes.world().words_to("board").contains("canary"));
+
     let capture = ["capture", "--home", "personal"];
     let mut capture = routes.on_a_terminal(ledger, &capture, &[pane]);
     capture.output_until("canary audit");

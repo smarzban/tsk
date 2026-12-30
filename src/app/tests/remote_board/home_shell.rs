@@ -1036,6 +1036,12 @@ fn a_pinned_board_opens_alone_and_a_named_one_shows_first() {
     root.locked(|root| root.set_default(Some("personal")))
         .expect("a default");
     assert_eq!([first(None), first(Some(ALL))], ["personal", "personal"]);
+    // Which one is first is only what the list of all goes back to.
+    let is_all = |flag| find(flag, None).expect("routed").expect("several").is_all;
+    assert_eq!(
+        [None, Some(ALL), Some("work")].map(is_all),
+        [true, true, false]
+    );
     for flag in [None, Some("work"), Some("personal")] {
         assert!(find(flag, Some("work")).expect("one alone").is_none());
     }
