@@ -39,6 +39,8 @@ pub enum BoardPopup {
     LaunchCard,
     /// A change that Home did not take awaits a choice.
     SyncCard,
+    /// What was typed on a board that closed, until somebody discards it.
+    TypedCard,
     /// Cleanup confirmation for one cursor-pinned dispatch.
     CleanupConfirm,
     /// Bulk dispatch confirmation for a marked set.
@@ -794,6 +796,7 @@ fn wheel_board_intent(model: &BoardModel, kind: MouseEventKind) -> Option<BoardI
         BoardInputMode::CleanupConfirm
         | BoardInputMode::CleanupDirtyConfirm
         | BoardInputMode::SyncCard
+        | BoardInputMode::TypedCard
         | BoardInputMode::DispatchConfirm => match kind {
             MouseEventKind::ScrollUp => Some(BoardIntent::CleanupScrollUp),
             MouseEventKind::ScrollDown => Some(BoardIntent::CleanupScrollDown),
@@ -980,6 +983,7 @@ pub fn map_board_mouse(
         },
         BoardInputMode::TaskPage | BoardInputMode::CapturePage => match hit_at(hits, pos) {
             Some(QueueHitTarget::TaskNumber(id)) => Some(BoardIntent::CopyTaskNumber(id)),
+            Some(QueueHitTarget::NavHome) => Some(BoardIntent::OpenHomePicker),
             Some(QueueHitTarget::FormTitle) if model.task_editing() => {
                 Some(BoardIntent::FocusFormField(CaptureField::Title))
             }
@@ -1099,6 +1103,11 @@ pub fn map_board_mouse(
             }
             _ => None,
         },
+        // Only the `esc` line discards a text that is nowhere else.
+        BoardInputMode::TypedCard => match hit_at(hits, pos) {
+            Some(QueueHitTarget::ModalClose) => Some(BoardIntent::DiscardTyped),
+            _ => None,
+        },
         // The sync card: an option line selects and a double click runs it; the `esc` line closes.
         BoardInputMode::SyncCard => match hit_at(hits, pos) {
             Some(QueueHitTarget::ModalClose) => Some(BoardIntent::CloseSyncCard),
@@ -1152,6 +1161,7 @@ pub fn map_board_mouse(
             Some(QueueHitTarget::GroupHeader(id)) => Some(BoardIntent::ClickHeader(id)),
             Some(QueueHitTarget::NavGroup) => Some(BoardIntent::OpenGroupPicker),
             Some(QueueHitTarget::NavSort) => Some(BoardIntent::OpenSortPicker),
+            Some(QueueHitTarget::NavHome) => Some(BoardIntent::OpenHomePicker),
             Some(QueueHitTarget::TaskNumber(id))
                 if model.mark_mode_active() && mouse.modifiers.is_empty() =>
             {

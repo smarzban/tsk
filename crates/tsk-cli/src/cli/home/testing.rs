@@ -59,6 +59,8 @@ struct Inner {
     refuses: AtomicUsize,
     /// Changes that are refused from now on.
     refuses_changes: AtomicUsize,
+    /// A method that is refused until this is another one, and by which code.
+    refuses_all: Mutex<Option<(String, String)>>,
     dialled: AtomicUsize,
     /// How many links there were so far, and how many of them, from the first, are asleep.
     links: AtomicUsize,
@@ -103,6 +105,7 @@ impl TestHome {
             passes: AtomicUsize::new(0),
             refuses: AtomicUsize::new(0),
             refuses_changes: AtomicUsize::new(0),
+            refuses_all: Mutex::default(),
             dialled: AtomicUsize::new(0),
             links: AtomicUsize::new(0),
             asleep: AtomicUsize::new(0),
@@ -236,6 +239,16 @@ impl TestHome {
         self.0.refuses.fetch_add(1, Ordering::SeqCst);
     }
 
+    /// Refuse every request for `method` by `code` from now on, on the links that are open too.
+    pub fn refuse_all(&self, method: &str, code: &str) {
+        *lock(&self.0.refuses_all) = Some((format!("\"method\":\"{method}\""), code.into()));
+    }
+
+    /// End what [`Self::refuse_all`] began.
+    pub fn refuse_no_more(&self) {
+        *lock(&self.0.refuses_all) = None;
+    }
+
     /// How often a device came by its [`Self::way`].
     pub fn dialled(&self) -> usize {
         self.0.dialled.load(Ordering::SeqCst)
@@ -362,6 +375,11 @@ impl Write for Writes {
         }
         lock(&self.home.0.heard).extend_from_slice(bytes);
         let text = String::from_utf8_lossy(bytes);
+        let refused = lock(&self.home.0.refuses_all).clone();
+        if let Some((_, code)) = refused.filter(|(method, _)| text.contains(method)) {
+            self.refuse(&text, &code, &format!("it says {code}"))?;
+            return Ok(bytes.len());
+        }
         let changes = ["change", "replay"].map(|method| format!("\"method\":\"{method}\""));
         if changes.iter().any(|method| text.contains(method)) {
             lock(&self.home.0.changes).push(text.to_string());
@@ -371,7 +389,7 @@ impl Write for Writes {
                 then();
             }
             if less(&self.home.0.refuses_changes) {
-                self.refuse(&text)?;
+                self.refuse(&text, "store-error", "the store is busy")?;
                 return Ok(bytes.len());
             }
             match lock(&self.home.0.cut).take() {
@@ -388,7 +406,7 @@ impl Write for Writes {
         }
         if text.contains("\"method\":\"board\"") {
             if less(&self.home.0.refuses) {
-                self.refuse(&text)?;
+                self.refuse(&text, "store-error", "the store is busy")?;
                 return Ok(bytes.len());
             }
             let mut held = lock(&self.home.0.held);
@@ -408,12 +426,12 @@ impl Write for Writes {
 }
 
 impl Writes {
-    /// Answer `request` as a Home does that cannot read its store.
-    fn refuse(&mut self, request: &str) -> io::Result<()> {
+    /// Answer `request` as a Home does that refuses it.
+    fn refuse(&mut self, request: &str, code: &str, message: &str) -> io::Result<()> {
         let request: serde_json::Value = serde_json::from_str(request)?;
         let answer = serde_json::json!({
             "id": request["id"],
-            "error": {"code": "store-error", "message": "the store is busy"},
+            "error": {"code": code, "message": message},
         });
         self.answers.write_all(format!("{answer}\n").as_bytes())
     }

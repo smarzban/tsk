@@ -70,7 +70,7 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | Path | What |
 | --- | --- |
 | `src/main.rs`, `src/lib.rs` | `tsk` binary entry (enables background backups & release checks); facade re-exports |
-| `src/app/` | application orchestration split by concern: `backend/` (where a session's board is), `bootstrap`, `cleanup/`, `dispatch_flow/`, `home_picker` (which Home a quick capture is for), `orchestrator`, `persistence`, `routing/`, `runtime`, `selection_drag`, `session` (board loop), `terminal` |
+| `src/app/` | application orchestration split by concern: `backend/` (where a session's board is), `bootstrap`, `cleanup/`, `dispatch_flow/`, `home_picker` (which Home a quick capture is for), `home_shell` (the boards of several Homes in one terminal), `orchestrator`, `persistence`, `routing/`, `runtime`, `selection_drag`, `session` (board loop), `terminal` |
 | `src/board_pane.rs` | board pane lookup, and the installed plugin's launchers (`tsk --open-board`, `tsk --open-capture`) |
 | `src/open.rs` | the shell-free system opener for artifacts, behind the `Opener` seam in `SessionEnv` so tests never launch a browser |
 | `src/guides.rs`, `src/announcements.rs`, `src/announcements/catalog.toml` | seeded notice tasks (kept in root so only full board open seeds them, and `parity-pty-smoke.py` reads them directly) |
@@ -422,9 +422,33 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   itself. It takes a task of any Home for one: were it stricter than the run, a directory would pass unseen.
 - The kept copy of a Home may be older than its checkout. `Routed::hear` looks again on the board that came,
   for a command, a quick capture and a board alike.
+- With several Homes and no `TSK_HOME`, one terminal has a seat for each (`HomeShell`). A seat is a whole `BoardSession`:
+  its own link, state, model, watch and save recovery. Two states are never merged, and nothing goes from
+  one seat to another but the size of the terminal.
+- The owner's name is one value for each thread. Whatever reads or paints a board on a device goes through
+  `BoardSession::scoped` or `as_owner_of`, with the name of its own Home. Never call `set_owner_name` there: a seat
+  behind the one that shows would rename the owner on it.
+- Which seat shows first says nothing of who hears of the directory (`route::boards`). A seat has it only with a claim
+  of its own, or when `--home` or the directory itself led to it. In a repository that no Home has, all of them are at their desk.
+- A Home without a board to show has a closed seat: an empty model that takes no draft
+  (`BoardModel::set_home_closed`), so its board can take that place at any time.
+- A Home that says no closes its seat at once, whatever is open on it (`Failure::closes_the_board`, for a code that nobody
+  knows too). Only a file, a queue or a length in the way does not. A draft that began empty is kept by itself, to the
+  letter (`BoardModel::typed_text`). A field that the board had filled in goes with the board, edits and all. Never compare
+  the two to keep what was typed: parts of the board's words would stay on the screen and get to the clipboard. A new place for typed text belongs there.
+- A link that was refused stays so until its Home lets the device in, also when nobody answers after that or a store is busy
+  (`Shared::failed`, `Failure::holds_the_board_closed`). Else the kept board would come back with the end of the network, and
+  nobody may have looked in between. Only what a network in between can say ends with it. It is in memory only.
+- An open link that is refused, as it looks or gets the board, is let go: only a new one tells whether the device is let in.
+- The pane that a board was opened from may be about another Home. Its selected text is a title only for a seat with that
+  directory, and for a quick capture, which is of that text.
+- The switcher searches names alone. How a Home is doing changes under the cursor, which stays on its Home.
+- The shell never waits for a Home once it is on the screen. All links open at once, and each has `OPEN_PATIENCE` before its
+  kept copy shows.
 - An open board asks once more before it tells of its directory (`Guard`), and the picker compares the slot
   and the id of what it showed: names and claims change while they are open.
-- `approve` and `sync resolve` need a Home that somebody named (`Needs::Said`). Each Home has its own
+- `approve` and `sync resolve` need a Home that somebody named (`Needs::Said`). On a board it is the one whose name
+  the header or the page shows, the palette and the answer say it too, and it signs with the key in that seat's `home_dir`. Each Home has its own
   `owner-key.json`, and the text that is signed begins with the Home and its id: the digest of one is
   never that of another.
 - `--all-homes` runs one session for each Home, and none is told of another or of where the command was

@@ -39,6 +39,8 @@ pub enum ListPickerKind {
     GroupBy,
     /// The sort-by picker (bare `s`).
     SortBy,
+    /// The Home whose board shows (`shift+H`), where there are several.
+    Home,
 }
 
 /// One choice inside a searchable list picker.
@@ -89,6 +91,8 @@ pub enum ListPickerValue {
     Group(GroupBy),
     Sort(SortBy),
     ProjectSort(ProjectSort),
+    /// Show the board of this Home.
+    Home(Uuid),
 }
 
 /// A task that another runs after, as a task keeps it: by its number, or by its id while it has
@@ -1153,6 +1157,8 @@ impl BoardModel {
             if let Some(target) = picker.base_target.as_mut() {
                 target.selection_pending = false;
             }
+            // The list may have become shorter under the cursor.
+            picker.selected = picker.selected.min(len.saturating_sub(1));
             for _ in 0..len {
                 picker.selected = if forward {
                     (picker.selected + 1) % len

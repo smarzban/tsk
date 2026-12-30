@@ -194,7 +194,6 @@ fn a_second_home_is_joined_beside_the_first_and_each_keeps_its_own() {
         &["sync"],
         &["sync", "status"],
         &["capture"],
-        &[],
     ] {
         let output = two.at(None, args);
         let said = text(&output.stderr);

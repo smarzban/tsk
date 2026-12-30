@@ -86,6 +86,20 @@ impl Failure {
         !matches!(self, Self::Refused { .. })
     }
 
+    /// Whether an open board is not shown any more after this: Home said no, or what answers in its
+    /// place is not to be trusted. A code that nobody here knows is one too.
+    pub fn closes_the_board(&self) -> bool {
+        matches!(self, Self::Refused { code, .. } if !offline::IN_THE_WAY.contains(&code.as_str()))
+    }
+
+    /// Whether that holds until Home lets this device in again, also when nobody answers meanwhile.
+    /// What a network in between can say ends with that network.
+    pub fn holds_the_board_closed(&self) -> bool {
+        let of_the_network = |code: &str| ["redirected", "not-secure"].contains(&code);
+        matches!(self, Self::Refused { code, .. } if !of_the_network(code))
+            && self.closes_the_board()
+    }
+
     pub fn message(&self) -> &str {
         match self {
             Self::Away(message) | Self::Refused { message, .. } | Self::Unanswered(message) => {

@@ -696,6 +696,11 @@ pub fn apply_intent(
     // An open popup owns its own intents (the picker's ctrl+f/ctrl+u, the palette, the
     // launch card, help), so the read-only gate stands down while one is up: otherwise it
     // would refuse a picker verb in the name of the project behind the card.
+    if model.is_home_closed() && read_only_focus_refuses(model, &intent) {
+        // The status row says why, once nothing covers it.
+        model.clear_message();
+        return Ok(IntentOutcome::None);
+    }
     if model.focus_is_archived()
         && model.popup() == BoardPopup::None
         && model.ui.project_picker().is_none()

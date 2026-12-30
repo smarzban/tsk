@@ -91,6 +91,40 @@ pub fn capture_flags<S: AsRef<str>>(
     Ok(parsed)
 }
 
+/// Whether `tail`, the arguments after argv0, begins with what a board is opened with. A command
+/// has its own `--home`, behind its name.
+pub fn is_board_flag<S: AsRef<str>>(tail: &[S]) -> bool {
+    let first = tail.first().map(AsRef::as_ref);
+    first.is_some_and(|first| first == "--home" || first.starts_with("--home="))
+}
+
+/// The Home in `tsk --home <name>`, from the arguments after argv0. `None` without the flag.
+pub fn board_home<S: AsRef<str>>(tail: &[S]) -> Result<Option<String>, String> {
+    if !is_board_flag(tail) {
+        return Ok(None);
+    }
+    let first = tail[0].as_ref();
+    let (value, rest) = match first.split_once('=') {
+        Some((_, value)) => (Some(value), &tail[1..]),
+        None => (
+            tail.get(1).map(AsRef::as_ref),
+            tail.get(2..).unwrap_or_default(),
+        ),
+    };
+    let value = value.filter(|value| !value.is_empty() && !value.starts_with('-'));
+    let value = value.ok_or("--home needs a name, or all")?;
+    match rest.first().map(AsRef::as_ref) {
+        None => Ok(Some(value.to_owned())),
+        Some(more) if more == "--home" || more.starts_with("--home=") => {
+            Err("--home given twice".into())
+        }
+        Some(more) if more.starts_with('-') => Err(format!("unknown argument {more}")),
+        Some(more) => Err(format!(
+            "--home before a command opens the board; use tsk {more} --home {value}"
+        )),
+    }
+}
+
 /// Select a process surface from argv-style arguments, including argv0.
 ///
 /// Global help and internal launcher flags are recognized only before the first
@@ -107,6 +141,10 @@ pub fn route<S: AsRef<str>>(
         } else {
             Surface::Usage
         };
+    }
+    if args.get(1..).is_some_and(is_board_flag) {
+        // The binary entry reads it, so a refusal can say why.
+        return Surface::Board;
     }
     let mut args = args.into_iter();
     let _argv0 = args.next();
@@ -178,7 +216,7 @@ pub fn route<S: AsRef<str>>(
 
 #[cfg(test)]
 mod tests {
-    use super::{capture_flags, route, FlagCapture, Surface};
+    use super::{board_home, capture_flags, route, FlagCapture, Surface};
     use std::path::PathBuf;
 
     #[test]
@@ -298,6 +336,41 @@ mod tests {
         ] {
             assert_eq!(capture_flags(tail.iter()), Err(reason.into()), "{tail:?}");
         }
+    }
+
+    #[test]
+    fn a_home_before_any_command_opens_the_board() {
+        for (tail, home) in [
+            (&["--home", "work"][..], "work"),
+            (&["--home=work"], "work"),
+            (&["--home", "all"], "all"),
+            // It is a name like any other.
+            (&["--home", "capture"], "capture"),
+        ] {
+            assert_eq!(board_home(tail), Ok(Some(home.into())), "{tail:?}");
+            let args = [&["tsk"], tail].concat();
+            for mode in [None, Some("capture")] {
+                assert_eq!(route(args.iter(), mode), Surface::Board, "{tail:?}");
+            }
+        }
+        for (tail, reason) in [
+            (&["--home"][..], "--home needs a name, or all"),
+            (&["--home="], "--home needs a name, or all"),
+            (&["--home", "--json"], "--home needs a name, or all"),
+            (&["--home", "a", "--home=b"], "--home given twice"),
+            (&["--home", "a", "--json"], "unknown argument --json"),
+            (
+                &["--home", "work", "list"],
+                "--home before a command opens the board; use tsk list --home work",
+            ),
+        ] {
+            assert_eq!(board_home(tail), Err(reason.into()), "{tail:?}");
+        }
+        assert_eq!(board_home(&["list", "--home", "work"]), Ok(None));
+        assert_eq!(
+            route(["tsk", "list", "--home", "work"], None),
+            Surface::List
+        );
     }
 
     #[test]

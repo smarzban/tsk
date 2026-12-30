@@ -13,7 +13,7 @@ use ratatui_core::terminal::Frame;
 use crate::domain::TaskScope;
 use crate::ui::capture::CaptureField;
 use crate::ui::edit::{escaped_line_window, wrapped_edit_rows, EditBuffer};
-use crate::ui::input::help_card_lines_shared;
+use crate::ui::input::{help_card_lines_shared, HelpFor};
 use crate::ui::mouse::BoardPopup;
 use crate::ui::present_line;
 use crate::ui::render::{
@@ -26,7 +26,9 @@ use super::model::{
     project_option_label, BoardForm, BoardInputMode, BoardModel, PickerTab, ProjectsView,
 };
 
-use self::cards_vm::{block_card_overlay, home_dir, launch_overlay, row_reply_paint, sync_overlay};
+use self::cards_vm::{
+    block_card_overlay, home_dir, launch_overlay, row_reply_paint, sync_overlay, typed_overlay,
+};
 pub(crate) use self::cards_vm::{cleanup_overlay, cleanup_run_overlay, dispatch_overlay};
 use self::task_page_vm::build_task_page_overlay;
 pub use self::verbs::board_verb_items;
@@ -115,7 +117,13 @@ pub(super) struct OverlayPayloads {
 impl OverlayPayloads {
     pub(super) fn collect(model: &BoardModel) -> Self {
         let help_lines = if model.input_mode() == BoardInputMode::Help {
-            help_card_lines_shared(model.help_query(), model.env_choice(&[]))
+            help_card_lines_shared(
+                model.help_query(),
+                HelpFor {
+                    environments: model.env_choice(&[]),
+                    homes: model.has_several_homes(),
+                },
+            )
         } else {
             std::sync::Arc::from([])
         };
@@ -180,6 +188,9 @@ impl OverlayPayloads {
                         Some(count) => format!("{}  {count}", option.label),
                         None => option.label,
                     };
+                    if let super::model::ListPickerValue::Home(slot) = option.value {
+                        row.push_str(&model.home_standing(slot));
+                    }
                     // The tabbed filter pickers mark the choice the board applies.
                     if active == Some(index) {
                         row.push_str("  \u{2713}");
@@ -351,6 +362,9 @@ impl OverlayPayloads {
         if let Some(prompt) = model.sync_card() {
             return Some(sync_overlay(prompt));
         }
+        if let Some(card) = model.typed_card() {
+            return Some(typed_overlay(card));
+        }
         if model.input_mode() == BoardInputMode::ListPicker {
             if let Some(title) = model.after_picker_title() {
                 return Some(QueueOverlay::AfterPicker(render::AfterPickerPaint {
@@ -369,6 +383,7 @@ impl OverlayPayloads {
                 Some(crate::ui::board::ListPickerKind::Env) => "run on",
                 Some(crate::ui::board::ListPickerKind::GroupBy) => "group by",
                 Some(crate::ui::board::ListPickerKind::SortBy) => "sort by",
+                Some(crate::ui::board::ListPickerKind::Home) => "Home",
                 _ => "filter",
             };
             return Some(QueueOverlay::ScopeDropdown {

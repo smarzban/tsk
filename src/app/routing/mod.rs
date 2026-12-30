@@ -90,6 +90,7 @@ pub(in crate::app) fn board_keyboard_intent(
                 | BoardInputMode::CleanupDirtyConfirm
                 | BoardInputMode::DispatchConfirm
                 | BoardInputMode::SyncCard
+                | BoardInputMode::TypedCard
                 | BoardInputMode::BlockCard
                 | BoardInputMode::EditReply
         );
@@ -102,6 +103,7 @@ pub(in crate::app) fn board_keyboard_intent(
                 | BoardInputMode::CleanupDirtyConfirm
                 | BoardInputMode::DispatchConfirm
                 | BoardInputMode::SyncCard
+                | BoardInputMode::TypedCard
                 | BoardInputMode::BlockCard
                 | BoardInputMode::EditReply
         );

@@ -103,6 +103,8 @@ pub(crate) struct ReplyEditor {
     pub(crate) review: bool,
     /// The empty draft's hint: `reply…`, or `feedback to @claude…`.
     pub(crate) placeholder: String,
+    /// What the draft was filled in with: an option of the block, or the reply it rewrites.
+    pub(crate) seed: String,
 }
 
 impl ReplyEditor {
@@ -126,6 +128,7 @@ impl ReplyEditor {
             width: Cell::new(0),
             review,
             placeholder,
+            seed: prefill.to_string(),
         }
     }
 }

@@ -9,6 +9,7 @@
 //! tick over. An idle board on a quiet store paints nothing.
 
 use std::io::{self, Write};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, KeyCode, KeyModifiers};
@@ -129,6 +130,22 @@ pub(crate) enum Step {
     Quit,
 }
 
+/// What the loop steps: one board, or the boards of several Homes.
+pub(crate) trait Turns {
+    /// One turn of the loop: background work, a paint when due, then one event or an idle
+    /// tick.
+    fn step<B, W, E>(
+        &mut self,
+        terminal: &mut Terminal<B>,
+        input: &mut TerminalInputGuard<W>,
+        events: &mut E,
+    ) -> io::Result<Step>
+    where
+        B: Backend<Error = io::Error>,
+        W: Write,
+        E: BoardEvents;
+}
+
 /// The last frame painted: its hit map, and the size and render generation it was painted at.
 #[derive(Debug, Default)]
 struct PaintedFrame {
@@ -175,7 +192,7 @@ pub(crate) struct BoardSession<S = LocalBoardBackend> {
     age_repaint_at: Option<Instant>,
     clipboard: Box<dyn FnMut(&str) -> bool>,
     /// Where background work says it landed.
-    hub: WorkerHub,
+    hub: Rc<WorkerHub>,
     /// Frames painted, for tests and benches.
     pub(crate) redraws: u64,
 }
@@ -184,20 +201,28 @@ impl<S: BoardBackend> BoardSession<S> {
     pub(crate) fn new(
         store: S,
         domain: DomainState,
+        model: BoardModel,
+        quick_capture: bool,
+        env: SessionEnv,
+        area: Rect,
+    ) -> Self {
+        let hub = Rc::new(WorkerHub::new());
+        Self::in_hub(hub, store, domain, model, quick_capture, env, area)
+    }
+
+    /// [`Self::new`], for a board whose background work says in `hub` that it landed.
+    pub(crate) fn in_hub(
+        hub: Rc<WorkerHub>,
+        store: S,
+        domain: DomainState,
         mut model: BoardModel,
         quick_capture: bool,
         mut env: SessionEnv,
         area: Rect,
     ) -> Self {
-        if env.update_opt_out {
-            model.set_update_check(None);
-        }
-        model.opened_by_the_owner(env.is_owner());
-        let hub = WorkerHub::new();
         env.waker = hub.waker();
-        model.attach_worker_waker(hub.waker());
         store.wake_through(hub.waker());
-        model.set_present(store.present());
+        attach(&mut model, &env, &store);
         let store_watch = if let Some(store) = store.local_store() {
             model.attach_linked_branches(LinkedBranches::new(env.router.clone(), hub.waker()));
             // `load_board` just read the store, so seed the watch from that snapshot: the first
@@ -242,16 +267,18 @@ impl<S: BoardBackend> BoardSession<S> {
     /// Have `intent` done as if a key or a click had asked for it.
     #[cfg(test)]
     pub(crate) fn dispatch(&mut self, route: BoardDispatchRoute, intent: BoardIntent) {
-        let quit = dispatch_board_intent_in(
-            &self.env,
-            &self.store,
-            &mut self.domain,
-            &mut self.model,
-            route,
-            intent,
-            &mut self.save_recovery,
-            self.quick_capture,
-        );
+        let quit = self.scoped(|it| {
+            dispatch_board_intent_in(
+                &it.env,
+                &it.store,
+                &mut it.domain,
+                &mut it.model,
+                route,
+                intent,
+                &mut it.save_recovery,
+                it.quick_capture,
+            )
+        });
         assert!(!quit.expect("dispatched"));
         self.mark_dirty();
     }
@@ -268,21 +295,64 @@ impl<S: BoardBackend> BoardSession<S> {
         self.drag_gesture.last_drag_row().is_some() || self.model.text_selection().is_some()
     }
 
-    /// One turn of the loop: background work, a paint when due, then one event or an idle
-    /// tick.
-    pub(crate) fn step<B, W, E>(
-        &mut self,
-        terminal: &mut Terminal<B>,
-        input: &mut TerminalInputGuard<W>,
-        events: &mut E,
-    ) -> io::Result<Step>
-    where
-        B: Backend<Error = io::Error>,
-        W: Write,
-        E: BoardEvents,
-    {
+    /// Do `work` as this board: its paths are those of its own machine, and the owner goes by the name
+    /// that they have there. Whatever reads or paints a board goes through here, as this thread may
+    /// have several.
+    fn scoped<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
         let elsewhere = self.store.local_store().is_none();
-        crate::scope::with_projects_elsewhere(elsewhere, || self.turn(terminal, input, events))
+        let owner = self.store.owner_name();
+        let work = || crate::scope::with_projects_elsewhere(elsewhere, || work(self));
+        match owner {
+            Some(owner) => crate::domain::with_owner_name(owner.0, work),
+            None => work(),
+        }
+    }
+
+    /// Keep up with the board while another one shows: no paint, and no event.
+    pub(crate) fn follow(&mut self) {
+        self.scoped(|it| {
+            it.model.expire_ephemeral_message();
+            it.model.expire_delete_notice();
+            it.model.set_present(it.store.present());
+            super::revalidate_board_from_store(
+                &it.store,
+                &mut it.domain,
+                &mut it.model,
+                &mut it.store_watch,
+                &it.save_recovery,
+            );
+        });
+    }
+
+    /// Whether something here would be lost or out of sight: a draft, or a save that failed.
+    pub(crate) fn has_unsaved_work(&self) -> bool {
+        self.save_recovery.is_pending() || self.model.has_unsaved_work()
+    }
+
+    /// Begin anew with `domain` and `model`, as the board opened just now, or has none any more.
+    pub(crate) fn begin_anew(&mut self, domain: DomainState, mut model: BoardModel) {
+        attach(&mut model, &self.env, &self.store);
+        self.domain = domain;
+        self.model = model;
+        self.save_recovery = SaveRecovery::new();
+        self.store_watch = StoreWatch::new();
+        self.shows_in(self.area);
+    }
+
+    /// This board shows from now on, in `area`. What was pressed or painted before is of another one.
+    pub(crate) fn shows_in(&mut self, area: Rect) {
+        self.area = area;
+        self.frame = PaintedFrame::default();
+        self.drag_gesture.clear();
+        self.scrollbar_drag = false;
+        self.reflow_click.clear();
+        self.model.end_mouse_press();
+        self.model.clear_text_selection();
+        self.mark_dirty();
+    }
+
+    pub(crate) fn area(&self) -> Rect {
+        self.area
     }
 
     fn turn<B, W, E>(
@@ -751,6 +821,32 @@ impl<S: BoardBackend> BoardSession<S> {
         }
         Ok(Step::Continue)
     }
+}
+
+impl<S: BoardBackend> Turns for BoardSession<S> {
+    fn step<B, W, E>(
+        &mut self,
+        terminal: &mut Terminal<B>,
+        input: &mut TerminalInputGuard<W>,
+        events: &mut E,
+    ) -> io::Result<Step>
+    where
+        B: Backend<Error = io::Error>,
+        W: Write,
+        E: BoardEvents,
+    {
+        self.scoped(|it| it.turn(terminal, input, events))
+    }
+}
+
+/// Have `model` be the one of a session in `env` over `store`.
+fn attach(model: &mut BoardModel, env: &SessionEnv, store: &dyn BoardBackend) {
+    if env.update_opt_out {
+        model.set_update_check(None);
+    }
+    model.opened_by_the_owner(env.is_owner());
+    model.attach_worker_waker(env.waker.clone());
+    model.set_present(store.present());
 }
 
 /// Paint one board frame and keep what the loop reads back from it.

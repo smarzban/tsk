@@ -2,30 +2,31 @@
 //! that is kept here, and what is changed on that is sent later. A Home that says no leaves it to be
 //! read only. No store is ever made on this machine.
 
+use std::cell::RefCell;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::{BoardBackend, BoardStamp, LocalBoardBackend};
+use super::{BoardBackend, BoardStamp, LocalBoardBackend, OwnerName};
 use crate::app::bootstrap::launch_snapshot;
-use crate::cli::home::link::HomeLink;
+use crate::cli::home::link::{Dial, Dialed, HomeLink, News};
 use crate::cli::home::place::{Known, Launch};
 use crate::cli::home::route::{Guard, Routed};
 use crate::cli::home::sync::{About, Choice, Standing, Waiting};
-use crate::cli::home::{name_of, Failure};
+use crate::cli::home::{name_of, Failure, HomeBoard};
 use crate::context::InvocationSnapshot;
-use crate::domain::{DomainState, EnvId, Present, TaskScope};
-use crate::homes::{ClientRoot, ResolvedHome};
+use crate::domain::{DomainState, EnvId, Present, ProvenanceOrigin, TaskScope};
+use crate::homes::{ClientRoot, HomeName, HomeSlot, ResolvedHome};
 use crate::scope::remote_project_key;
 use crate::store::StoreError;
 use crate::text::terminal_text;
-use crate::ui::board::{BoardModel, SyncPart, SyncTask, SyncTrouble};
+use crate::ui::board::{BoardModel, HomeStatus, SyncPart, SyncTask, SyncTrouble};
 use crate::worker_hub::WorkerWaker;
 
 /// How long an opening board waits for Home.
-const OPEN_PATIENCE: Duration = Duration::from_secs(20);
+pub(in crate::app) const OPEN_PATIENCE: Duration = Duration::from_secs(20);
 /// How long it says nothing meanwhile.
-const QUIET: Duration = Duration::from_secs(1);
+pub(in crate::app) const QUIET: Duration = Duration::from_secs(1);
 
 /// The board of Home, shown on a device.
 pub struct RemoteBoardBackend {
@@ -38,9 +39,157 @@ pub struct RemoteBoardBackend {
     place: Option<Launch>,
     /// Who else may have got that directory since. `None` where there is no other Home.
     guard: Option<Guard>,
+    /// What the owner goes by there, by the last board that came.
+    owner: RefCell<OwnerName>,
+    /// What it is called here, where somebody named it.
+    named: Option<String>,
+    /// The pane it was opened from may be about another Home, as long as this one has no place there.
+    of_several: bool,
+}
+
+/// A Home whose files here cannot be read, and why. Nobody is called.
+struct Unreadable(Failure);
+
+impl Dial for Unreadable {
+    fn dial(&self, _: News) -> Result<Dialed, Failure> {
+        Err(self.0.clone())
+    }
 }
 
 impl RemoteBoardBackend {
+    /// Begin to open the board of `home`, which is called `name` here. This waits for nobody, and the
+    /// board has no place until [`Self::is_in`] says one.
+    pub(in crate::app) fn begin(home: &ResolvedHome, name: &str) -> Self {
+        let ResolvedHome {
+            machine_dir,
+            home_dir,
+            credentials,
+            ..
+        } = home;
+        let guard = Guard::new(ClientRoot::new(machine_dir), credentials.home_id.clone());
+        let link = HomeLink::keeping(credentials.clone(), name, home_dir, credentials);
+        Self::new(link, home_dir, credentials.machine(), None)
+            .with_settings_in(machine_dir.clone())
+            .guarded_by(guard)
+            .called(home.name.as_ref())
+    }
+
+    /// The same, of a Home that is called `name` here, if somebody named it.
+    pub(in crate::app) fn called(self, name: Option<&HomeName>) -> Self {
+        Self {
+            named: name.map(ToString::to_string),
+            ..self
+        }
+    }
+
+    /// The place of a Home in `root` that has no board here, as its files cannot be read.
+    pub(in crate::app) fn unreadable(root: &ClientRoot, home: &HomeSlot, why: Failure) -> Self {
+        let link = HomeLink::through(Unreadable(why), home.name.as_str());
+        // Nothing asks what this device is called on a board that never comes.
+        let here = home.home_id.clone();
+        Self::new(link, root.slot_dir(home.slot), here, None)
+            .with_settings_in(root.dir().to_path_buf())
+    }
+
+    /// Give the board the place that `routed` lets it hear of, now that `board` says what it has.
+    pub(in crate::app) fn settle_in(&mut self, routed: &mut Routed, board: &DomainState) {
+        routed.hear(board, &self.here);
+        self.is_in(routed.launch.clone());
+    }
+
+    /// It was opened in `place`, if Home may hear of that.
+    pub(in crate::app) fn is_in(&mut self, place: Option<Launch>) {
+        self.place = place;
+    }
+
+    /// The board as `copy` has it, and what the owner goes by from now on.
+    fn read(&self, copy: &HomeBoard) -> DomainState {
+        let mut owner = self.owner.borrow_mut();
+        if owner.0 != copy.owner {
+            owner.0.clone_from(&copy.owner);
+        }
+        copy.state.clone()
+    }
+
+    /// Wait up to `patience` for the first try to open the link.
+    pub(in crate::app) fn opened_within(&self, patience: Duration) {
+        self.link.opened_within(patience);
+    }
+
+    /// It took long enough: show what is kept here until Home has answered.
+    pub(in crate::app) fn wait_no_longer(&self) {
+        self.link.wait_no_longer();
+    }
+
+    /// Whether somebody still waits for the first answer.
+    pub(in crate::app) fn is_opening(&self) -> bool {
+        !self.link.tried()
+    }
+
+    /// What was said against showing this board, if anything was. Being out of reach is nothing of the
+    /// kind.
+    pub(in crate::app) fn refusal(&self) -> Option<Failure> {
+        self.link.latest().err().filter(Failure::closes_the_board)
+    }
+
+    /// Whether there is a link, and the board came over it.
+    pub(in crate::app) fn is_linked(&self) -> bool {
+        self.link.opened_within(Duration::ZERO)
+    }
+
+    /// How this board is doing, for whoever may switch to it. `is_open`: it shows.
+    pub(in crate::app) fn status(&self, is_open: bool) -> HomeStatus {
+        if !is_open {
+            return match self.is_opening() {
+                true => HomeStatus::Opening,
+                false => HomeStatus::Closed,
+            };
+        }
+        match self.is_linked() {
+            true => HomeStatus::Online,
+            false => HomeStatus::Offline,
+        }
+    }
+
+    /// How many changes wait here to be sent.
+    pub(in crate::app) fn waiting(&self) -> usize {
+        self.link.waiting()
+    }
+
+    /// Moves with what waits here, also while there is a link or a Home that said no.
+    pub(in crate::app) fn kept_stamp(&self) -> u64 {
+        self.link.kept_stamp()
+    }
+
+    /// Why nothing shows in the place of this board, for its one row there.
+    pub(in crate::app) fn why_closed_here(&self) -> String {
+        let said = self.link.latest().err();
+        let said = said.filter(|failure| !failure.may_pass());
+        let why = match said {
+            // It is there, and said so.
+            Some(said) => terminal_text(said.message()),
+            None => unreachable(self.link.name(), self.link.failed().as_ref()),
+        };
+        match self.link.waiting() {
+            0 => why,
+            // First, as a long reason leaves no room behind it.
+            waiting => format!("{} · {why}", still_here(waiting)),
+        }
+    }
+
+    /// Why there is no board to show.
+    pub(in crate::app) fn why_closed(&self) -> String {
+        // What Home said last counts, also when nobody answers now.
+        let said = self.link.latest().err();
+        let said = said.filter(|failure| !failure.may_pass());
+        let failed = said.or_else(|| self.link.failed());
+        let why = unreachable(self.link.name(), failed.as_ref());
+        match self.link.waiting() {
+            0 => why,
+            waiting => format!("{why} · {}", still_here(waiting)),
+        }
+    }
+
     /// The board at the other end of `link`, shown on the device `here`, whose state directory is
     /// `state_dir`. It was opened in `place`, if Home may hear of that.
     pub fn new(
@@ -57,6 +206,18 @@ impl RemoteBoardBackend {
             here,
             place,
             guard: None,
+            owner: RefCell::default(),
+            named: None,
+            of_several: false,
+        }
+    }
+
+    /// The same, for a board that opens without anybody having said that the pane is about it: what is
+    /// selected there may be of another Home.
+    pub(in crate::app) fn beside_others(self) -> Self {
+        Self {
+            of_several: true,
+            ..self
         }
     }
 
@@ -119,6 +280,14 @@ impl BoardBackend for RemoteBoardBackend {
         Some(self.here.clone())
     }
 
+    fn owner_name(&self) -> Option<OwnerName> {
+        Some(self.owner.borrow().clone())
+    }
+
+    fn home_name(&self) -> Option<&str> {
+        self.named.as_deref()
+    }
+
     fn stamp(&self) -> BoardStamp {
         let (moves, kept) = self.link.moves();
         BoardStamp::Link(moves, kept)
@@ -126,13 +295,13 @@ impl BoardBackend for RemoteBoardBackend {
 
     fn latest(&self) -> Result<DomainState, StoreError> {
         let copy = self.link.latest();
-        copy.map(|copy| copy.state.clone())
+        copy.map(|copy| self.read(&copy))
             .map_err(|failure| self.read_only(failure))
     }
 
     fn fresh(&self) -> Result<DomainState, StoreError> {
         let copy = self.link.fresh();
-        copy.map(|copy| copy.state.clone())
+        copy.map(|copy| self.read(&copy))
             .map_err(|failure| self.read_only(failure))
     }
 
@@ -147,14 +316,14 @@ impl BoardBackend for RemoteBoardBackend {
         };
         let saved = settled.and_then(|()| self.link.save(&made));
         let (copy, note) = saved.map_err(|failure| self.not_taken(failure))?;
-        *state = copy.state.clone();
+        *state = self.read(&copy);
         Ok(note)
     }
 
     fn undo(&self, state: &mut DomainState) -> Result<String, StoreError> {
         let undone = self.link.undo();
         let (copy, note) = undone.map_err(|failure| self.not_taken(failure))?;
-        *state = copy.state.clone();
+        *state = self.read(&copy);
         Ok(note)
     }
 
@@ -189,6 +358,10 @@ impl BoardBackend for RemoteBoardBackend {
             None => TaskScope::Global,
         };
         snapshot.this_repo = project.map(PathBuf::from);
+        if self.of_several && self.place.is_none() {
+            snapshot.title_prefill = None;
+            snapshot.provenance = ProvenanceOrigin::Capture;
+        }
         snapshot
     }
 
@@ -209,7 +382,6 @@ impl BoardBackend for RemoteBoardBackend {
             return;
         };
         model.set_agent_names(&copy.agents);
-        crate::domain::set_owner_name(copy.owner.clone());
         // Home may have made a project of the directory here since the board was opened.
         let place = self.place.as_ref().map(|launch| &launch.place);
         let before = place.and_then(|place| remote_project_key(&self.here, &place.path));
@@ -277,30 +449,23 @@ pub(in crate::app) struct BoardElsewhere {
 pub(in crate::app) fn open_elsewhere(
     routed: &mut Routed,
 ) -> Result<BoardElsewhere, Box<dyn Error>> {
-    let ResolvedHome {
-        machine_dir,
-        home_dir,
-        credentials,
-        ..
-    } = routed.home.clone();
-    let here = credentials.machine();
-    let guard = Guard::new(ClientRoot::new(&machine_dir), credentials.home_id.clone());
-    let name = name_of(&credentials);
-    let link = HomeLink::keeping(credentials.clone(), &name, &home_dir, &credentials);
-    let BoardElsewhere {
-        mut backend,
-        domain,
-    } = open_over(link, here.clone(), home_dir, None, OPEN_PATIENCE)?;
-    routed.hear(&domain, &here);
-    backend.place = routed.launch.clone();
-    Ok(BoardElsewhere {
-        backend: backend.with_settings_in(machine_dir).guarded_by(guard),
-        domain,
-    })
+    let name = name_of(&routed.home.credentials);
+    let backend = RemoteBoardBackend::begin(&routed.home, &name);
+    let mut board = opened(backend, OPEN_PATIENCE)?;
+    board.is_opened_in(routed);
+    Ok(board)
+}
+
+impl BoardElsewhere {
+    /// Give the board the place that `routed` lets it hear of, now that it says itself what it has.
+    fn is_opened_in(&mut self, routed: &mut Routed) {
+        self.backend.settle_in(routed, &self.domain);
+    }
 }
 
 /// [`open_elsewhere`] over `link`, on the device `here` and from `place`. Past `patience` it opens
 /// without it.
+#[cfg(test)]
 pub(in crate::app) fn open_over(
     link: HomeLink,
     here: EnvId,
@@ -308,26 +473,28 @@ pub(in crate::app) fn open_over(
     place: Option<Launch>,
     patience: Duration,
 ) -> Result<BoardElsewhere, Box<dyn Error>> {
-    let name = link.name().to_string();
+    opened(
+        RemoteBoardBackend::new(link, state_dir, here, place),
+        patience,
+    )
+}
+
+/// The board of `backend`, once it is there. Past `patience` it is the one that is kept here.
+fn opened(
+    backend: RemoteBoardBackend,
+    patience: Duration,
+) -> Result<BoardElsewhere, Box<dyn Error>> {
+    let link = &backend.link;
+    let name = link.name();
     if !link.opened_within(QUIET.min(patience)) && !link.tried() {
         eprintln!("tsk: opening the board on {name}…");
         link.opened_within(patience);
         // It goes on being opened, and the board follows once it is.
         link.wait_no_longer();
     }
-    // What Home said last counts, also when nobody answers now.
-    let said = link.latest().err().filter(|failure| !failure.may_pass());
-    let failed = said.or_else(|| link.failed());
-    let backend = RemoteBoardBackend::new(link, state_dir, here, place);
     match backend.latest() {
         Ok(domain) => Ok(BoardElsewhere { backend, domain }),
-        Err(_) => {
-            let why = unreachable(&name, failed.as_ref());
-            Err(match backend.link.waiting() {
-                0 => why.into(),
-                waiting => format!("{why} · {}", still_here(waiting)).into(),
-            })
-        }
+        Err(_) => Err(backend.why_closed().into()),
     }
 }
 

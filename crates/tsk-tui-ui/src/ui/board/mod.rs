@@ -15,6 +15,7 @@ mod project_title;
 mod selector;
 mod snapshot;
 mod sync_card;
+mod typed_card;
 mod view_cache;
 
 pub use apply::{
@@ -37,11 +38,12 @@ pub use model::{
     nothing_to_dispatch, project_option_label, BoardInputMode, BoardLayout, BoardModel, BoardTab,
     BulkCleanup, BulkDispatchRun, CleanupCheck, CleanupCheckFor, CleanupPr, CleanupPrompt,
     CleanupRow, CleanupRowState, CleanupRun, CleanupRunRow, ConvergedLine, DispatchPrompt,
-    FilterTab, Inspection, IntentOutcome, LandedInspections, ListPickerKind, MergedPr,
-    PendingLaunch, PickerTab, ProjectScopeOption, ProjectsView, RelaunchPrompt, ReplyRun,
+    FilterTab, HomeEntry, HomeStatus, Inspection, IntentOutcome, LandedInspections, ListPickerKind,
+    MergedPr, PendingLaunch, PickerTab, ProjectScopeOption, ProjectsView, RelaunchPrompt, ReplyRun,
     ReviewLaunchRun, SaveResolution, SharedBulkDispatch, SharedReviewLaunch, SingleDispatch,
     StartAnywayPrompt, WorkspaceCloseRun, BOARD_TITLE, CLEANUP_BUSY, FINISHING_CLEANUP,
     REFRESHING_BRANCHES,
 };
 pub use selector::{CardChoice, CardOption, OptionCard, OptionSelector, CARD_ENTER_GUARD};
 pub use sync_card::{SyncChoice, SyncPart, SyncPrompt, SyncTask, SyncTrouble};
+pub use typed_card::{TypedCard, TypedText};

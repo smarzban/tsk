@@ -153,6 +153,10 @@ fn refused(code: &str, message: impl Into<String>) -> Failure {
 /// What Home refuses a device with that it lets in no more.
 pub(super) const ENDED: [&str; 2] = ["revoked", "board-restored"];
 
+/// What is refused for a file, a queue or a length that was in the way, here or at Home. It says
+/// nothing against showing the board that is open.
+pub(super) const IN_THE_WAY: [&str; 4] = ["store-error", "busy", "too-long", "home-unreachable"];
+
 fn refused_as(refusal: &Refusal) -> Failure {
     refused(&refusal.code, refusal.message.as_str())
 }

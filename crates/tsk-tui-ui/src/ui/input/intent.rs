@@ -479,6 +479,10 @@ pub enum BoardIntent {
     SyncKeepHome,
     /// Sync card: decide later.
     CloseSyncCard,
+    /// Copy what was typed on a board that closed.
+    CopyTyped,
+    /// Discard what was typed on a board that closed.
+    DiscardTyped,
     /// Launch card: unarchive the archived project the default pointed at.
     LaunchUnarchive,
     /// Launch card: keep the project archived; quick-add goes to the desk this session.
@@ -500,6 +504,8 @@ pub enum BoardIntent {
     OpenGroupPicker,
     /// `s` — open the sort-by picker (recent · project · thread · title).
     OpenSortPicker,
+    /// `H` — choose the Home whose board shows, where there are several.
+    OpenHomePicker,
     /// `f` — fold / unfold the group the cursor is in (a sub-group, the inbox, or archived).
     FoldGroup,
     /// `F` — fold every group in view, or unfold them all when all are folded.

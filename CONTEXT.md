@@ -119,6 +119,9 @@ this file names things.
   a **slot**, a directory of its own that keeps its place when the name changes.
 - **default Home**: the named Home for commands that name none and are given outside of repositories. It
   never stands in for a repository that no Home has.
+- **seat**: the place of one named Home in a terminal that has the boards of several. It has a board session of its
+  own. A **closed** seat has no board to show, and says why.
+  A new draft that was not saved stays on a card. Edits of the board's own text go with it.
 - **route**: how the Home of a command is found, by its words, `TSK_HOME`, the directory, or the default
   Home. It reads the mirrors that are kept here and asks nobody.
 - **device**: a machine paired with a Home. `tsk` there works on Home's board and keeps no store of its

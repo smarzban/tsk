@@ -142,9 +142,10 @@ One machine can be a device of more than one Home, such as your own board and th
 - A Home never hears of a repository that is another one's. `tsk add --home personal` in a repository of `work` adds to the personal desk.
 - `tsk list --all-homes` lists them all, and `tsk sync --all-homes` sends what waits for each.
 - [Quick capture](/docs/capture/#in-the-terminal) goes by the same order, and asks when it cannot tell.
-- The board shows one Home. Open it with `TSK_HOME=work tsk`.
+- `tsk` opens the board of every Home in one window, and `shift+H` [switches between them](/docs/board/#switch-home). `tsk --home work` shows `work` first.
+- The board tells a Home of the directory you open it in only when that Home has it. In a repository that no Home has, every board opens on its desk. Open it with `--home work` to add the first task to `work`.
 - An approval is for one Home: `tsk approve work:T12`.
-- `TSK_HOME=work` holds for every command it is set for. Naming another Home, or `--all-homes`, then refuses with `home-pinned`. A name that is not here refuses with `unknown-home`, also on a machine with a board of its own.
+- `TSK_HOME=work` holds for every command it is set for, and the board then opens for `work` alone. Naming another Home, or `--all-homes`, then refuses with `home-pinned`. A name that is not here refuses with `unknown-home`, also on a machine with a board of its own.
 - `tsk join` goes by `TSK_HOME` too, for a Home that is here already. Only `--home` pairs a new one.
 - `tsk join --home work --replace` with another Home starts afresh: it gets no copy and no approval key of the one before. It refuses while changes wait.
 - Settings in `config.toml` belong to the machine, and hold for the boards of all its Homes.
@@ -162,7 +163,7 @@ tsk serve revoke laptop
 ```
 
 - Home stops answering the device at once, open boards included.
-- The device closes its own copy of the board the next time it reaches Home and is told `revoked`. While it stays offline before that, the copy can still be read.
+- The device closes its own copy of the board the next time it reaches Home and is told `revoked`. With [several Homes](#several-homes), an open board closes then too. While it stays offline before that, the copy can still be read.
 - Once told, it refuses with `revoked`, also while Home is out of reach. Pair it again with `tsk join <address> --replace` and a new code.
 - Its tasks stay on the board. Tasks that ran there keep saying so.
 - After [`tsk restore`](/docs/storage/#restore) on Home, every device refuses with `board-restored`. Revoke and pair each one again.
