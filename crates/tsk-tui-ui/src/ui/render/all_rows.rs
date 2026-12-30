@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 
 use crate::scope::ProjectNames;
-use crate::ui::queue::{GroupBy, HomeRow, QueueSection, SectionKind};
+use crate::ui::queue::{project_row_id, GroupBy, HomeRow, QueueSection, SectionKind};
 use crate::ui::tier::TierGeometry;
 
 use super::list::{BuiltListRows, DeferredTask, HomeAt, ListRow, RowBuild, RowFlags};
@@ -115,7 +115,11 @@ impl<'m, 'a> Building<'m, 'a> {
                 let (line, caret) = home.scoped(|| {
                     paint_project_row(&home.frame, names, index, is_selected, width, any_envs)
                 });
-                let home = Some(home.home);
+                let id = project_row_id(&home.frame.projects[index].path);
+                let home = Some(HomeRow {
+                    home: home.home,
+                    id,
+                });
                 self.out.push(ListRow::ProjectRow { home, index, line });
                 if is_selected {
                     let row = self.out.len() - 1;

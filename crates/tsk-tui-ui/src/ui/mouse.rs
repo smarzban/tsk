@@ -535,10 +535,10 @@ fn home_press(
         QueueHitTarget::HomeTask(row)
         | QueueHitTarget::HomeTaskNumber(row)
         | QueueHitTarget::HomeGroupHeader(row) => row,
-        QueueHitTarget::HomeProject { home, index } => {
+        QueueHitTarget::HomeProject(project) => {
             let is_index = matches!(mode, BoardInputMode::Normal | BoardInputMode::Search)
                 || model.project_right_seat_focused();
-            return is_index.then_some(Some(BoardIntent::PressHomeProject(home, index)));
+            return is_index.then_some(Some(BoardIntent::PressHomeProject(project)));
         }
         _ => return None,
     };
@@ -575,7 +575,7 @@ pub fn home_target_at(hits: &QueueHitMap, pos: Position) -> Option<QueueHitTarge
             QueueHitTarget::HomeTask(_)
                 | QueueHitTarget::HomeTaskNumber(_)
                 | QueueHitTarget::HomeGroupHeader(_)
-                | QueueHitTarget::HomeProject { .. }
+                | QueueHitTarget::HomeProject(_)
         )
     };
     hit_at(hits, pos).filter(is_of_home)

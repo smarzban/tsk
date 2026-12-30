@@ -79,7 +79,7 @@ pub enum HomeChoice {
 #[derive(Debug, Clone, Default)]
 pub(in crate::ui::board) struct Homes {
     entries: Vec<HomeEntry>,
-    shown: Uuid,
+    pub(super) shown: Uuid,
     /// The one that somebody chose. Whoever has the boards takes it.
     chosen: Option<HomeChoice>,
     /// The one that somebody chose for a new task.
@@ -90,6 +90,8 @@ pub(in crate::ui::board) struct Homes {
     pub(super) is_on_all: bool,
     /// That list, on the one board that has the cursor.
     pub(super) all: Option<Rc<AllView>>,
+    /// What `ctrl+u` does there now, for the palette.
+    pub(super) undo: Option<String>,
 }
 
 impl Homes {

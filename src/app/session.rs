@@ -8,6 +8,7 @@
 //! background result the model asked to show, work still in flight, or an age label due to
 //! tick over. An idle board on a quiet store paints nothing.
 
+use std::cell::RefCell;
 use std::io::{self, Write};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -17,7 +18,7 @@ use ratatui_core::backend::Backend;
 use ratatui_core::layout::{Position, Rect};
 use ratatui_core::terminal::Terminal;
 
-use super::backend::{BoardBackend, LocalBoardBackend};
+use super::backend::{BoardBackend, LocalBoardBackend, RemoteBoardBackend};
 use super::worker_hub::{WorkerHub, WorkerWaker};
 use super::{board_background_step, mouse_intent_target};
 use super::{
@@ -27,6 +28,7 @@ use super::{
     sync_frame_presentation, take_pending_after_paint, tick_drag_autoscroll, BoardDispatchRoute,
     BoardIntentTarget, FramePoll, ReflowRowClick, RoutedBoardIntent, StoreWatch,
 };
+use crate::cli::home::Failure;
 use crate::dispatch::{self, ExecutionRouter, HostKind, SystemDispatchHost};
 use crate::domain::DomainState;
 use crate::linked_branches::LinkedBranches;
@@ -64,6 +66,29 @@ impl BoardEvents for TerminalEvents {
     }
 }
 
+type CopyText = dyn FnMut(&str) -> bool;
+
+/// Where copied text goes: the terminal's clipboard, but for tests.
+#[derive(Clone)]
+pub(crate) struct Clipboard(Rc<RefCell<CopyText>>);
+
+impl Clipboard {
+    fn new(copy: impl FnMut(&str) -> bool + 'static) -> Self {
+        Self(Rc::new(RefCell::new(copy)))
+    }
+
+    /// Whether the terminal was given `text`.
+    pub(crate) fn copy(&self, text: &str) -> bool {
+        (self.0.borrow_mut())(text)
+    }
+}
+
+impl std::fmt::Debug for Clipboard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Clipboard")
+    }
+}
+
 /// What a board session reads from its environment once, at the start.
 #[derive(Debug, Clone)]
 pub(crate) struct SessionEnv {
@@ -77,6 +102,7 @@ pub(crate) struct SessionEnv {
     pub(crate) waker: WorkerWaker,
     /// Opens an artifact in the system's own app.
     pub(crate) opener: Opener,
+    pub(crate) clipboard: Clipboard,
     /// The way to the machines that joined the board, kept for the session with its open links.
     pub(crate) router: ExecutionRouter,
 }
@@ -95,6 +121,7 @@ impl SessionEnv {
             } else {
                 Opener::system()
             },
+            clipboard: Clipboard::new(crate::ui::text_select::copy_to_clipboard),
             router: ExecutionRouter::default(),
         }
     }
@@ -206,7 +233,6 @@ pub(crate) struct BoardSession<S = LocalBoardBackend> {
     render_gen: u64,
     /// When the soonest painted age label next reads differently.
     age_repaint_at: Option<Instant>,
-    clipboard: Box<dyn FnMut(&str) -> bool>,
     /// What was asked for on the list of all Homes, for whoever has their boards.
     asked: Vec<(BoardDispatchRoute, BoardIntent)>,
     /// What was under the pointer there as the button went down.
@@ -271,7 +297,6 @@ impl<S: BoardBackend> BoardSession<S> {
             dirty: true,
             render_gen: 0,
             age_repaint_at: None,
-            clipboard: Box::new(crate::ui::text_select::copy_to_clipboard),
             asked: Vec::new(),
             pressed: None,
             hub,
@@ -282,8 +307,14 @@ impl<S: BoardBackend> BoardSession<S> {
     /// Send copied text somewhere other than the terminal's clipboard (tests).
     #[cfg(test)]
     pub(crate) fn with_clipboard(mut self, clipboard: impl FnMut(&str) -> bool + 'static) -> Self {
-        self.clipboard = Box::new(clipboard);
+        self.set_clipboard(clipboard);
         self
+    }
+
+    /// The same, on a session that somebody else has.
+    #[cfg(test)]
+    pub(crate) fn set_clipboard(&mut self, clipboard: impl FnMut(&str) -> bool + 'static) {
+        self.env.clipboard = Clipboard::new(clipboard);
     }
 
     /// Have `intent` done as if a key or a click had asked for it.
@@ -343,6 +374,18 @@ impl<S: BoardBackend> BoardSession<S> {
 
     pub(super) fn set_first_click(&mut self, click: ReflowRowClick) {
         self.reflow_click = click;
+    }
+
+    /// Let go of what the mouse began and of a key that waits for its frame. The rows under it may be of a
+    /// board that is closed by now, or this board does not show any more.
+    pub(super) fn drop_input(&mut self) {
+        self.drag_gesture.clear();
+        self.scrollbar_drag = false;
+        self.reflow_click.clear();
+        self.pressed = None;
+        self.pending_event = None;
+        self.model.end_mouse_press();
+        self.model.clear_text_selection();
     }
 
     /// Have `model` in the place of the one that shows. That one is given back.
@@ -417,13 +460,8 @@ impl<S: BoardBackend> BoardSession<S> {
     pub(crate) fn shows_in(&mut self, area: Rect) {
         self.area = area;
         self.frame = PaintedFrame::default();
-        self.drag_gesture.clear();
-        self.scrollbar_drag = false;
-        self.reflow_click.clear();
         self.asked.clear();
-        self.pressed = None;
-        self.model.end_mouse_press();
-        self.model.clear_text_selection();
+        self.drop_input();
         self.mark_dirty();
     }
 
@@ -685,7 +723,6 @@ impl<S: BoardBackend> BoardSession<S> {
             scrollbar_drag,
             reflow_click,
             render_gen,
-            clipboard,
             pressed,
             ..
         } = self;
@@ -769,7 +806,8 @@ impl<S: BoardBackend> BoardSession<S> {
                 model.end_mouse_press();
                 match drag_gesture.handle(DragSelectPhase::Release, pos, model.text_selection()) {
                     DragSelectOutcome::Copy => {
-                        copy_drag_selection(model, drag_gesture, &frame.hits, clipboard);
+                        let mut copy = |text: &str| env.clipboard.copy(text);
+                        copy_drag_selection(model, drag_gesture, &frame.hits, &mut copy);
                         return Ok(Step::Continue);
                     }
                     DragSelectOutcome::Click(down) => {
@@ -862,6 +900,27 @@ impl<S: BoardBackend> BoardSession<S> {
             return Ok(Step::Quit);
         }
         Ok(Step::Continue)
+    }
+}
+
+impl BoardSession<RemoteBoardBackend> {
+    /// Take back the `entry` of the history at Home, if it is still the last one there.
+    pub(super) fn undo_only(&mut self, entry: &str) -> Result<String, Failure> {
+        self.scoped(|it| {
+            it.model.clear_marks();
+            it.model.take_said();
+            let undone = it.store.undo_only(&mut it.domain, entry);
+            if undone.is_ok() {
+                it.model.sync_from_domain(&it.domain);
+            }
+            it.mark_dirty();
+            undone
+        })
+    }
+
+    /// Whether a save failed here, and waits for somebody to say what to do.
+    pub(super) fn has_failed_save(&self) -> bool {
+        self.save_recovery.is_pending()
     }
 }
 

@@ -13,8 +13,8 @@ use super::*;
 use crate::scope::ProjectNames;
 use crate::ui::envs::EnvLinks;
 use crate::ui::queue::{
-    is_fold_header_id, merge_boards, AllQueue, GroupBy, HomeQueue, HomeRow, NavTab, QueueView,
-    SectionKind, SortBy,
+    is_fold_header_id, merge_boards, project_row_id, AllQueue, GroupBy, HomeQueue, HomeRow, NavTab,
+    QueueView, SectionKind, SortBy,
 };
 use crate::ui::terminal_text;
 
@@ -64,9 +64,7 @@ pub struct AllView {
     order: Order,
     queue: AllQueue,
     /// The rows the cursor may rest on.
-    rows: Vec<HomeRow>,
-    /// The Home whose change `ctrl+u` takes back.
-    undo: Option<Uuid>,
+    rows: Rc<[HomeRow]>,
 }
 
 /// The boards of `homes` in one order. Each goes by its own names.
@@ -89,12 +87,7 @@ fn merged(homes: &[AllHome], sort: SortBy) -> AllQueue {
 
 impl AllView {
     /// `homes` as `lens` looks at them. Gives back `last` when that is still so.
-    pub fn of(
-        homes: Vec<AllHome>,
-        undo: Option<Uuid>,
-        lens: &BoardModel,
-        last: Option<&Rc<Self>>,
-    ) -> Rc<Self> {
+    pub fn of(homes: Vec<AllHome>, lens: &BoardModel, last: Option<&Rc<Self>>) -> Rc<Self> {
         let order = Order {
             sort: lens.layout().sort,
             archived_collapsed: lens.archived_collapsed,
@@ -102,7 +95,6 @@ impl AllView {
         };
         let is_same = |last: &&Rc<Self>| {
             last.order == order
-                && last.undo == undo
                 && last.homes.len() == homes.len()
                 && last.homes.iter().zip(&homes).all(|(a, b)| a.is_as(b))
         };
@@ -119,8 +111,7 @@ impl AllView {
             homes,
             order,
             queue,
-            rows,
-            undo,
+            rows: rows.into(),
         })
     }
 
@@ -133,7 +124,7 @@ impl AllView {
     }
 
     /// The rows the cursor may rest on, in order.
-    pub fn rows(&self) -> &[HomeRow] {
+    pub fn rows(&self) -> &Rc<[HomeRow]> {
         &self.rows
     }
 
@@ -180,17 +171,6 @@ impl AllView {
         })
     }
 
-    fn name_of(&self, slot: Uuid) -> Option<String> {
-        let mut homes = self.homes.iter();
-        let home = homes.find(|home| home.slot == slot)?;
-        Some(home.name.clone())
-    }
-
-    /// The Home that `ctrl+u` goes to.
-    pub(in crate::ui::board) fn undo_home(&self) -> Option<String> {
-        self.name_of(self.undo?)
-    }
-
     /// The Homes that did not take a change, for the palette.
     pub(in crate::ui::board) fn in_trouble(&self) -> impl Iterator<Item = (Uuid, String)> + '_ {
         let homes = self.homes.iter().filter(|home| home.has_trouble);
@@ -229,12 +209,26 @@ pub struct Lens {
     follow: bool,
 }
 
+impl Lens {
+    /// The same with the keys on the list, as whatever was open beside it or over it closed.
+    pub fn on_the_list(self) -> Self {
+        let wide_stage = match self.wide_stage {
+            WideStage::Rail => WideStage::Split,
+            WideStage::FullTask => WideStage::FullBoard,
+            stage @ (WideStage::FullBoard | WideStage::Split) => stage,
+        };
+        Self { wide_stage, ..self }
+    }
+}
+
 /// What a board said last, to be said on another one that shows from now on.
 #[derive(Debug, Clone, Default)]
 pub struct Said {
     message: Option<String>,
+    message_of: Option<Uuid>,
     expires_at: Option<Instant>,
     restore: Option<String>,
+    restore_of: Option<Uuid>,
     delete: Option<chrome_state::DeleteNotice>,
     delete_expires_at: Option<Instant>,
 }
@@ -281,6 +275,10 @@ impl BoardModel {
 
     /// Show `view` in the place of this board's own list, or no such list any more.
     pub fn set_all_view(&mut self, view: Option<Rc<AllView>>) {
+        // The project beside the list has a palette of its own, and keeps nothing of a Home that closed.
+        if let Some(right) = self.right_seat.as_deref_mut() {
+            right.set_all_view(view.clone());
+        }
         let is_same = match (&self.homes.all, &view) {
             (Some(last), Some(view)) => Rc::ptr_eq(last, view),
             (None, None) => true,
@@ -290,6 +288,28 @@ impl BoardModel {
             self.homes.all = view;
             self.request_repaint();
         }
+    }
+
+    /// What `ctrl+u` does on the list of all Homes, by the very choice that the key goes by.
+    pub fn set_undo_told(&mut self, undo: Option<String>) {
+        if let Some(right) = self.right_seat.as_deref_mut() {
+            right.set_undo_told(undo.clone());
+        }
+        if self.homes.undo != undo {
+            self.homes.undo = undo;
+            self.request_repaint();
+        }
+    }
+
+    pub(in crate::ui::board) fn undo_told(&self) -> Option<&str> {
+        self.homes.undo.as_deref()
+    }
+
+    /// Where the project that `row` names is on the list of this Home now. It may have moved, or be gone.
+    pub fn project_at(&self, row: HomeRow) -> Option<usize> {
+        let view = self.queue_view();
+        let mut projects = view.projects.iter();
+        projects.position(|project| project_row_id(&project.path) == row.id)
     }
 
     /// What the list of all Homes shows of this one, which is `name` here. Its own names have to be in use.
@@ -394,18 +414,22 @@ impl BoardModel {
         self.set_all_view(None);
     }
 
-    /// Select nothing. Whoever keeps the list puts the cursor back on its row.
-    pub fn leave_row(&mut self) {
-        self.selection_id = None;
-    }
-
     /// Take what the status row says of the last thing that was done.
+    /// It goes on with whose it is.
     pub fn take_said(&mut self) -> Said {
+        let own = self.homes.shown;
+        let of = |of: Option<Uuid>| Some(of.unwrap_or(own));
+        let delete = self.chrome.delete.take();
         Said {
             message: self.chrome.message.take(),
+            message_of: of(self.chrome.message_of.take()),
             expires_at: self.chrome.expires_at.take(),
             restore: self.chrome.restore.take(),
-            delete: self.chrome.delete.take(),
+            restore_of: of(self.chrome.restore_of.take()),
+            delete: delete.map(|notice| chrome_state::DeleteNotice {
+                of: of(notice.of),
+                ..notice
+            }),
             delete_expires_at: self.chrome.delete_expires_at.take(),
         }
     }
@@ -419,8 +443,10 @@ impl BoardModel {
     pub fn say_too(&mut self, said: Said) {
         if said.message.is_some() {
             self.chrome.message = said.message;
+            self.chrome.message_of = said.message_of;
             self.chrome.expires_at = said.expires_at;
             self.chrome.restore = said.restore;
+            self.chrome.restore_of = said.restore_of;
         }
         if said.delete.is_some() {
             self.chrome.delete = said.delete;
@@ -517,14 +543,6 @@ impl BoardModel {
     pub fn put_cursor(&mut self, id: Uuid) -> bool {
         self.follow_list.set(true);
         self.retarget_selection(Some(id), SelectionRetarget::Reanchor)
-    }
-
-    /// Mark the task `id` past every rule of who may be marked.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn toggle_mark_of(&mut self, id: Uuid) {
-        self.mark_mode = true;
-        self.marked_ids.insert(id);
-        self.mark_order.push(id);
     }
 
     /// Mark the task under the cursor.

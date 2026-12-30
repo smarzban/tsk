@@ -2314,3 +2314,26 @@ fn the_desk_filter_groups_the_spellings_of_a_project_without_comparing_every_pai
     assert_eq!(model.viewed, EnvFilter::Env(vps));
     std::fs::remove_dir_all(&root).expect("clean up");
 }
+
+/// A notice of another Home waits behind a save that failed here. That Home closes meanwhile: the save goes
+/// through, and nothing brings the notice back.
+#[test]
+fn a_notice_that_waits_is_forgotten_with_its_home() {
+    let (own, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    let board = |slot| {
+        let mut model = BoardModel::from_domain(&DomainState::new(), None);
+        model.homes.shown = slot;
+        model
+    };
+    for closed in [own, other] {
+        let (mut here, mut there) = (board(own), board(other));
+        there.arm_delete_notice(Some("T1"), "canary");
+        here.say_too(there.take_said());
+        here.begin_save_recovery("no room");
+        assert_eq!(here.delete_notice(), None);
+        here.forget_home(closed);
+        here.end_save_recovery(SaveResolution::Retried);
+        let is_gone = here.delete_notice().is_none();
+        assert_eq!(is_gone, closed == other);
+    }
+}

@@ -567,11 +567,11 @@ pub enum QueueHitTarget {
     HomeTaskNumber(HomeRow),
     /// The header of a sub-group of one Home, there.
     HomeGroupHeader(HomeRow),
-    /// A project in the list of all Homes, by its place among those of its own.
-    HomeProject {
-        home: Uuid,
-        index: usize,
-    },
+    /// A project in the list of all Homes, by [`project_row_id`]: its place there may be another one's by the
+    /// time that the button comes up.
+    ///
+    /// [`project_row_id`]: crate::ui::queue::project_row_id
+    HomeProject(HomeRow),
     Verb(usize),
     /// The DONE section header (painted only while the drawer is open): toggles it shut,
     /// the mouse path onto the same [`BoardIntent::ToggleDoneDrawer`] `z` dispatches

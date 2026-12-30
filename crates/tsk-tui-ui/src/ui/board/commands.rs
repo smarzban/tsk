@@ -195,10 +195,7 @@ impl BoardModel {
             commands.push(command("delete task", BoardIntent::SoftDelete));
         }
         // Several Homes have a history each, so it says whose it is.
-        let undo = match self.all_view().and_then(|all| all.undo_home()) {
-            Some(home) => format!("undo in {home}"),
-            None => "undo".to_string(),
-        };
+        let undo = self.undo_told().unwrap_or("undo").to_string();
         commands.extend_from_slice(&[
             command(undo, BoardIntent::Undo),
             command("show / hide done drawer", BoardIntent::ToggleDoneDrawer),

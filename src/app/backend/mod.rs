@@ -17,7 +17,7 @@ pub use crate::store::TaskStore as LocalBoardBackend;
 #[cfg(test)]
 pub(in crate::app) use remote::open_over;
 pub use remote::RemoteBoardBackend;
-pub(in crate::app) use remote::{open_elsewhere, BoardElsewhere, OPEN_PATIENCE, QUIET};
+pub(in crate::app) use remote::{open_elsewhere, BoardElsewhere, Past, OPEN_PATIENCE, QUIET};
 
 /// Names one state of a board, cheap to read: while it stays the same there is nothing to load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

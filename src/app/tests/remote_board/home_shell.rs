@@ -57,12 +57,21 @@ impl Both {
     }
 
     fn with(work: &DomainState, personal: &DomainState) -> Self {
+        Self::with_role(work, Role::Owner, personal)
+    }
+
+    /// The same, where `work` lets this machine in as `role`.
+    fn with_role(work: &DomainState, role: Role, personal: &DomainState) -> Self {
         let device = temp_dir("both");
         let homes = [("work", work), ("personal", personal)].map(|(name, state)| {
             let home = HomeMachine::serving(&format!("https://{name}.example.ts.net"), state);
+            let role = match name {
+                "work" => role,
+                _ => Role::Owner,
+            };
             let own = home
                 .way
-                .join_beside(name, &home.dir, "laptop", Role::Owner, &device);
+                .join_beside(name, &home.dir, "laptop", role, &device);
             (name, home, own)
         });
         Self {
@@ -1238,6 +1247,8 @@ fn an_open_card_is_answered_before_the_switch() {
 fn a_page_says_whose_it_is_and_leads_to_the_others() {
     let both = Both::new(&["at work"], &["at home"]);
     let mut here = both.open(Some("work"), None);
+    // Who is there comes a moment after the board, and would change the screens that are compared.
+    here.shows("1/1 connected");
     for width in [40, 80, 100, 140] {
         here.resize(width);
         here.press(KeyCode::Enter);

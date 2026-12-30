@@ -28,7 +28,7 @@ use crate::cli::home::Failure;
 use crate::domain::DomainState;
 use crate::homes::{ClientRoot, HomeSlot};
 use crate::scope::with_projects_elsewhere;
-use crate::ui::board::{AllHome, BoardInputMode, BoardModel, HomeChoice, HomeEntry};
+use crate::ui::board::{AllHome, BoardInputMode, BoardModel, HomeChoice, HomeEntry, Lens};
 use crate::ui::mouse::TerminalInputGuard;
 use crate::ui::terminal_text;
 
@@ -81,8 +81,8 @@ struct Seat {
     /// The view of its board that does not show: its own, or the one on the list of all Homes. `None`
     /// while the board is closed.
     other: Option<BoardModel>,
-    /// What was done and taken back on it so far, as far as [`HomeShell::note_undo`] has seen.
-    undo_counts: (u64, u64),
+    /// How the list was looked at as its board closed, for the one that opens there next.
+    lens: Option<Lens>,
     /// Its board shows. Else there is only why not.
     is_open: bool,
     entry: Option<Entry>,
@@ -113,7 +113,7 @@ impl Seat {
             routed,
             session,
             other: None,
-            undo_counts: (0, 0),
+            lens: None,
             is_open: false,
             entry: None,
             looked: None,
@@ -162,6 +162,9 @@ impl Seat {
         self.session.begin_anew(domain, shows);
         self.other = Some(other);
         self.is_open = true;
+        if let Some(lens) = self.lens.take().filter(|_| is_on_all) {
+            self.with(|it| it.look_through(&lens));
+        }
     }
 
     /// Show the board as one of the list of all Homes, or by itself. Each view stays as it was left.
@@ -203,13 +206,28 @@ impl Seat {
         let behind = self.other.as_ref().map(BoardModel::typed_text);
         let typed = self.session.model.typed_text();
         let typed = typed.and(behind.unwrap_or_default());
+        let is_on_all = self.session.model.is_on_all();
+        // How the list is looked at is not of this Home, and the others go by it.
+        let lens = is_on_all.then(|| self.with(|it| it.lens()).on_the_list());
         let mut model = closed_model(&self.home, &self.session.store);
-        model.set_on_all(self.session.model.is_on_all());
+        model.set_on_all(is_on_all);
         model.keep_typed_text(typed);
         self.other = None;
         self.session.begin_anew(DomainState::new(), model);
+        if let Some(lens) = &lens {
+            self.with(|it| it.look_through(lens));
+        }
+        self.lens = lens;
         self.is_open = false;
         self.looked = None;
+    }
+
+    /// Say nothing any more of the Home in `slot`, whose board closed.
+    fn forget(&mut self, slot: Uuid) {
+        self.with(|it| it.forget_home(slot));
+        if let Some(other) = &mut self.other {
+            other.forget_home(slot);
+        }
     }
 
     /// Keep up with the Home.
@@ -317,16 +335,24 @@ impl HomeShell {
             }
         }
         let shown = self.shown;
+        let lens = self.all.shows.then(|| self.lens());
         let mut closed = Vec::new();
         for (at, seat) in self.seats.iter_mut().enumerate() {
             let was_open = seat.is_open;
             seat.follow(at == shown);
             if was_open && !seat.is_open {
-                closed.push((
-                    seat.home.name.to_string(),
-                    why_closed(&seat.home, &seat.session.store),
-                ));
+                let why = why_closed(&seat.home, &seat.session.store);
+                closed.push((seat.home.slot, seat.home.name.to_string(), why));
             }
+        }
+        for (slot, ..) in &closed {
+            for seat in &mut self.seats {
+                seat.forget(*slot);
+            }
+        }
+        if self.all.shows && !closed.is_empty() {
+            // The rows of a drag are kept beside the board, those that scrolled away as well.
+            self.seats[shown].session.drop_input();
         }
         let entries: Vec<HomeEntry> = self.seats.iter_mut().map(Seat::entry).collect();
         // On the list of all Homes a verb may come to any of them, and each has to know its own name.
@@ -336,15 +362,17 @@ impl HomeShell {
             }
         }
         if self.all.shows {
-            self.keep_list();
-            for (name, why) in closed {
-                self.tell_closed(&name, &why);
+            self.keep_list(lens);
+            for (slot, name, why) in closed {
+                self.tell_closed(slot, &name, &why);
             }
         }
     }
 
     fn show(&mut self, at: usize) {
         let area = self.seats[self.shown].session.area();
+        // A key that waits there for its frame was for what showed then.
+        self.seats[self.shown].session.drop_input();
         self.shown = at;
         self.seats[at].session.shows_in(area);
     }
@@ -397,7 +425,7 @@ impl HomeShell {
             self.seats[self.shown].session.model.set_all_view(None);
             self.show(at);
             if self.all.shows {
-                self.keep_list();
+                self.keep_list(None);
             }
         }
         self.seats[at].session.model.refuse_home_switch()
@@ -458,6 +486,11 @@ impl HomeShell {
     /// Whether the list of all Homes shows.
     pub(in crate::app) fn shows_all(&self) -> bool {
         self.all.shows
+    }
+
+    /// How often the list looked for the row that its cursor belongs on.
+    pub(in crate::app) fn looked(&self) -> usize {
+        self.all.looked
     }
 
     /// The row under the cursor of the list, and whose it is.

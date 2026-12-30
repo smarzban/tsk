@@ -10,14 +10,16 @@ use uuid::Uuid;
 
 use super::intents::{on_list, For, Marking};
 use super::HomeShell;
+use crate::app::backend::Past;
 use crate::app::orchestrator::NO_LONGER_HERE;
 use crate::app::routing::{open_projects_preview_if_wide, BoardDispatchRoute, BoardIntentTarget};
 use crate::cli::home::place::Launch;
-use crate::cli::home::route;
+use crate::cli::home::{link, route};
 use crate::homes::ClientRoot;
-use crate::ui::board::{AllHome, AllView, BoardModel};
+use crate::scope::with_projects_elsewhere;
+use crate::ui::board::{AllHome, AllView, BoardModel, Lens};
 use crate::ui::input::{BoardIntent, HomePress, MarkDirection};
-use crate::ui::queue::{is_fold_header_id, nearest_row, HomeRow, NavTab};
+use crate::ui::queue::{first_row, is_fold_header_id, nearest_row, HomeRow, NavTab};
 use crate::ui::terminal_text;
 
 /// How long the list says what a Home without the cursor said, or that it closed.
@@ -37,15 +39,31 @@ pub(super) struct AllHomes {
     pub(super) adds_from: Option<AddsFrom>,
     view: Option<Rc<AllView>>,
     /// The row under the cursor, with the rows around it as it was last there.
-    cursor: Option<(HomeRow, Rc<AllView>)>,
+    cursor: Option<(HomeRow, Rc<[HomeRow]>)>,
     /// The cursor went to its row by itself, as the one before it went away. Nobody chose that one.
     is_led: bool,
     /// Somebody did something here. Until then the cursor is on the first task, whoever's board opens last.
     is_used: bool,
-    /// Whose changes `ctrl+u` takes back, the latest last.
-    done: Vec<Uuid>,
+    /// What `ctrl+u` takes back, the latest last: whose it is, and its entry in the history there, if
+    /// anybody can say which that is.
+    done: Vec<(Uuid, Option<String>)>,
     /// Where the cursor was before a new task was begun on the board of another Home.
     left: Option<HomeRow>,
+    /// How often the row for the cursor was looked for.
+    #[cfg(test)]
+    pub(super) looked: usize,
+}
+
+/// What `ctrl+u` is for on the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UndoTarget {
+    /// The archived task that somebody went to.
+    Restore,
+    /// The last thing that was done, on the board at this place.
+    Entry(usize),
+    /// The same, where that board is closed.
+    Closed(usize),
+    Nothing,
 }
 
 impl AllHomes {
@@ -89,7 +107,11 @@ impl HomeShell {
         for seat in &mut self.seats {
             seat.turn_over(true);
         }
-        self.keep_list();
+        self.keep_list(None);
+    }
+
+    pub(super) fn lens(&mut self) -> Lens {
+        self.with(|it| it.lens())
     }
 
     /// Show the board of the Home at `at`, by itself.
@@ -103,10 +125,10 @@ impl HomeShell {
     }
 
     /// Bring the list up to date with every board, before anything is painted. A Home that closed since is
-    /// not on it any more.
-    pub(super) fn keep_list(&mut self) {
-        self.leave_closed();
-        let lens = self.with(|it| it.lens());
+    /// not on it any more. `before` is how it was looked at until then.
+    pub(super) fn keep_list(&mut self, before: Option<Lens>) {
+        self.leave_closed(before);
+        let lens = self.lens();
         let shown = self.shown;
         let mut heard = None;
         for (at, seat) in self.seats.iter_mut().enumerate() {
@@ -124,21 +146,21 @@ impl HomeShell {
                 });
                 if let Some(said) = said {
                     let name = terminal_text(seat.home.name.as_str());
-                    heard = Some(format!("{name} · {said}"));
+                    heard = Some((seat.home.slot, format!("{name} · {said}")));
                 }
             }
         }
-        if let Some(heard) = heard {
-            self.with(|it| it.set_ephemeral_message(heard, HEARD_TTL));
+        if let Some((slot, heard)) = heard {
+            self.with(|it| it.say_of(slot, heard, Some(HEARD_TTL)));
         }
-        self.all.done.retain(|slot| {
-            let mut seats = self.seats.iter();
-            seats.any(|seat| seat.home.slot == *slot && seat.is_open)
-        });
         self.make_view();
         self.keep_cursor();
         let view = self.all.view.clone();
-        self.with(|it| it.set_all_view(view));
+        let undo = self.undo_told();
+        self.with(|it| {
+            it.set_all_view(view);
+            it.set_undo_told(undo);
+        });
     }
 
     fn make_view(&mut self) {
@@ -147,14 +169,15 @@ impl HomeShell {
             .iter_mut()
             .filter_map(super::Seat::part)
             .collect();
-        let undo = self.all.done.last().copied();
         let lens = &self.seats[self.shown].session.model;
-        let view = AllView::of(parts, undo, lens, self.all.view.as_ref());
+        // A project of another machine is a text here, also for the order of them.
+        let view =
+            with_projects_elsewhere(true, || AllView::of(parts, lens, self.all.view.as_ref()));
         self.all.view = Some(view);
     }
 
     /// The cursor does not stay on a board that closed, unless a text is there that somebody typed.
-    fn leave_closed(&mut self) {
+    fn leave_closed(&mut self, before: Option<Lens>) {
         let seat = &self.seats[self.shown];
         if seat.is_open || seat.session.model.typed_card().is_some() {
             return;
@@ -162,16 +185,16 @@ impl HomeShell {
         let Some(open) = self.seats.iter().position(|seat| seat.is_open) else {
             return;
         };
-        let lens = self.with(|it| it.lens());
+        let lens = before.unwrap_or_else(|| self.lens()).on_the_list();
         self.with(|it| it.rest());
         self.show(open);
         self.with(|it| it.take_cursor(&lens));
     }
 
     /// Say on the board that shows that the one of `name` closed.
-    pub(super) fn tell_closed(&mut self, name: &str, why: &str) {
+    pub(super) fn tell_closed(&mut self, slot: Uuid, name: &str, why: &str) {
         let told = format!("{name} closed · {}", terminal_text(why));
-        self.with(|it| it.set_ephemeral_message(told, HEARD_TTL));
+        self.with(|it| it.say_of(slot, told, Some(HEARD_TTL)));
     }
 
     /// Have the cursor on a row that shows. It stays where it is as long as that is there.
@@ -201,6 +224,16 @@ impl HomeShell {
         let own = self
             .with(|it| it.cursor_row())
             .map(|id| HomeRow { home: slot, id });
+        if let Some((last, rows)) = &self.all.cursor {
+            // Nothing changed since that was the row.
+            if own == Some(*last) && Rc::ptr_eq(rows, view.rows()) {
+                return;
+            }
+        }
+        #[cfg(test)]
+        {
+            self.all.looked += 1;
+        }
         let own = own.filter(|own| view.rows().contains(own));
         let is_there = |row: &HomeRow| view.rows().contains(row);
         let last = self.all.cursor.as_ref().filter(|_| self.all.is_used);
@@ -209,26 +242,23 @@ impl HomeShell {
             Some((last, _)) if is_there(last) => own.unwrap_or(*last),
             Some((last, around)) => match BoardModel::same_header(*last, view.rows()) {
                 Some(header) => header,
-                None => match nearest_row(*last, around.rows(), view.rows()) {
+                None => match nearest_row(*last, around, view.rows()) {
                     Some(row) => row,
                     None => return self.all.cursor = None,
                 },
             },
             // The first task of all, whoever has it.
-            None => {
-                let first = view.rows().first();
-                match first.and_then(|first| nearest_row(*first, &[], view.rows())) {
-                    Some(row) => row,
-                    None => return,
-                }
-            }
+            None => match first_row(view.rows()) {
+                Some(row) => row,
+                None => return,
+            },
         };
         let was_there = last.is_some_and(|(last, _)| is_there(last));
         if own != Some(next) && !self.go_to(next.home, To::Row(next.id), true) {
             return;
         }
         self.all.is_led |= !was_there;
-        self.all.cursor = Some((next, view));
+        self.all.cursor = Some((next, Rc::clone(view.rows())));
     }
 
     /// The same for the list of projects.
@@ -312,16 +342,19 @@ impl HomeShell {
     /// Note what the boards did that can be taken back, and what they took back. Also what was done on the
     /// board of one Home by itself: it is the same terminal.
     pub(super) fn note_undo(&mut self) {
-        for seat in &mut self.seats {
+        for seat in &self.seats {
             let slot = seat.home.slot;
-            let (done, undone) = seat.session.store.undo_counts();
-            let last = std::mem::replace(&mut seat.undo_counts, (done, undone));
-            for _ in last.0..done {
-                self.all.done.push(slot);
-            }
-            for _ in last.1..undone {
-                let last = self.all.done.iter().rposition(|of| *of == slot);
-                last.map(|last| self.all.done.remove(last));
+            for past in seat.session.store.take_history() {
+                match past {
+                    Past::Done(entry) => self.all.done.push((slot, entry)),
+                    Past::Undone(entry) => {
+                        let is_it = |(of, done): &(Uuid, Option<String>)| {
+                            *of == slot && done.as_ref() == Some(&entry)
+                        };
+                        let at = self.all.done.iter().rposition(is_it);
+                        at.map(|at| self.all.done.remove(at));
+                    }
+                }
             }
         }
     }
@@ -378,7 +411,7 @@ impl HomeShell {
         let what = on_list(&intent);
         // A project beside the list is a board by itself, of the Home that the cursor is in.
         let goes_on = match what {
-            For::Projects | For::Undo | For::Project(..) => false,
+            For::Projects | For::Undo | For::Add | For::Project(_) => false,
             _ => is_preview,
         };
         let list_has_keys = self.with(|it| it.list_rests());
@@ -404,9 +437,16 @@ impl HomeShell {
                     None => Ok(false),
                 }
             }
-            For::Project(home, index) => {
-                let is_it = home == self.slot();
-                if !is_it && !self.go_to(home, To::Project(index), false) {
+            For::Project(project) => {
+                // It may have another place by now than where it was clicked.
+                let at = self.at(project.home).filter(|at| self.seats[*at].is_open);
+                let index = at.and_then(|at| self.seats[at].with(|it| it.project_at(project)));
+                let Some(index) = index else {
+                    self.with(|it| it.set_message("that project is no longer here"));
+                    return Ok(false);
+                };
+                let is_it = project.home == self.slot();
+                if !is_it && !self.go_to(project.home, To::Project(index), false) {
                     return Ok(false);
                 }
                 self.run(BoardIntent::SelectProjectRow(index))
@@ -550,6 +590,8 @@ impl HomeShell {
             HomePress::Header => BoardIntent::ClickHeader(row.id),
             HomePress::LeaveQuickAdd | HomePress::CopyNumber => BoardIntent::GoToRow(row.id),
         })?;
+        // Somebody chose this one, also where the cursor was on it by itself.
+        self.all.is_led = false;
         self.adopt_cursor();
         Ok(quit)
     }
@@ -648,49 +690,99 @@ impl HomeShell {
         self.run_at(self.shown, route, intent)
     }
 
-    /// Take back what was done last from here, in the Home where that was. Where the cursor went since says
-    /// nothing of it. An archived task under the cursor is taken back itself, as on any board.
-    fn undo(&mut self, route: BoardDispatchRoute) -> io::Result<bool> {
-        let last = self.all.done.last().and_then(|slot| self.at(*slot));
+    /// What `ctrl+u` is for now. Where the cursor went since something was done says nothing of it. An
+    /// archived task that somebody went to is taken back itself, as on any board.
+    fn undo_target(&mut self) -> UndoTarget {
         let row = self.with(|it| it.input_target_mut().selected_id());
         let domain = &self.seats[self.shown].session.domain;
         let is_archived = |id| domain.get(id).is_some_and(|task| task.archived);
-        let is_archived = row.is_some_and(is_archived);
-        if is_archived && !self.all.is_led {
-            let quit = self.run_at(self.shown, route, BoardIntent::Undo)?;
-            self.name_what_was_said(self.shown);
-            return Ok(quit);
+        if row.is_some_and(is_archived) && !self.all.is_led {
+            return UndoTarget::Restore;
         }
-        let Some(at) = last else {
-            self.with(|it| it.close_command_surface());
-            self.with(|it| {
-                it.set_message(
-                    "nothing was done from here yet · shift+H goes to one Home's own undo",
-                )
-            });
-            return Ok(false);
-        };
-        if at != self.shown || is_archived {
-            // An archived row that is selected there would be taken for what is meant.
-            self.seats[at].with(|it| it.leave_row());
+        let last = self.all.done.last().and_then(|(slot, _)| self.at(*slot));
+        match last {
+            None => UndoTarget::Nothing,
+            Some(at) if self.seats[at].is_open => UndoTarget::Entry(at),
+            Some(at) => UndoTarget::Closed(at),
         }
-        let route = match at == self.shown {
-            true => route,
-            false => self.route(),
+    }
+
+    /// What the palette says of that.
+    fn undo_told(&mut self) -> Option<String> {
+        Some(match self.undo_target() {
+            UndoTarget::Nothing => return None,
+            UndoTarget::Restore => format!("undo: unarchive in {}", self.name(self.shown)),
+            UndoTarget::Entry(at) => format!("undo in {}", self.name(at)),
+            UndoTarget::Closed(at) => format!("undo in {} (closed)", self.name(at)),
+        })
+    }
+
+    fn name(&self, at: usize) -> String {
+        terminal_text(self.seats[at].home.name.as_str())
+    }
+
+    fn undo(&mut self, route: BoardDispatchRoute) -> io::Result<bool> {
+        let target = self.undo_target();
+        self.with(|it| it.close_command_surface());
+        let at = match target {
+            UndoTarget::Restore => {
+                let quit = self.run_at(self.shown, route, BoardIntent::Undo)?;
+                self.name_what_was_said(self.shown);
+                return Ok(quit);
+            }
+            UndoTarget::Nothing => {
+                let why = "nothing was done from here yet · shift+H goes to one Home's own undo";
+                self.with(|it| it.set_message(why));
+                return Ok(false);
+            }
+            UndoTarget::Closed(at) => {
+                // What was done before it, in another Home, is not what anybody means now.
+                let told = format!("{} is closed · nothing undone", self.name(at));
+                self.with(|it| it.set_message(told));
+                return Ok(false);
+            }
+            UndoTarget::Entry(at) => at,
         };
-        let quit = self.run_at(at, route, BoardIntent::Undo)?;
-        self.name_what_was_said(at);
-        if at != self.shown && self.seats[at].session.has_unsaved_work() {
+        if self.seats[at].session.has_failed_save() {
+            // That board asks what to do.
             let slot = self.seats[at].home.slot;
-            // It could not be saved, and that board asks what to do.
             self.go_to(slot, To::Nowhere, false);
+            return Ok(false);
         }
-        Ok(quit)
+        let name = self.name(at);
+        let entry = self.all.done.last().and_then(|(_, entry)| entry.clone());
+        let undone = match &entry {
+            Some(entry) => self.seats[at].session.undo_only(entry),
+            None => Err(link::overtaken()),
+        };
+        self.note_undo();
+        let told = match undone {
+            Ok(note) => {
+                // Whatever is said here is of something else, a deleted task that is back included.
+                self.with(|it| it.take_said());
+                format!("{name} · {note}")
+            }
+            Err(why) => {
+                // Asked for again, all else may go through.
+                if link::ends_an_undo(&why) {
+                    self.all.done.pop();
+                }
+                match link::is_overtaken(&why) {
+                    true => format!(
+                        "something else was done in {name} since; switch to {name} to undo it"
+                    ),
+                    false => format!("{name} · {}", self.seats[at].session.store.why_not(why)),
+                }
+            }
+        };
+        let slot = self.seats[at].home.slot;
+        self.with(|it| it.say_of(slot, told, None));
+        Ok(false)
     }
 
     /// Say on the board with the cursor what the one at `at` said just now, and whose word it is.
     fn name_what_was_said(&mut self, at: usize) {
-        let name = terminal_text(self.seats[at].home.name.as_str());
+        let (slot, name) = (self.seats[at].home.slot, self.name(at));
         let session = &mut self.seats[at].session;
         let model = session.model.input_target_mut();
         let Some(said) = model.message().map(|said| format!("{name} · {said}")) else {
@@ -699,7 +791,7 @@ impl HomeShell {
         model.clear_message();
         // Whatever this board said before is of something else, a deleted task that is back included.
         self.with(|it| it.take_said());
-        self.with(|it| it.input_target_mut().set_message(said));
+        self.with(|it| it.say_of(slot, said, None));
     }
 
     /// Begin a new task, on the board of the Home that has the directory or, outside of repositories, of
@@ -708,6 +800,10 @@ impl HomeShell {
         self.with(|it| it.close_command_surface());
         if self.with(|it| it.refuse_home_switch()) {
             return Ok(false);
+        }
+        if self.with(|it| it.project_right_seat_focused()) {
+            // The line is written on the list, and may be for another Home than the project beside it.
+            self.run(BoardIntent::StageLeft)?;
         }
         let adds_from = self.all.adds_from.as_ref();
         let slot = adds_from.and_then(|from| route::add_to(&from.root, from.launch.as_ref()));

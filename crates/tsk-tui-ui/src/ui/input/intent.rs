@@ -526,8 +526,8 @@ pub enum BoardIntent {
     OpenHomePicker,
     /// A click on a row of the list of all Homes.
     PressHomeRow(crate::ui::queue::HomeRow, HomePress),
-    /// A click on a project of a Home on that list, by its place among those of that Home.
-    PressHomeProject(uuid::Uuid, usize),
+    /// A click on a project of a Home on that list, by its row id there.
+    PressHomeProject(crate::ui::queue::HomeRow),
     /// Put the cursor on this row of the board, if it is there.
     GoToRow(uuid::Uuid),
     /// Palette on the list of all Homes: open the sync card of this one.

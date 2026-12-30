@@ -112,15 +112,6 @@ pub fn tick_drag_autoscroll(
     }
 }
 
-/// Copy a visible task identifier without changing selection, page state, or persistence.
-pub(in crate::app) fn copy_task_number(
-    domain: &DomainState,
-    model: &mut BoardModel,
-    id: uuid::Uuid,
-) {
-    copy_task_number_with(domain, model, id, copy_to_clipboard);
-}
-
 /// Copy all that was typed on a board that closed. The card stays: a terminal never says whether it
 /// took a copy.
 pub(in crate::app) fn copy_typed_text(model: &mut BoardModel) {
@@ -134,6 +125,7 @@ pub(in crate::app) fn copy_typed_text(model: &mut BoardModel) {
     model.set_ephemeral_message(message.to_string(), Duration::from_secs(2));
 }
 
+/// Copy a visible task identifier without changing selection, page state, or persistence.
 pub(in crate::app) fn copy_task_number_with(
     domain: &DomainState,
     model: &mut BoardModel,

@@ -19,8 +19,8 @@ pub(super) enum For {
     Row(HomeRow, HomePress),
     /// The header of the inbox or of the archived tasks, which is one for all Homes.
     Header(Uuid),
-    /// The project that was clicked, by its place in its Home.
-    Project(Uuid, usize),
+    /// The project that was clicked, by its row id in its Home.
+    Project(HomeRow),
     /// The Home with the marked tasks, else the one with the cursor.
     Marked,
     /// The Home with the cursor, for the task there.
@@ -58,7 +58,7 @@ pub(super) fn on_list(intent: &BoardIntent) -> For {
         I::SelectNext => For::Next,
         I::SelectPrev => For::Prev,
         I::PressHomeRow(row, press) => For::Row(*row, *press),
-        I::PressHomeProject(home, index) => For::Project(*home, *index),
+        I::PressHomeProject(project) => For::Project(*project),
         I::ClickHeader(id) => For::Header(*id),
         I::ToggleMarkMode => For::Mark(Marking::Mode),
         I::MarkToggle => For::Mark(Marking::Toggle),

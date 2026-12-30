@@ -2,14 +2,15 @@
 //! that is kept here, and what is changed on that is sent later. A Home that says no leaves it to be
 //! read only. No store is ever made on this machine.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::{BoardBackend, BoardStamp, LocalBoardBackend, OwnerName};
 use crate::app::bootstrap::launch_snapshot;
-use crate::cli::home::link::{Dial, Dialed, HomeLink, News};
+use crate::cli::home::link::{Dial, Dialed, HomeLink, News, Undoable};
 use crate::cli::home::place::{Known, Launch};
 use crate::cli::home::route::{Guard, Routed};
 use crate::cli::home::sync::{About, Choice, Standing, Waiting};
@@ -47,11 +48,19 @@ pub struct RemoteBoardBackend {
     named: Option<String>,
     /// Which of the Homes here it is. Nil for the only one, without a name.
     slot: Uuid,
-    /// How many changes were saved here that `ctrl+u` takes back, and how many it did take back.
-    undoable: Cell<u64>,
-    undone: Cell<u64>,
+    /// What was done here that `ctrl+u` takes back, and what it did take back, until somebody asks.
+    history: RefCell<Vec<Past>>,
     /// The pane it was opened from may be about another Home, as long as this one has no place there.
     of_several: bool,
+}
+
+/// Something that was done here and is in the history at Home, or was taken back there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::app) enum Past {
+    /// The entry it is there. `None` where nobody can say which: it is never taken back from the list
+    /// of all Homes, and nothing else is in its place.
+    Done(Option<String>),
+    Undone(String),
 }
 
 /// A Home whose files here cannot be read, and why. Nobody is called.
@@ -219,8 +228,7 @@ impl RemoteBoardBackend {
             owner: RefCell::default(),
             named: None,
             slot,
-            undoable: Cell::new(0),
-            undone: Cell::new(0),
+            history: RefCell::default(),
             of_several: false,
         }
     }
@@ -251,9 +259,22 @@ impl RemoteBoardBackend {
         }
     }
 
-    /// How many changes were saved here that can be taken back, and how many were. Both only grow.
-    pub(in crate::app) fn undo_counts(&self) -> (u64, u64) {
-        (self.undoable.get(), self.undone.get())
+    /// What was done here and taken back since this was asked last.
+    pub(in crate::app) fn take_history(&self) -> Vec<Past> {
+        self.history.take()
+    }
+
+    /// Take back the `entry` of the history at Home, if it is still the last one there. `state` holds the
+    /// board as it is then.
+    pub(in crate::app) fn undo_only(
+        &self,
+        state: &mut DomainState,
+        entry: &str,
+    ) -> Result<String, Failure> {
+        let (copy, note) = self.link.undo_only(entry)?;
+        *state = self.read(&copy);
+        self.history.borrow_mut().push(Past::Undone(entry.into()));
+        Ok(note)
     }
 
     /// `first`, which this Home did not take, for the card.
@@ -272,6 +293,11 @@ impl RemoteBoardBackend {
             Failure::Away(_) => format!("read-only · Home {} offline", self.link.name()),
             Failure::Unanswered(_) => format!("read-only · Home {} is slow", self.link.name()),
         })
+    }
+
+    /// What to say of a `failure` to change something at Home.
+    pub(in crate::app) fn why_not(&self, failure: Failure) -> String {
+        self.not_taken(failure).to_string()
     }
 
     fn not_taken(&self, failure: Failure) -> StoreError {
@@ -330,7 +356,10 @@ impl BoardBackend for RemoteBoardBackend {
     }
 
     fn merge_save(&self, state: &mut DomainState) -> Result<Option<String>, StoreError> {
-        let is_undoable = state.last_undo().is_some();
+        let of = state.last_undo().map(|entry| {
+            let targets = entry.targets().into_iter();
+            targets.map(|(id, _)| id).collect::<BTreeSet<Uuid>>()
+        });
         let mut made = state.made();
         let settled = match &self.place {
             Some(launch) => self.link.settle(&launch.place, &mut made, |own| {
@@ -339,20 +368,23 @@ impl BoardBackend for RemoteBoardBackend {
             }),
             None => Ok(()),
         };
-        let saved = settled.and_then(|()| self.link.save(&made));
-        let (copy, note) = saved.map_err(|failure| self.not_taken(failure))?;
+        let saved = settled.and_then(|()| self.link.save_to_undo(&made, of.as_ref()));
+        let (copy, note, undoable) = saved.map_err(|failure| self.not_taken(failure))?;
         *state = self.read(&copy);
-        if is_undoable {
-            self.undoable.set(self.undoable.get() + 1);
+        let mut history = self.history.borrow_mut();
+        match undoable {
+            Undoable::Nothing => {}
+            Undoable::Entry(entry) => history.push(Past::Done(Some(entry))),
+            Undoable::Unknown => history.push(Past::Done(None)),
         }
         Ok(note)
     }
 
     fn undo(&self, state: &mut DomainState) -> Result<String, StoreError> {
         let undone = self.link.undo();
-        let (copy, note) = undone.map_err(|failure| self.not_taken(failure))?;
+        let (copy, note, entry) = undone.map_err(|failure| self.not_taken(failure))?;
         *state = self.read(&copy);
-        self.undone.set(self.undone.get() + 1);
+        self.history.borrow_mut().extend(entry.map(Past::Undone));
         Ok(note)
     }
 

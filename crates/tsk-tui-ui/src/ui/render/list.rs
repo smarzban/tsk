@@ -44,7 +44,7 @@ pub(super) enum ListRow {
     /// One selectable projects index row (navigation, never a task). The selected
     /// marker is baked into the line.
     ProjectRow {
-        home: Option<Uuid>,
+        home: Option<HomeRow>,
         index: usize,
         line: Line<'static>,
     },
@@ -163,9 +163,10 @@ pub(super) fn paint_list_row(
             put_line(frame, surface, y, content_width, line);
             if base_list_interactive {
                 let index = *index;
-                let target = home.map_or(QueueHitTarget::ProjectRow(index), |home| {
-                    QueueHitTarget::HomeProject { home, index }
-                });
+                let target = home.map_or(
+                    QueueHitTarget::ProjectRow(index),
+                    QueueHitTarget::HomeProject,
+                );
                 hits.push(target, Rect::new(0, y, content_width, 1));
                 hits.push_copyable(Rect::new(0, y, content_width, 1));
             }

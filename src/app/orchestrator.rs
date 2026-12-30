@@ -42,7 +42,7 @@ use crate::app::persistence::{
     refresh_before_mutation, BoardSaveContext,
 };
 use crate::app::runtime::load_baseline;
-use crate::app::selection_drag::{copy_task_number, copy_typed_text};
+use crate::app::selection_drag::{copy_task_number_with, copy_typed_text};
 use crate::app::session;
 
 /// The real dispatch host for a board: launchers live beside the board's own store.
@@ -53,6 +53,8 @@ pub(in crate::app) fn board_dispatch_host(store: &TaskStore) -> dispatch::System
 
 /// Said when a task went away under the hands of whoever wanted something done to it.
 pub(in crate::app) const NO_LONGER_HERE: &str = "that task is no longer here";
+/// Said when somebody else took an archived task back first.
+const ALREADY_RESTORED: &str = "that task was restored already · nothing undone";
 
 /// Apply a board intent. Returns `true` when the board loop should quit.
 ///
@@ -100,6 +102,10 @@ pub(in crate::app) fn handle_board_intent_in(
             let _ = apply_intent(domain, model, intent.clone(), None);
             open_artifact(model, &intent, &env.opener, store);
         }
+        return Ok(false);
+    }
+    if let BoardIntent::CopyTaskNumber(id) = intent {
+        copy_task_number_with(domain, model, id, |text| env.clipboard.copy(text));
         return Ok(false);
     }
     let host_kind = env.host_kind;
@@ -192,10 +198,6 @@ pub(in crate::app) fn handle_board_intent_with_host(
     let Some(intent) = resolve_cleanup_choice(model, intent) else {
         return Ok(false);
     };
-    if let BoardIntent::CopyTaskNumber(id) = intent {
-        copy_task_number(domain, model, id);
-        return Ok(false);
-    }
     match intent {
         BoardIntent::OpenSyncCard => {
             if !save_recovery.is_pending() && !model.open_sync_card() {
@@ -355,13 +357,21 @@ pub(in crate::app) fn handle_board_intent_with_host(
         refresh_before_mutation(&intent, &baseline, domain, model);
     }
     if let Some(id) = bound {
-        let is_there = baseline.get(id).is_some_and(|task| !task.soft_deleted);
+        // Somebody else may have restored it: this undo is then of nothing else.
+        let is_there = baseline.get(id).is_some_and(|task| {
+            !task.soft_deleted && (intent != BoardIntent::Undo || task.archived)
+        });
         // A page stays on its task, also when the list has it no more.
         let is_moved = !on_page && model.selected_id() != Some(id);
         if !is_there || is_moved {
             domain.merge_tasks_from_disk(&baseline);
             model.sync_from_domain(domain);
-            model.set_message(NO_LONGER_HERE);
+            let is_restored =
+                intent == BoardIntent::Undo && domain.get(id).is_some_and(|task| !task.archived);
+            model.set_message(match is_restored {
+                true => ALREADY_RESTORED,
+                false => NO_LONGER_HERE,
+            });
             return Ok(false);
         }
     }

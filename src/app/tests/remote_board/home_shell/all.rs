@@ -1,5 +1,10 @@
 //! The list of all Homes, over the same loop, servers and links.
 
+mod adding;
+mod closing;
+mod mouse;
+mod undo;
+
 use super::*;
 use std::rc::Rc;
 
@@ -50,7 +55,59 @@ fn other(name: &str) -> &'static str {
     }
 }
 
+/// Both boards with one task each.
+fn one_each(work: &str, personal: &str) -> (Both, Shell, [Uuid; 2]) {
+    let both = Both::new(&[work], &[personal]);
+    let here = both.open(None, None);
+    let ids = BOTH.map(|name| both.home(name).task(1).id);
+    (both, here, ids)
+}
+
+/// Have another terminal set this task there to `status`.
+fn elsewhere(home: &HomeMachine, id: Uuid, status: HumanStatus) {
+    home.change(|state| state.change_status(&[id], status, false).map(drop))
+        .expect("status");
+}
+
+/// What was copied on a board since.
+type Copied = Rc<std::cell::RefCell<Vec<String>>>;
+
 impl Shell {
+    /// Keep what the board of `name` copies, in place of the clipboard.
+    fn copies(&mut self, name: &str) -> Copied {
+        let copied = Copied::default();
+        let kept = Rc::clone(&copied);
+        self.shell.session(name).set_clipboard(move |text| {
+            kept.borrow_mut().push(text.to_string());
+            true
+        });
+        copied
+    }
+
+    /// Go to the list of projects, and into the first one of `name` beside it. The terminal is wide.
+    fn open_a_project_of(&mut self, name: &str) {
+        self.press(KeyCode::Char('3'));
+        for _ in 0..4 {
+            if self.shell.shown() == name {
+                break;
+            }
+            self.press(KeyCode::Down);
+        }
+        for _ in 0..2 {
+            if !self.shell.session(name).model.project_right_seat_focused() {
+                self.press(KeyCode::Right);
+            }
+        }
+        let is_in = self.shell.session(name).model.project_right_seat_focused();
+        assert!(is_in && self.shell.shown() == name, "{}", self.screen());
+    }
+
+    /// Press the left button and let it go at `at`.
+    fn click_at(&mut self, at: (u16, u16)) {
+        self.mouse(MouseEventKind::Down(MouseButton::Left), at);
+        self.mouse(MouseEventKind::Up(MouseButton::Left), at);
+    }
+
     /// Put the cursor on the task `id` of the Home that is called `name`, with the keys alone.
     fn select(&mut self, name: &str, id: Uuid) {
         for _ in 0..80 {
@@ -286,29 +343,6 @@ fn marked_tasks_are_of_one_home() {
         .filter(|task| task.status == HumanStatus::Done);
     assert_eq!(done.count(), marked[0], "{}", here.screen());
     assert_eq!(both.home("personal").load().tasks(), before.tasks());
-    assert_eq!(here.marked(), [0, 0]);
-}
-
-/// Were there marks in two Homes all the same, no verb would touch either.
-#[test]
-fn no_verb_is_for_the_marked_tasks_of_two_homes() {
-    let (both, mut here, id) = twins();
-    here.select("work", id);
-    here.press(KeyCode::Char('M'));
-    here.press(KeyCode::Char(' '));
-    let other = &mut here.shell.session("personal").model;
-    other.toggle_mark_of(id);
-    assert_eq!(here.marked(), [1, 1]);
-    for letter in ['d', 'x', 'x', 'n', 'f'] {
-        here.ctrl(letter);
-        here.shows("the marked tasks are of several Homes");
-    }
-    assert_eq!(statuses(&both, 12), [HumanStatus::Started; 2]);
-    for name in BOTH {
-        let task = both.home(name).task(12);
-        assert!(!task.soft_deleted && !task.archived);
-    }
-    here.press(KeyCode::Esc);
     assert_eq!(here.marked(), [0, 0]);
 }
 
@@ -959,14 +993,23 @@ fn a_conflict_is_settled_in_the_home_that_has_it() {
     assert_eq!(mine.seq, theirs.seq, "the numbers say nothing of the Home");
     assert!(mine.slot != theirs.slot && mine.link != theirs.link);
 
-    // The card of one is nothing to the other, whatever is chosen on it.
-    for keep_mine in [true, false] {
-        let store = &here.shell.session("work").store;
-        store.settle_sync(theirs.clone(), keep_mine);
+    // The card of one is nothing to the other, whatever is chosen on it. All that it says may be the same:
+    // whose it is, and for which link, is looked at by itself.
+    let (mut of_slot, mut of_link) = (mine.clone(), mine.clone());
+    of_slot.slot = theirs.slot;
+    of_link.link = theirs.link.clone();
+    for other in [&theirs, &of_slot, &of_link] {
+        for keep_mine in [true, false] {
+            let store = &here.shell.session("work").store;
+            let before = store.waiting();
+            store.settle_sync(other.clone(), keep_mine);
+            assert_eq!(store.waiting(), before, "the change is still there");
+        }
+        here.shows("it changed meanwhile");
+        here.ask(BoardIntent::CloseLayer);
+        assert_eq!(trouble(&mut here, "work").as_ref(), Some(&mine));
+        assert_eq!(both.home("work").titles(), ["changed there"]);
     }
-    here.shows("it changed meanwhile");
-    assert!(trouble(&mut here, "work").is_some());
-    assert_eq!(both.home("work").titles(), ["changed there"]);
 
     here.press(KeyCode::Char(':'));
     here.write("settle sync");
@@ -1139,8 +1182,18 @@ fn the_list_fits_at_every_width() {
         }
         here.press(KeyCode::Char('1'));
         here.select("personal", id);
+        // Each row ends with the whole name of its Home, and nothing is painted past it.
         let screen = here.screen();
-        assert_eq!(screen.matches("T12").count(), 2, "{width}: {screen}");
+        let list = screen
+            .lines()
+            .map(|row| row.split('│').next().unwrap_or(row));
+        let list = list.map(|row| row.trim_end_matches(['▌', ' ']));
+        let rows: Vec<&str> = list.filter(|row| row.contains("T12")).collect();
+        assert_eq!(rows.len(), 2, "{width}: {screen}");
+        for name in BOTH {
+            let ends = |row: &&&str| row.ends_with(&format!("app · {name}"));
+            assert_eq!(rows.iter().filter(ends).count(), 1, "{width}: {screen}");
+        }
     }
     let screen = here.switcher();
     assert!(screen.contains("work · online") && screen.contains("personal · online"));
@@ -1230,4 +1283,151 @@ fn only_the_home_that_changed_is_looked_at_again() {
     assert!(!Rc::ptr_eq(&last, &list(&mut here)));
     assert!(!Rc::ptr_eq(&before[0], &after[0]));
     assert!(Rc::ptr_eq(&before[1], &after[1]));
+}
+
+/// An idle list is not gone through again for the row of its cursor, used or not.
+#[test]
+fn an_idle_list_looks_for_no_row() {
+    let (_both, mut here, _) = one_each("at work", "at home");
+    for is_used in [false, true] {
+        if is_used {
+            here.press(KeyCode::Down);
+        }
+        here.step();
+        let looked = here.shell.looked();
+        for _ in 0..20 {
+            here.step();
+        }
+        assert_eq!(here.shell.looked(), looked, "used: {is_used}");
+    }
+}
+
+/// Neither task says where it runs, so that is where its project is. The same machine has another name in
+/// either Home.
+#[test]
+fn a_row_runs_where_its_own_home_says() {
+    let machine = crate::domain::EnvId::parse(&uuid::Uuid::from_u128(7).to_string());
+    let machine = machine.expect("an id");
+    let mut state = DomainState::new();
+    let path = crate::scope::remote_project_key(&machine, "/w/app").expect("a key");
+    let (scope, origin) = (TaskScope::Project { path }, ProvenanceOrigin::Manual);
+    let id = state
+        .create("the same", None, scope, origin, None)
+        .expect("task");
+    let started = HumanStatus::Started;
+    state.change_status(&[id], started, false).expect("status");
+    let [work, personal] = ["heron", "osprey"].map(|name| {
+        let mut state = state.clone();
+        let new = state.register_environment(&machine, name);
+        assert!(new.expect("a machine"));
+        state
+    });
+    let both = Both::with(&work, &personal);
+    let mut here = both.open(None, None);
+    here.shows("heron");
+    for (name, is, not) in [("work", "heron", "osprey"), ("personal", "osprey", "heron")] {
+        assert_eq!(both.home(name).task(1).env, None);
+        let screen = here.screen();
+        let row = |row: &&str| row.contains("T1 ") && row.contains(name);
+        let row = screen.lines().find(row).expect("the row");
+        assert!(row.contains(is) && !row.contains(not), "{screen}");
+        here.select(name, id);
+        here.press(KeyCode::Char('e'));
+        let options = here.shell.session(name).model.visible_list_picker_options();
+        let options: Vec<String> = options.into_iter().map(|(_, it)| it.label).collect();
+        assert!(options.iter().any(|it| it.contains(is)), "{options:?}");
+        assert!(!options.iter().any(|it| it.contains(not)), "{options:?}");
+        here.press(KeyCode::Esc);
+    }
+}
+
+/// `Enter` on a header opens what it names, on the board of the Home that has the group.
+#[test]
+fn a_group_opens_in_the_home_that_has_it() {
+    let mut state = same();
+    let id = nth(&state, 1);
+    let named = state.edit(
+        id,
+        "chore 1",
+        None,
+        TaskScope::Global,
+        Some("reviews".into()),
+    );
+    named.expect("a thread");
+    let assigned = state.assign(id, Some(Assignee::you()));
+    assert!(assigned.expect("assigned"));
+    for (group, header) in [("thread", "#reviews"), ("assignee", "@you")] {
+        for name in BOTH {
+            let both = Both::with(&state, &state);
+            let mut here = both.open(None, None);
+            here.press(KeyCode::Char('g'));
+            here.write(group);
+            here.press(KeyCode::Enter);
+            here.select(name, id);
+            here.press(KeyCode::Up);
+            here.shows(&format!("{header} · {name} · 1"));
+            here.press(KeyCode::Enter);
+            assert!(!here.shell.shows_all(), "{}", here.screen());
+            assert_eq!(here.shell.shown(), name);
+            let screen = here.screen();
+            assert!(
+                screen.contains("chore 1 ") && !screen.contains("chore 2"),
+                "{screen}"
+            );
+            assert!(screen.contains(header), "{screen}");
+        }
+    }
+}
+
+/// What is sorted by its project here is of another machine. A directory of the same path on this one, which
+/// is that of another project of that Home by some link, has no say in it.
+#[test]
+fn the_order_of_the_projects_never_asks_this_disk() {
+    let here = temp_dir("here").canonicalize().expect("a directory");
+    std::fs::create_dir_all(here.join("zoo")).expect("directory");
+    let path = |name: &str| {
+        let path = here.join(name);
+        path.to_str().expect("utf-8").to_string()
+    };
+    // The very same directory, where somebody looks.
+    let (titled, other) = (path("zoo"), path("zoo/../zoo"));
+    let mut state = DomainState::new();
+    let origin = ProvenanceOrigin::Manual;
+    for (title, path) in [
+        ("in the zoo", &other),
+        ("in the middle", &"/w/middle".to_string()),
+    ] {
+        let scope = TaskScope::Project { path: path.clone() };
+        let id = state
+            .create(title, None, scope, origin, None)
+            .expect("task");
+        let started = HumanStatus::Started;
+        state.change_status(&[id], started, false).expect("status");
+    }
+    let made = state.create(
+        "titled",
+        None,
+        TaskScope::Project {
+            path: titled.clone(),
+        },
+        origin,
+        None,
+    );
+    made.expect("task");
+    state
+        .set_project_title(&titled, "aardvark")
+        .expect("a title");
+    let both = Both::with(&state, &DomainState::new());
+    let mut list = both.open(None, None);
+    list.press(KeyCode::Char('s'));
+    list.write("project");
+    list.press(KeyCode::Enter);
+    let screen = list.screen();
+    let at = |what: &str| {
+        screen
+            .find(what)
+            .unwrap_or_else(|| panic!("no {what}: {screen}"))
+    };
+    assert!(at("in the middle") < at("in the zoo"), "{screen}");
+    let _ = std::fs::remove_dir_all(&here);
 }

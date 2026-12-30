@@ -252,8 +252,13 @@ pub fn nearest_row(from: HomeRow, before: &[HomeRow], now: &[HomeRow]) -> Option
     let is_task = |row: &HomeRow| !super::is_fold_header_id(row.id);
     near(&is_task)
         .or_else(|| near(&|_| true))
-        .or_else(|| now.iter().copied().find(is_task))
-        .or_else(|| now.first().copied())
+        .or_else(|| first_row(now))
+}
+
+/// The first task of `rows`, else the first header.
+pub fn first_row(rows: &[HomeRow]) -> Option<HomeRow> {
+    let is_task = |row: &&HomeRow| !super::is_fold_header_id(row.id);
+    rows.iter().find(is_task).or(rows.first()).copied()
 }
 
 #[cfg(test)]

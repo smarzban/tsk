@@ -45,6 +45,8 @@ const SEND_AGAIN: Duration = Duration::from_secs(15);
 
 /// What Home refuses an undo with when something else is the last by then.
 const UNDO_CHANGED: &str = "undo-changed";
+const NOTHING_TO_UNDO: &str = "nothing-to-undo";
+const ROLE_REFUSED: &str = "role-refused";
 
 /// Opens a link to Home. Tests bring their own.
 pub trait Dial: Send + Sync + 'static {
@@ -169,6 +171,47 @@ impl State {
     fn is_done_with(&self) -> bool {
         self.open.is_none() || self.failed.as_ref().is_some_and(Failure::closes_the_board)
     }
+}
+
+/// What a save put into the history of the owner's at Home.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Undoable {
+    /// Nothing that can be taken back from here: it waits here, or this device is not of the owner's.
+    Nothing,
+    /// The entry by this name.
+    Entry(String),
+    /// An entry, among others that came meanwhile. Nobody can say which.
+    Unknown,
+}
+
+/// Whether what was saved is on the board at Home.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AtHome {
+    /// It waits here, or there was nothing to save.
+    Not,
+    /// It is, and that board came.
+    Whole,
+    /// It is, and of that board only its tasks came.
+    InPart,
+}
+
+/// Whether nothing more comes of asking for the same undo again. All else may pass.
+pub fn ends_an_undo(failure: &Failure) -> bool {
+    const FOR_GOOD: [&str; 4] = [UNDO_CHANGED, NOTHING_TO_UNDO, ROLE_REFUSED, "stale-undo"];
+    matches!(failure, Failure::Refused { code, .. } if FOR_GOOD.contains(&code.as_str()))
+}
+
+/// Something else was done last, so what it was asked for is not taken back.
+pub fn overtaken() -> Failure {
+    Failure::Refused {
+        code: UNDO_CHANGED.into(),
+        message: "something else was done on the board meanwhile; look again".into(),
+    }
+}
+
+/// Whether Home said that something else was done last.
+pub fn is_overtaken(failure: &Failure) -> bool {
+    matches!(failure, Failure::Refused { code, .. } if code == UNDO_CHANGED)
 }
 
 /// Hears that the board changed, and gets it.
@@ -398,11 +441,48 @@ impl HomeLink {
         self.shared.fetch(Some(now), self.shared.pace.at_once)
     }
 
+    /// [`Self::save`], and which entry Home has for it in its history. `of` are the tasks that the
+    /// change here is of, or `None` for one that nobody takes back.
+    pub fn save_to_undo(
+        &self,
+        made: &Made,
+        of: Option<&BTreeSet<Uuid>>,
+    ) -> Result<(Arc<HomeBoard>, Option<String>, Undoable), Failure> {
+        let before = self.shared.lock().copy.clone();
+        let before = before.iter().flat_map(|copy| &copy.undo);
+        let before: BTreeSet<String> = before.map(|undo| undo.entry.clone()).collect();
+        let (board, note, at_home) = self.save_or_keep(made)?;
+        let of = of.filter(|_| at_home != AtHome::Not && board.you.role == Role::Owner);
+        let Some(of) = of else {
+            return Ok((board, note, Undoable::Nothing));
+        };
+        // Home may have started tasks with it, and others may have done something meanwhile.
+        let is_it = |undo: &&UndoView| {
+            !before.contains(&undo.entry) && of.iter().all(|id| undo.tasks.contains(id))
+        };
+        let mut new = board.undo.iter().filter(is_it);
+        let undoable = match (new.next(), new.next()) {
+            (Some(only), None) if at_home == AtHome::Whole => Undoable::Entry(only.entry.clone()),
+            _ => Undoable::Unknown,
+        };
+        Ok((board, note, undoable))
+    }
+
     /// Save what was `made` on the copy. The board with it, and what it moved on. For the event
     /// loop. After [`Failure::Unanswered`] the same may be sent again: it is made once.
     pub fn save(&self, made: &Made) -> Result<(Arc<HomeBoard>, Option<String>), Failure> {
+        let (board, note, _) = self.save_or_keep(made)?;
+        Ok((board, note))
+    }
+
+    fn save_or_keep(
+        &self,
+        made: &Made,
+    ) -> Result<(Arc<HomeBoard>, Option<String>, AtHome), Failure> {
         if let (Some(_), Some(keeper)) = (self.offline(), &self.shared.keeper) {
-            return self.save_here(keeper, made).map(|board| (board, None));
+            return self
+                .save_here(keeper, made)
+                .map(|board| (board, None, AtHome::Not));
         }
         let mut copy = self.shared.copy()?;
         let again = self.was_sent(made);
@@ -418,14 +498,15 @@ impl HomeLink {
                 if again && is_there(&copy.state, made, copy.machine(), &copy.signs) =>
             {
                 self.answered(made);
-                return Ok((copy, None));
+                return Ok((copy, None, AtHome::Whole));
             }
             Ok(changes) if changes.changes.is_empty() => {
                 // So it is with a title that came through.
-                if again || titles_again {
-                    self.answered(made);
+                if !(again || titles_again) {
+                    return Ok((copy, None, AtHome::Not));
                 }
-                return Ok((copy, None));
+                self.answered(made);
+                return Ok((copy, None, AtHome::Whole));
             }
             Err(why) => return Err(not_said(why)),
             Ok(changes) => changes,
@@ -454,7 +535,13 @@ impl HomeLink {
             // Refused is refused also the next time, and what was sent before may still be there.
             Err(_) => {}
         }
-        saved
+        saved.map(|(board, note, is_whole)| {
+            let at_home = match is_whole {
+                true => AtHome::Whole,
+                false => AtHome::InPart,
+            };
+            (board, note, at_home)
+        })
     }
 
     /// Why there is no link, unless there is one, or Home itself said no.
@@ -606,7 +693,7 @@ impl HomeLink {
             title: Some(place.name().to_string()),
             new: false,
         });
-        let (board, _) = self.shared.change(&Changes {
+        let (board, ..) = self.shared.change(&Changes {
             agent: None,
             expect: Default::default(),
             changes: vec![checkout],
@@ -618,12 +705,29 @@ impl HomeLink {
 
     /// Take back what was done last, as the board shows it here. Only for a device of the owner's.
     /// After [`Failure::Unanswered`] it can be asked for again: nothing else is taken back for it.
-    pub fn undo(&self) -> Result<(Arc<HomeBoard>, String), Failure> {
+    /// The entry of the history that this took back comes with it, if it did.
+    pub fn undo(&self) -> Result<(Arc<HomeBoard>, String, Option<String>), Failure> {
+        self.take_back(None)
+    }
+
+    /// The same for the entry `only`, and for no other one.
+    pub fn undo_only(&self, only: &str) -> Result<(Arc<HomeBoard>, String), Failure> {
+        let (board, note, _) = self.take_back(Some(only))?;
+        Ok((board, note))
+    }
+
+    fn take_back(
+        &self,
+        only: Option<&str>,
+    ) -> Result<(Arc<HomeBoard>, String, Option<String>), Failure> {
         if self.offline().is_some() && self.shared.keeper.is_some() {
             return Err(needs_home("undo"));
         }
+        // One that was asked for before is nothing to whoever wants another one.
         let asked = self.shared.lock().undoing.clone();
+        let asked = asked.filter(|asked| only.is_none_or(|only| only == asked));
         let board = match &asked {
+            None if only.is_some() => self.fresh()?,
             None => self.shared.copy()?,
             Some(entry) => {
                 let board = self.fresh()?;
@@ -631,11 +735,7 @@ impl HomeLink {
                 let is_it = |undo: &UndoView| undo.entry == *entry;
                 let there = board.undo.iter().any(is_it);
                 if there && !board.undo.last().is_some_and(is_it) {
-                    return Err(Failure::Refused {
-                        code: UNDO_CHANGED.into(),
-                        message: "something else was done on the board meanwhile; look again"
-                            .into(),
-                    });
+                    return Err(overtaken());
                 }
                 if !there {
                     // What it was for may also have changed since, which ends an undo too.
@@ -643,14 +743,14 @@ impl HomeLink {
                         "nothing more undone: {} did that undo, or its task changed since",
                         self.name()
                     );
-                    return Ok((board, note));
+                    return Ok((board, note, asked));
                 }
                 board
             }
         };
         if board.you.role != Role::Owner {
             return Err(Failure::Refused {
-                code: "role-refused".into(),
+                code: ROLE_REFUSED.into(),
                 message: format!(
                     "undo works on {}, or on a device of the owner's",
                     self.name()
@@ -658,9 +758,12 @@ impl HomeLink {
             });
         }
         let last = board.undo.last().ok_or_else(|| Failure::Refused {
-            code: "nothing-to-undo".into(),
+            code: NOTHING_TO_UNDO.into(),
             message: "nothing to undo".into(),
         })?;
+        if only.is_some_and(|only| only != last.entry) {
+            return Err(overtaken());
+        }
         let mut what = last.what.clone();
         what.dedup();
         let of = last.tasks.iter().filter_map(|id| board.state.get(*id));
@@ -687,7 +790,7 @@ impl HomeLink {
             }
             _ => {}
         }
-        undone.map(|(board, _)| (board, note))
+        undone.map(|(board, ..)| (board, note, Some(last.entry.clone())))
     }
 }
 
@@ -1019,8 +1122,9 @@ impl Shared {
         Ok(self.take(board))
     }
 
-    /// Make `changes` at Home. The board with them, and what they moved on.
-    fn change(&self, changes: &Changes) -> Result<(Arc<HomeBoard>, Option<String>), Failure> {
+    /// Make `changes` at Home. The board with them, what they moved on, and whether that board is the
+    /// one Home has with them. Else it is the last copy with the tasks that came back.
+    fn change(&self, changes: &Changes) -> Result<(Arc<HomeBoard>, Option<String>, bool), Failure> {
         let asked = Instant::now();
         let client = self.open()?;
         let done: Changed = client
@@ -1039,14 +1143,14 @@ impl Shared {
         } = done;
         // It is saved. Whether the whole board comes as well only says how much of it shows now.
         let left = self.pace.at_once.saturating_sub(asked.elapsed());
-        let board = match self.fetch(Some(board.version), left) {
-            Ok(board) => board,
+        let (board, is_whole) = match self.fetch(Some(board.version), left) {
+            Ok(board) => (board, true),
             Err(_) => {
                 let copy = self.copy()?;
-                self.take(copy.with_tasks(tasks))
+                (self.take(copy.with_tasks(tasks)), false)
             }
         };
-        Ok((board, note))
+        Ok((board, note, is_whole))
     }
 
     /// Make `board` the newest copy.
