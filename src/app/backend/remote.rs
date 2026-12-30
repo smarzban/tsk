@@ -161,12 +161,11 @@ impl RemoteBoardBackend {
         self.link.kept_stamp()
     }
 
-    /// Why nothing shows in the place of this board, for its one row there. `held` is what was said
-    /// against it before, as long as that holds.
-    pub(in crate::app) fn why_closed_here(&self, held: Option<&Failure>) -> String {
+    /// Why nothing shows in the place of this board, for its one row there.
+    pub(in crate::app) fn why_closed_here(&self) -> String {
         let said = self.link.latest().err();
         let said = said.filter(|failure| !failure.may_pass());
-        let why = match said.as_ref().or(held) {
+        let why = match said {
             // It is there, and said so.
             Some(said) => terminal_text(said.message()),
             None => unreachable(self.link.name(), self.link.failed().as_ref()),

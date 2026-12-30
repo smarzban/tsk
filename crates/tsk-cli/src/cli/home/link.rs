@@ -164,6 +164,11 @@ impl State {
     fn is_offline(&self) -> bool {
         self.open.is_none() && self.tried && self.away().may_pass()
     }
+
+    /// Whether only a new link can bring the board: this one was let go, or Home said no.
+    fn is_done_with(&self) -> bool {
+        self.open.is_none() || self.failed.as_ref().is_some_and(Failure::closes_the_board)
+    }
 }
 
 /// Hears that the board changed, and gets it.
@@ -789,12 +794,12 @@ impl Shared {
                 break;
             }
             // Makes good for news whose board could not be had, or that never came.
-            let looked = self.look(&client, LOOK_TIMEOUT);
-            if looked.as_ref().is_err_and(Failure::may_pass) {
-                break;
+            match self.look(&client, LOOK_TIMEOUT) {
+                Ok(now) => drop(self.fetch(Some(now), FETCH)),
+                Err(why) if why.may_pass() => break,
+                Err(refused) => self.failed(refused),
             }
-            let fetched = looked.and_then(|now| self.fetch(Some(now), FETCH));
-            if let Err(Failure::Away(_)) = fetched {
+            if self.lock().is_done_with() {
                 break;
             }
         }
@@ -896,14 +901,20 @@ impl Shared {
         }
     }
 
-    /// The link did not open, or brings no board, and why.
+    /// The link did not open, or brings no board, and why. What holds the board closed stays until a
+    /// link opens: whatever is in the way after that would bring back the board that is kept here.
     fn failed(&self, failure: Failure) {
         let failure = match &self.keeper {
             Some(keeper) => keeper.heard(failure),
             None => failure,
         };
         let mut state = self.lock();
-        if state.failed.as_ref() != Some(&failure) {
+        let held = state.failed.as_ref();
+        let is_held = held.is_some_and(Failure::holds_the_board_closed);
+        if is_held && !failure.holds_the_board_closed() {
+            return;
+        }
+        if held != Some(&failure) {
             state.failed = Some(failure);
             state.moved(WorkerEvent::EnvLink);
         }
@@ -964,11 +975,17 @@ impl Shared {
             Err(refused) => {
                 // The copy here may be an old one until the next board comes.
                 self.failed(refused.clone());
+                if refused.closes_the_board() {
+                    self.let_go(&client);
+                }
                 Err(refused)
             }
             Ok(board) => {
                 let mut state = self.lock();
-                if state.failed.take().is_some() {
+                let failed = state.failed.as_ref();
+                // It may be the copy from before a refusal that came meanwhile.
+                if failed.is_some_and(|failed| !failed.holds_the_board_closed()) {
+                    state.failed = None;
                     state.moved(WorkerEvent::EnvLink);
                 }
                 Ok(board)
@@ -1294,6 +1311,137 @@ mod tests {
         });
         eventually("it is sent", || laptop.at_home().len() == 2);
         eventually("nothing is told", || link.standing().is_none());
+        assert_eq!(laptop.way.dialled(), 1);
+    }
+
+    fn code_of(link: &HomeLink) -> Option<String> {
+        match link.latest() {
+            Err(Failure::Refused { code, .. }) => Some(code),
+            _ => None,
+        }
+    }
+
+    /// What holds the board closed does so until a link opens. Nobody has to look in between.
+    #[test]
+    fn nothing_that_is_in_the_way_later_ends_a_refusal_that_holds() {
+        let refused = |code: &str| Failure::Refused {
+            code: code.into(),
+            message: format!("it says {code}"),
+        };
+        let laptop = Laptop::new();
+        let link = laptop.link();
+        for code in ["protocol-mismatch", "wrong-home", "not-let-in"] {
+            laptop.way.go_away();
+            eventually("the kept board shows", || {
+                !link.opened_within(Duration::ZERO) && link.latest().is_ok()
+            });
+            link.shared.failed(refused(code));
+            for later in [
+                Failure::Away("no route to host".into()),
+                Failure::Unanswered("it is slow".into()),
+                refused("store-error"),
+                refused("busy"),
+                refused("redirected"),
+                Failure::Away("no route to host".into()),
+            ] {
+                link.shared.failed(later.clone());
+                assert_eq!(code_of(&link).as_deref(), Some(code), "{later:?}");
+            }
+            // One that holds as well is news.
+            link.shared.failed(refused("home-changed"));
+            assert_eq!(code_of(&link).as_deref(), Some("home-changed"));
+            laptop.way.come_back();
+            eventually("it is let in", || link.latest().is_ok());
+            assert!(link.opened_within(WAIT));
+        }
+
+        // What a network in between says ends with it.
+        laptop.way.go_away();
+        eventually("the kept board shows", || {
+            !link.opened_within(Duration::ZERO) && link.latest().is_ok()
+        });
+        link.shared.failed(refused("redirected"));
+        assert_eq!(code_of(&link).as_deref(), Some("redirected"));
+        link.shared.failed(Failure::Away("no route to host".into()));
+        assert_eq!(titles(&link.latest().expect("kept").state), ["the first"]);
+    }
+
+    /// An open link says it too: as it is asked which board there is, and for the board itself.
+    #[test]
+    fn an_open_link_that_is_refused_is_let_go() {
+        for method in ["watch", "board"] {
+            for code in ["protocol-mismatch", "wrong-home"] {
+                let laptop = Laptop::new();
+                let link = laptop.link();
+                assert!(link.latest().is_ok());
+                laptop.way.refuse_all(method, code);
+                // The board is only asked for when there is another one.
+                laptop.retitle("another");
+                eventually("it is refused", || code_of(&link).as_deref() == Some(code));
+                eventually("the link goes", || !link.opened_within(Duration::ZERO));
+                laptop.way.go_away();
+                laptop.way.refuse_no_more();
+                let asked = Instant::now();
+                while asked.elapsed() < RETRY_FIRST * 2 {
+                    assert_eq!(code_of(&link).as_deref(), Some(code), "{method}");
+                    thread::sleep(Duration::from_millis(5));
+                }
+                laptop.way.come_back();
+                eventually("it is let in", || link.latest().is_ok());
+                assert_eq!(titles(&link.latest().expect("a board").state), ["another"]);
+            }
+        }
+    }
+
+    /// Nor does that wait for the next look: the board that Home told of is asked for at once.
+    #[test]
+    fn a_link_goes_as_soon_as_the_board_is_refused() {
+        let laptop = Laptop::new();
+        let never_looks = Pace {
+            look_every: Duration::from_secs(600),
+            ..PACE
+        };
+        let way = laptop.way.way(laptop.own.clone());
+        let link = HomeLink::with(way, "box", never_looks, Some(laptop.keeper()));
+        assert!(link.opened_within(WAIT));
+        laptop.way.refuse_all("board", "wrong-home");
+        laptop.retitle("another");
+        eventually("the link goes", || !link.opened_within(Duration::ZERO));
+        assert_eq!(code_of(&link).as_deref(), Some("wrong-home"));
+    }
+
+    /// Two may ask at once. The copy that is here does for the one, and says nothing against what the
+    /// other was told: only a new link does.
+    #[test]
+    fn the_copy_that_is_here_ends_no_refusal() {
+        let laptop = Laptop::new();
+        let link = laptop.link();
+        let copy = link.latest().expect("a board");
+        link.shared.failed(Failure::Refused {
+            code: "wrong-home".into(),
+            message: "another Home".into(),
+        });
+        let again = link.shared.fetch(Some(copy.version.clone()), FETCH);
+        assert_eq!(
+            again.map(|board| board.version.clone()).ok(),
+            Some(copy.version.clone())
+        );
+        assert_eq!(code_of(&link).as_deref(), Some("wrong-home"));
+        eventually("it is let in again", || link.latest().is_ok());
+        assert_eq!(laptop.way.dialled(), 2);
+    }
+
+    /// A store that cannot be read right now is told, and costs no link.
+    #[test]
+    fn a_home_that_is_busy_as_it_is_looked_at_keeps_its_link() {
+        let laptop = Laptop::new();
+        let link = laptop.link();
+        laptop.way.refuse_all("watch", "store-error");
+        eventually("it is told", || {
+            code_of(&link).as_deref() == Some("store-error")
+        });
+        laptop.way.refuse_no_more();
+        eventually("it is over", || link.latest().is_ok());
         assert_eq!(laptop.way.dialled(), 1);
     }
 

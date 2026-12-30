@@ -76,9 +76,6 @@ struct Seat {
     entry: Option<Entry>,
     /// What there was when no board was found, and when: looking reads files.
     looked: Option<(BoardStamp, bool, Instant)>,
-    /// What Home said against showing its board. That holds until it lets this device in again: being
-    /// out of reach after that must not bring back what is kept here.
-    held: Option<Failure>,
 }
 
 impl Seat {
@@ -89,7 +86,7 @@ impl Seat {
             routed,
         } = opening;
         let backend = backend.beside_others();
-        let (domain, model) = (DomainState::new(), closed_model(&home, &backend, None));
+        let (domain, model) = (DomainState::new(), closed_model(&home, &backend));
         let session = BoardSession::in_hub(hub, backend, domain, model, false, env, area);
         let mut seat = Self {
             home,
@@ -98,7 +95,6 @@ impl Seat {
             is_open: false,
             entry: None,
             looked: None,
-            held: None,
         };
         seat.open();
         seat
@@ -115,11 +111,8 @@ impl Seat {
             return;
         }
         self.looked = Some((stamp, is_opening, Instant::now()));
-        self.hear_refusal();
-        let store = &self.session.store;
-        let board = store.latest().ok();
-        let Some(domain) = board.filter(|_| self.held.is_none() || store.is_linked()) else {
-            let why = why_closed(&self.home, store, self.held.as_ref());
+        let Ok(domain) = store.latest() else {
+            let why = why_closed(&self.home, store);
             self.session.model.set_home_closed(&why);
             return;
         };
@@ -140,23 +133,13 @@ impl Seat {
         }
         self.session.begin_anew(domain, model);
         self.is_open = true;
-        self.held = None;
-    }
-
-    /// Note what was said against the board, if that is to hold.
-    fn hear_refusal(&mut self) {
-        let said = self.session.store.refusal();
-        if let Some(said) = said.filter(Failure::holds_the_board_closed) {
-            self.held = Some(said);
-        }
     }
 
     /// Show nothing of the board any more, whatever is open on it. What somebody typed there and did
     /// not save is theirs: that alone stays, by itself.
     fn close(&mut self) {
-        self.hear_refusal();
         let typed = self.session.model.typed_text();
-        let mut model = closed_model(&self.home, &self.session.store, self.held.as_ref());
+        let mut model = closed_model(&self.home, &self.session.store);
         model.keep_typed_text(typed);
         self.session.begin_anew(DomainState::new(), model);
         self.is_open = false;
@@ -205,21 +188,17 @@ impl Seat {
     }
 }
 
-fn why_closed(home: &HomeSlot, backend: &RemoteBoardBackend, held: Option<&Failure>) -> String {
+fn why_closed(home: &HomeSlot, backend: &RemoteBoardBackend) -> String {
     match backend.is_opening() {
         true => format!("opening the board on {}…", home.name),
-        false => backend.why_closed_here(held),
+        false => backend.why_closed_here(),
     }
 }
 
 /// What shows where there is no board: how to get to another one.
-fn closed_model(
-    home: &HomeSlot,
-    backend: &RemoteBoardBackend,
-    held: Option<&Failure>,
-) -> BoardModel {
+fn closed_model(home: &HomeSlot, backend: &RemoteBoardBackend) -> BoardModel {
     let mut model = BoardModel::from_domain(&DomainState::new(), None);
-    model.set_home_closed(&why_closed(home, backend, held));
+    model.set_home_closed(&why_closed(home, backend));
     model
 }
 
