@@ -3,7 +3,7 @@
 //! behind it. No task, name or directory of one ever gets to another.
 //!
 //! A Home without a board to show has a seat all the same, which says why. Its board opens there as
-//! soon as there is one, and it closes again once its Home lets this device in no more.
+//! soon as there is one, and closes at once when its Home says no: only what somebody typed stays.
 
 use std::io::{self, Write};
 use std::rc::Rc;
@@ -52,11 +52,20 @@ pub(in crate::app) fn begin(root: &ClientRoot, boards: Boards) -> Vec<Opening> {
     boards.homes.into_iter().map(begin).collect()
 }
 
-/// How often a Home without a board is looked at while nothing changed: a file may have been in use.
+/// How often the files of a Home are looked at while nothing else changed: one may have been in use,
+/// and another command may settle what waits.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
 /// What an entry of the switcher was made from. While that is the same, so is the entry.
 type Seen = (BoardStamp, bool, bool);
+
+/// An entry of the switcher, with what is kept here as it was made, and when that was looked at.
+struct Entry {
+    seen: Seen,
+    kept: u64,
+    at: Instant,
+    shown: HomeEntry,
+}
 
 struct Seat {
     home: HomeSlot,
@@ -64,9 +73,12 @@ struct Seat {
     session: BoardSession<RemoteBoardBackend>,
     /// Its board shows. Else there is only why not.
     is_open: bool,
-    seen: Option<(Seen, HomeEntry)>,
+    entry: Option<Entry>,
     /// What there was when no board was found, and when: looking reads files.
     looked: Option<(BoardStamp, bool, Instant)>,
+    /// What Home said against showing its board. That holds until it lets this device in again: being
+    /// out of reach after that must not bring back what is kept here.
+    held: Option<Failure>,
 }
 
 impl Seat {
@@ -76,15 +88,17 @@ impl Seat {
             backend,
             routed,
         } = opening;
-        let (domain, model) = (DomainState::new(), closed_model(&home, &backend));
+        let backend = backend.beside_others();
+        let (domain, model) = (DomainState::new(), closed_model(&home, &backend, None));
         let session = BoardSession::in_hub(hub, backend, domain, model, false, env, area);
         let mut seat = Self {
             home,
             routed,
             session,
             is_open: false,
-            seen: None,
+            entry: None,
             looked: None,
+            held: None,
         };
         seat.open();
         seat
@@ -101,13 +115,16 @@ impl Seat {
             return;
         }
         self.looked = Some((stamp, is_opening, Instant::now()));
-        let Ok(domain) = store.latest() else {
-            let why = why_closed(&self.home, &self.session.store);
+        self.hear_refusal();
+        let store = &self.session.store;
+        let board = store.latest().ok();
+        let Some(domain) = board.filter(|_| self.held.is_none() || store.is_linked()) else {
+            let why = why_closed(&self.home, store, self.held.as_ref());
             self.session.model.set_home_closed(&why);
             return;
         };
-        // A card over an empty board has nothing that would be lost, but it is not taken away under
-        // the hands of whoever reads it.
+        // A card over an empty board is not taken away under the hands of whoever reads it. It may be
+        // the only place of a text that was typed.
         if self.session.model.input_mode() != BoardInputMode::Normal {
             self.looked = None;
             return;
@@ -123,20 +140,34 @@ impl Seat {
         }
         self.session.begin_anew(domain, model);
         self.is_open = true;
+        self.held = None;
     }
 
-    /// Show nothing of the board any more.
+    /// Note what was said against the board, if that is to hold.
+    fn hear_refusal(&mut self) {
+        let said = self.session.store.refusal();
+        if let Some(said) = said.filter(Failure::holds_the_board_closed) {
+            self.held = Some(said);
+        }
+    }
+
+    /// Show nothing of the board any more, whatever is open on it. What somebody typed there and did
+    /// not save is theirs: that alone stays, by itself.
     fn close(&mut self) {
-        let model = closed_model(&self.home, &self.session.store);
+        self.hear_refusal();
+        let typed = self.session.model.typed_text();
+        let mut model = closed_model(&self.home, &self.session.store, self.held.as_ref());
+        model.keep_typed_text(typed);
         self.session.begin_anew(DomainState::new(), model);
         self.is_open = false;
+        self.looked = None;
     }
 
-    /// Keep up with the Home. Whatever is half done here stays where it is.
+    /// Keep up with the Home.
     fn follow(&mut self, is_shown: bool) {
         if !self.is_open {
             self.open();
-        } else if self.session.store.has_ended() && !self.session.has_unsaved_work() {
+        } else if self.session.store.refusal().is_some() {
             self.close();
         } else if !is_shown {
             self.session.follow();
@@ -146,33 +177,49 @@ impl Seat {
     fn entry(&mut self) -> HomeEntry {
         let backend = &self.session.store;
         let seen = (backend.stamp(), backend.is_opening(), self.is_open);
-        if let Some((before, entry)) = &self.seen {
-            if *before == seen {
-                return entry.clone();
+        let last = self.entry.as_mut().filter(|last| last.seen == seen);
+        if let Some(last) = &last {
+            if last.at.elapsed() < LOOK_AGAIN {
+                return last.shown.clone();
             }
         }
-        let entry = HomeEntry {
+        // Before what it stands for is read: a change in between is then seen the next time.
+        let (kept, at) = (backend.kept_stamp(), Instant::now());
+        if let Some(last) = last.filter(|last| last.kept == kept) {
+            last.at = at;
+            return last.shown.clone();
+        }
+        let shown = HomeEntry {
             slot: self.home.slot,
             name: self.home.name.to_string(),
             status: backend.status(self.is_open),
             waiting: backend.waiting(),
         };
-        self.seen = Some((seen, entry.clone()));
-        entry
+        self.entry = Some(Entry {
+            seen,
+            kept,
+            at,
+            shown: shown.clone(),
+        });
+        shown
     }
 }
 
-fn why_closed(home: &HomeSlot, backend: &RemoteBoardBackend) -> String {
+fn why_closed(home: &HomeSlot, backend: &RemoteBoardBackend, held: Option<&Failure>) -> String {
     match backend.is_opening() {
         true => format!("opening the board on {}…", home.name),
-        false => backend.why_closed(),
+        false => backend.why_closed_here(held),
     }
 }
 
 /// What shows where there is no board: how to get to another one.
-fn closed_model(home: &HomeSlot, backend: &RemoteBoardBackend) -> BoardModel {
+fn closed_model(
+    home: &HomeSlot,
+    backend: &RemoteBoardBackend,
+    held: Option<&Failure>,
+) -> BoardModel {
     let mut model = BoardModel::from_domain(&DomainState::new(), None);
-    model.set_home_closed(&why_closed(home, backend));
+    model.set_home_closed(&why_closed(home, backend, held));
     model
 }
 
@@ -302,13 +349,6 @@ impl HomeShell {
         let is_it = |seat: &&Seat| seat.home.name.as_str() == name;
         let seat = self.seats.iter().find(is_it).expect("a Home");
         seat.session.store.owner_name().and_then(|name| name.0)
-    }
-
-    /// Whether the Home that is called `name` lets this device in no more.
-    pub(in crate::app) fn has_ended(&self, name: &str) -> bool {
-        let is_it = |seat: &&Seat| seat.home.name.as_str() == name;
-        let seat = self.seats.iter().find(is_it).expect("a Home");
-        seat.session.store.has_ended()
     }
 
     /// What the Home that shows is called.

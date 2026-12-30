@@ -14,6 +14,7 @@ use super::super::commands::CommandSurface;
 use super::super::launch_card::LaunchPrompt;
 use super::super::project_title::ProjectTitleEdit;
 use super::super::sync_card::SyncPrompt;
+use super::super::typed_card::TypedCard;
 use super::chrome_state::DeleteNotice;
 use super::{
     BoardForm, BoardInputMode, CleanupPrompt, DispatchPrompt, ListPickerState, ProjectPickerState,
@@ -64,6 +65,7 @@ pub(in crate::ui::board) struct SaveRecoveryState {
 pub(in crate::ui::board) enum ActiveModal {
     LaunchCard(LaunchPrompt),
     Sync(SyncPrompt),
+    Typed(TypedCard),
     Cleanup(CleanupPrompt),
     Dispatch(DispatchPrompt),
     BlockCard(BlockCard),
@@ -181,7 +183,7 @@ impl ActiveSurface {
 /// 1. Help override
 /// 2. Palette override
 /// 3. Save recovery (separate layer above `modal`)
-/// 4. Active modal (`LaunchCard | Sync | Cleanup | Dispatch | BlockCard`)
+/// 4. Active modal (`LaunchCard | Sync | Typed | Cleanup | Dispatch | BlockCard`)
 /// 5. Inline project title editor (either inside `ProjectPicker` or standalone)
 /// 6. `ProjectPicker` modal
 /// 7. Base surface (`TaskPage` reads as `Normal` when board column is focused)
@@ -210,6 +212,7 @@ impl UiState {
         match self.modal.as_ref() {
             Some(ActiveModal::LaunchCard(_)) => return BoardInputMode::LaunchCard,
             Some(ActiveModal::Sync(_)) => return BoardInputMode::SyncCard,
+            Some(ActiveModal::Typed(_)) => return BoardInputMode::TypedCard,
             Some(ActiveModal::Cleanup(prompt)) => {
                 return if prompt.can_clean_any() {
                     BoardInputMode::CleanupConfirm
@@ -251,6 +254,7 @@ impl UiState {
         match self.modal.as_ref() {
             Some(ActiveModal::LaunchCard(_)) => BoardPopup::LaunchCard,
             Some(ActiveModal::Sync(_)) => BoardPopup::SyncCard,
+            Some(ActiveModal::Typed(_)) => BoardPopup::TypedCard,
             Some(ActiveModal::Cleanup(_)) => BoardPopup::CleanupConfirm,
             Some(ActiveModal::Dispatch(_)) => BoardPopup::DispatchConfirm,
             Some(ActiveModal::BlockCard(_)) => BoardPopup::BlockCard,

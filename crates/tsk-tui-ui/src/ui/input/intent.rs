@@ -479,6 +479,10 @@ pub enum BoardIntent {
     SyncKeepHome,
     /// Sync card: decide later.
     CloseSyncCard,
+    /// Copy what was typed on a board that closed.
+    CopyTyped,
+    /// Discard what was typed on a board that closed.
+    DiscardTyped,
     /// Launch card: unarchive the archived project the default pointed at.
     LaunchUnarchive,
     /// Launch card: keep the project archived; quick-add goes to the desk this session.

@@ -1157,6 +1157,8 @@ impl BoardModel {
             if let Some(target) = picker.base_target.as_mut() {
                 target.selection_pending = false;
             }
+            // The list may have become shorter under the cursor.
+            picker.selected = picker.selected.min(len.saturating_sub(1));
             for _ in 0..len {
                 picker.selected = if forward {
                     (picker.selected + 1) % len

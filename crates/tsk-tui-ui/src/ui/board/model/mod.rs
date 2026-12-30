@@ -63,7 +63,7 @@ pub(super) use self::form::{BoardForm, TaskEditSave};
 pub(super) use self::gesture::MouseGestureState;
 use self::homes::Homes;
 pub use self::homes::{HomeEntry, HomeStatus};
-pub(super) use self::navigation::{BoardLocation, DIRTY_TASK_SWITCH_REFUSAL};
+pub(super) use self::navigation::{BoardLocation, DIRTY_TASK_SWITCH_REFUSAL, TYPED_TEXT_REFUSAL};
 pub use self::navigation::{FilterTab, ProjectsView};
 pub(super) use self::project_picker::ProjectPickerState;
 pub use self::project_picker::{project_option_label, PickerTab, ProjectScopeOption};
@@ -123,6 +123,8 @@ pub enum BoardInputMode {
     LaunchCard,
     /// The sync card owns input: a change that Home did not take awaits a choice.
     SyncCard,
+    /// What was typed on a board that closed owns input, until it is copied and discarded.
+    TypedCard,
     /// A cursor-pinned clean worktree is awaiting y/n/Esc cleanup choice.
     CleanupConfirm,
     /// A dirty worktree can only be kept and completed, or cancelled.

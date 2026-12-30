@@ -121,6 +121,19 @@ pub(in crate::app) fn copy_task_number(
     copy_task_number_with(domain, model, id, copy_to_clipboard);
 }
 
+/// Copy all that was typed on a board that closed. The card stays: a terminal never says whether it
+/// took a copy.
+pub(in crate::app) fn copy_typed_text(model: &mut BoardModel) {
+    let Some(card) = model.typed_card() else {
+        return;
+    };
+    let message = match copy_to_clipboard(&card.text.plain()) {
+        true => "copy sent",
+        false => "copy failed",
+    };
+    model.set_ephemeral_message(message.to_string(), Duration::from_secs(2));
+}
+
 pub(in crate::app) fn copy_task_number_with(
     domain: &DomainState,
     model: &mut BoardModel,

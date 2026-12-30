@@ -12,6 +12,7 @@ use super::super::model::{
 };
 use super::super::selector::OptionCard;
 use super::super::sync_card::SyncPrompt;
+use super::super::typed_card::TypedCard;
 
 pub(super) fn home_dir() -> Option<String> {
     std::env::var("HOME").ok().filter(|home| !home.is_empty())
@@ -534,6 +535,36 @@ pub(super) fn sync_overlay<'a>(prompt: &SyncPrompt) -> QueueOverlay<'a> {
         lines,
         scroll: prompt.scroll,
         follow: prompt.follow,
+    }
+}
+
+/// The card of what was typed on a board that closed. It scrolls, so all of the text is there.
+pub(super) fn typed_overlay<'a>(card: &TypedCard) -> QueueOverlay<'a> {
+    let mut lines = vec![
+        CleanupCardLine::Text("The board closed before this was saved.".into()),
+        CleanupCardLine::Blank,
+    ];
+    for (field, text) in card.text.parts() {
+        for (at, line) in text.split('\n').enumerate() {
+            lines.push(CleanupCardLine::Field {
+                label: if at == 0 { field.into() } else { String::new() },
+                value: crate::ui::terminal_text(line),
+            });
+        }
+    }
+    lines.push(CleanupCardLine::Blank);
+    lines.push(CleanupCardLine::Text("c copies all of it".into()));
+    lines.push(CleanupCardLine::Esc("esc discard the text".into()));
+    QueueOverlay::CleanupConfirm {
+        title: CleanupTitle {
+            full: "Not saved".into(),
+            short: "Not saved".into(),
+            bare: "Not saved".into(),
+            question: String::new(),
+        },
+        lines,
+        scroll: card.scroll,
+        follow: false,
     }
 }
 

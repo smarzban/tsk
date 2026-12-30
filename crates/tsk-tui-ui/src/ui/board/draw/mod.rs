@@ -26,7 +26,9 @@ use super::model::{
     project_option_label, BoardForm, BoardInputMode, BoardModel, PickerTab, ProjectsView,
 };
 
-use self::cards_vm::{block_card_overlay, home_dir, launch_overlay, row_reply_paint, sync_overlay};
+use self::cards_vm::{
+    block_card_overlay, home_dir, launch_overlay, row_reply_paint, sync_overlay, typed_overlay,
+};
 pub(crate) use self::cards_vm::{cleanup_overlay, cleanup_run_overlay, dispatch_overlay};
 use self::task_page_vm::build_task_page_overlay;
 pub use self::verbs::board_verb_items;
@@ -186,6 +188,9 @@ impl OverlayPayloads {
                         Some(count) => format!("{}  {count}", option.label),
                         None => option.label,
                     };
+                    if let super::model::ListPickerValue::Home(slot) = option.value {
+                        row.push_str(&model.home_standing(slot));
+                    }
                     // The tabbed filter pickers mark the choice the board applies.
                     if active == Some(index) {
                         row.push_str("  \u{2713}");
@@ -356,6 +361,9 @@ impl OverlayPayloads {
         }
         if let Some(prompt) = model.sync_card() {
             return Some(sync_overlay(prompt));
+        }
+        if let Some(card) = model.typed_card() {
+            return Some(typed_overlay(card));
         }
         if model.input_mode() == BoardInputMode::ListPicker {
             if let Some(title) = model.after_picker_title() {

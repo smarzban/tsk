@@ -45,7 +45,7 @@ Status, edit, delete, and archive keys take `ctrl`. Bare letters move, open, and
 | Pick a project | `p` |
 | Filter by thread, project, or assignee | `t` |
 | Choose a view on the Projects view | `v` |
-| Switch to the board of [another Home](/docs/board/#switch-home), when this machine has several | `shift+H` |
+| Switch to the board of [another Home](/docs/board/#switch-home), when this machine has several. Also on a task page | `shift+H` |
 | Search the board | `/` |
 | Command palette | `:` |
 | All keys | `?` |
@@ -105,6 +105,7 @@ A decision card asks before a start or a cleanup. [What each card does](/docs/di
 | Start a marked set | `y` start and launch every listed task |
 | Cleanup: done with a live dispatch | `m` merge and tidy up · `y` tidy up · `n` complete only |
 | Archived project at launch | `y` restore · `n` keep archived |
+| Not saved: text you typed on a board that [closed](/docs/board/#switch-home) | `c` copy all of it · `Esc` discard it |
 | Sync: a change Home did not take, from the palette | `m` keep mine or try again · `h` drop the change · `c` decide later |
 
 | Action | Key |

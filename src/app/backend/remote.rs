@@ -15,8 +15,8 @@ use crate::cli::home::route::{Guard, Routed};
 use crate::cli::home::sync::{About, Choice, Standing, Waiting};
 use crate::cli::home::{name_of, Failure, HomeBoard};
 use crate::context::InvocationSnapshot;
-use crate::domain::{DomainState, EnvId, Present, TaskScope};
-use crate::homes::{ClientRoot, HomeSlot, ResolvedHome};
+use crate::domain::{DomainState, EnvId, Present, ProvenanceOrigin, TaskScope};
+use crate::homes::{ClientRoot, HomeName, HomeSlot, ResolvedHome};
 use crate::scope::remote_project_key;
 use crate::store::StoreError;
 use crate::text::terminal_text;
@@ -41,6 +41,10 @@ pub struct RemoteBoardBackend {
     guard: Option<Guard>,
     /// What the owner goes by there, by the last board that came.
     owner: RefCell<OwnerName>,
+    /// What it is called here, where somebody named it.
+    named: Option<String>,
+    /// The pane it was opened from may be about another Home, as long as this one has no place there.
+    of_several: bool,
 }
 
 /// A Home whose files here cannot be read, and why. Nobody is called.
@@ -67,6 +71,15 @@ impl RemoteBoardBackend {
         Self::new(link, home_dir, credentials.machine(), None)
             .with_settings_in(machine_dir.clone())
             .guarded_by(guard)
+            .called(home.name.as_ref())
+    }
+
+    /// The same, of a Home that is called `name` here, if somebody named it.
+    pub(in crate::app) fn called(self, name: Option<&HomeName>) -> Self {
+        Self {
+            named: name.map(ToString::to_string),
+            ..self
+        }
     }
 
     /// The place of a Home in `root` that has no board here, as its files cannot be read.
@@ -113,20 +126,26 @@ impl RemoteBoardBackend {
         !self.link.tried()
     }
 
-    /// Whether Home lets this device in no more.
-    pub(in crate::app) fn has_ended(&self) -> bool {
-        self.link.latest().err().is_some_and(|why| why.is_the_end())
+    /// What was said against showing this board, if anything was. Being out of reach is nothing of the
+    /// kind.
+    pub(in crate::app) fn refusal(&self) -> Option<Failure> {
+        self.link.latest().err().filter(Failure::closes_the_board)
+    }
+
+    /// Whether there is a link, and the board came over it.
+    pub(in crate::app) fn is_linked(&self) -> bool {
+        self.link.opened_within(Duration::ZERO)
     }
 
     /// How this board is doing, for whoever may switch to it. `is_open`: it shows.
     pub(in crate::app) fn status(&self, is_open: bool) -> HomeStatus {
-        if !is_open || self.has_ended() {
+        if !is_open {
             return match self.is_opening() {
                 true => HomeStatus::Opening,
                 false => HomeStatus::Closed,
             };
         }
-        match self.link.opened_within(Duration::ZERO) {
+        match self.is_linked() {
             true => HomeStatus::Online,
             false => HomeStatus::Offline,
         }
@@ -135,6 +154,28 @@ impl RemoteBoardBackend {
     /// How many changes wait here to be sent.
     pub(in crate::app) fn waiting(&self) -> usize {
         self.link.waiting()
+    }
+
+    /// Moves with what waits here, also while there is a link or a Home that said no.
+    pub(in crate::app) fn kept_stamp(&self) -> u64 {
+        self.link.kept_stamp()
+    }
+
+    /// Why nothing shows in the place of this board, for its one row there. `held` is what was said
+    /// against it before, as long as that holds.
+    pub(in crate::app) fn why_closed_here(&self, held: Option<&Failure>) -> String {
+        let said = self.link.latest().err();
+        let said = said.filter(|failure| !failure.may_pass());
+        let why = match said.as_ref().or(held) {
+            // It is there, and said so.
+            Some(said) => terminal_text(said.message()),
+            None => unreachable(self.link.name(), self.link.failed().as_ref()),
+        };
+        match self.link.waiting() {
+            0 => why,
+            // First, as a long reason leaves no room behind it.
+            waiting => format!("{} · {why}", still_here(waiting)),
+        }
     }
 
     /// Why there is no board to show.
@@ -167,6 +208,17 @@ impl RemoteBoardBackend {
             place,
             guard: None,
             owner: RefCell::default(),
+            named: None,
+            of_several: false,
+        }
+    }
+
+    /// The same, for a board that opens without anybody having said that the pane is about it: what is
+    /// selected there may be of another Home.
+    pub(in crate::app) fn beside_others(self) -> Self {
+        Self {
+            of_several: true,
+            ..self
         }
     }
 
@@ -231,6 +283,10 @@ impl BoardBackend for RemoteBoardBackend {
 
     fn owner_name(&self) -> Option<OwnerName> {
         Some(self.owner.borrow().clone())
+    }
+
+    fn home_name(&self) -> Option<&str> {
+        self.named.as_deref()
     }
 
     fn stamp(&self) -> BoardStamp {
@@ -303,6 +359,10 @@ impl BoardBackend for RemoteBoardBackend {
             None => TaskScope::Global,
         };
         snapshot.this_repo = project.map(PathBuf::from);
+        if self.of_several && self.place.is_none() {
+            snapshot.title_prefill = None;
+            snapshot.provenance = ProvenanceOrigin::Capture;
+        }
         snapshot
     }
 

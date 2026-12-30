@@ -708,6 +708,27 @@ fn keys_md_sync_card_row_matches_the_card() {
     assert_eq!(press(KeyCode::Esc), Some(BoardIntent::CloseSyncCard));
 }
 
+/// The card of a text that was typed on a board that closed has the keys that its row names, and none
+/// that discards the text by chance.
+#[test]
+fn keys_md_not_saved_row_matches_the_card() {
+    let doc = read_doc("keys.md");
+    let rows = table_after(&doc, "### Decision cards");
+    let row = rows.iter().find(|row| row[0].starts_with("Not saved:"));
+    let options = &row.expect("a row for the card")[1];
+    assert_eq!(options, "`c` copy all of it · `Esc` discard it");
+    let press = |code| {
+        let key = KeyEvent::new(code, KeyModifiers::NONE);
+        map_key(BoardInputMode::TypedCard, key)
+    };
+    assert_eq!(press(KeyCode::Char('c')), Some(BoardIntent::CopyTyped));
+    assert_eq!(press(KeyCode::Esc), Some(BoardIntent::DiscardTyped));
+    for letter in ('a'..='z').filter(|letter| *letter != 'c') {
+        assert_eq!(press(KeyCode::Char(letter)), None, "`{letter}`");
+    }
+    assert_eq!(press(KeyCode::Enter), None);
+}
+
 /// The part of `doc` under `heading`, up to the next heading of the same or a higher level.
 fn section<'a>(doc: &'a str, heading: &str) -> &'a str {
     let start = doc

@@ -15,6 +15,7 @@ mod project_title;
 mod selector;
 mod snapshot;
 mod sync_card;
+mod typed_card;
 mod view_cache;
 
 pub use apply::{
@@ -45,3 +46,4 @@ pub use model::{
 };
 pub use selector::{CardChoice, CardOption, OptionCard, OptionSelector, CARD_ENTER_GUARD};
 pub use sync_card::{SyncChoice, SyncPart, SyncPrompt, SyncTask, SyncTrouble};
+pub use typed_card::{TypedCard, TypedText};

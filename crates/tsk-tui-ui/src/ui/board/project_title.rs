@@ -23,6 +23,8 @@ pub(crate) struct ProjectTitleEdit {
     /// The project's stored path.
     pub(crate) path: String,
     pub(crate) buffer: EditBuffer,
+    /// What the project was called as the edit began.
+    pub(super) seed: String,
     /// The title the last `Enter` saved, waiting for the confirmed save to close the editor.
     pub(super) pending: Option<Option<String>>,
     /// The palette opened the picker for this edit: close it with the editor.
@@ -94,6 +96,7 @@ impl BoardModel {
         self.ui.set_project_title_edit(ProjectTitleEdit {
             path,
             buffer: seeded_draft(&prefill),
+            seed: prefill,
             pending: None,
             close_picker: opened_picker,
         });

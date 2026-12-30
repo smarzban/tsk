@@ -6,9 +6,15 @@ use uuid::Uuid;
 
 use super::filter_pickers::{ListPickerOption, ListPickerState};
 use super::state::PickerReturn;
-use super::{BoardModel, FilterTab, ListPickerKind, ListPickerValue, DIRTY_TASK_SWITCH_REFUSAL};
+use super::{
+    BoardModel, FilterTab, ListPickerKind, ListPickerValue, DIRTY_TASK_SWITCH_REFUSAL,
+    TYPED_TEXT_REFUSAL,
+};
 
 use crate::ui::terminal_text;
+
+/// How long the board says that a card has to be answered first.
+const REFUSAL_TTL: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// How the board of a Home is doing here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,17 +50,13 @@ impl HomeEntry {
         }
     }
 
-    /// Its row in the switcher.
-    fn row(&self) -> String {
-        let mut row = format!(
-            "{} · {}",
-            terminal_text(&self.name),
-            self.trouble().unwrap_or("online")
-        );
+    /// How it is doing, for its row in the switcher. That changes at any time, so nobody searches it.
+    fn standing(&self) -> String {
+        let mut standing = format!(" · {}", self.trouble().unwrap_or("online"));
         if self.waiting > 0 {
-            row.push_str(&format!(" · {} waiting", self.waiting));
+            standing.push_str(&format!(" · {} waiting", self.waiting));
         }
-        row
+        standing
     }
 }
 
@@ -80,14 +82,35 @@ impl BoardModel {
         }
         self.homes.entries = entries.to_vec();
         self.homes.shown = shown;
-        let options = self.home_options();
-        if let Some(picker) = self.ui.picker_state_mut() {
-            if picker.kind == ListPickerKind::Home {
-                picker.active = active(&options, shown);
-                picker.options = options;
-            }
+        if self.list_picker_kind() == Some(ListPickerKind::Home) {
+            self.refresh_home_picker();
         }
         self.request_repaint();
+    }
+
+    /// The Homes changed under the open switcher: the cursor stays on the one it was on.
+    fn refresh_home_picker(&mut self) {
+        let was_on = self.selected_list_picker_option();
+        let was_on = was_on.map(|(_, option)| option.value);
+        let options = self.home_options();
+        let active = active(&options, self.homes.shown);
+        if let Some(picker) = self.ui.picker_state_mut() {
+            picker.active = active;
+            picker.options = options;
+        }
+        let visible = self.visible_list_picker_options();
+        let mut visible = visible.iter();
+        let still = visible.position(|(_, option)| Some(&option.value) == was_on.as_ref());
+        if let Some(picker) = self.ui.picker_state_mut() {
+            picker.selected = still.unwrap_or(0);
+        }
+    }
+
+    /// What the Home that shows is called, where there are several.
+    pub fn home_name(&self) -> Option<String> {
+        let shown = |entry: &&HomeEntry| entry.slot == self.homes.shown;
+        let entry = self.homes.entries.iter().find(shown)?;
+        self.has_several_homes().then(|| terminal_text(&entry.name))
     }
 
     /// This is only the place of a board that is not open, and `why`, which has the status row from now
@@ -130,10 +153,14 @@ impl BoardModel {
     pub fn refuse_home_switch(&mut self) -> bool {
         let why = if self.ui.recovery.is_some() {
             "the last save failed · retry or cancel it first"
+        } else if self.typed_card().is_some() {
+            TYPED_TEXT_REFUSAL
         } else if self.has_unsaved_work() {
             DIRTY_TASK_SWITCH_REFUSAL
         } else if self.is_asking() {
-            "answer the open card first"
+            // The card has the keys, and none of them takes this down.
+            self.set_ephemeral_message("answer the open card first", REFUSAL_TTL);
+            return true;
         } else {
             return false;
         };
@@ -186,9 +213,16 @@ impl BoardModel {
         }
     }
 
+    /// What the switcher says of the Home in `slot`, behind its name.
+    pub(in crate::ui::board) fn home_standing(&self, slot: Uuid) -> String {
+        let mut entries = self.homes.entries.iter();
+        let entry = entries.find(|entry| entry.slot == slot);
+        entry.map(HomeEntry::standing).unwrap_or_default()
+    }
+
     fn home_options(&self) -> Vec<ListPickerOption> {
         let option = |entry: &HomeEntry| ListPickerOption {
-            label: entry.row(),
+            label: terminal_text(&entry.name),
             count: None,
             value: ListPickerValue::Home(entry.slot),
         };
@@ -228,6 +262,96 @@ mod tests {
         apply_intent(domain, model, intent, None).expect("applied");
     }
 
+    /// The rows of the open switcher, as they are painted.
+    fn rows(model: &BoardModel) -> Vec<String> {
+        let options = model.visible_list_picker_options().into_iter();
+        let row = |option: ListPickerOption| match option.value {
+            ListPickerValue::Home(slot) => option.label + &model.home_standing(slot),
+            other => panic!("{other:?} is no Home"),
+        };
+        options.map(|(_, option)| row(option)).collect()
+    }
+
+    fn typed(domain: &mut DomainState, model: &mut BoardModel, text: &str) {
+        for letter in text.chars() {
+            act(domain, model, BoardIntent::ListPickerQueryInsert(letter));
+        }
+    }
+
+    /// How a Home is doing changes at any time. A search is for names, so the row under the cursor is
+    /// the same Home whatever happens to any of them.
+    #[test]
+    fn a_search_finds_names_and_the_cursor_stays_on_its_home() {
+        let mut entries = [
+            entry(1, "work", HomeStatus::Online, 0),
+            entry(2, "offshore", HomeStatus::Offline, 2),
+            entry(3, "office", HomeStatus::Opening, 0),
+        ];
+        let (mut domain, mut model) = board(&entries);
+        act(&mut domain, &mut model, BoardIntent::OpenHomePicker);
+        for word in ["online", "waiting", "\u{b7}"] {
+            typed(&mut domain, &mut model, word);
+            assert_eq!(rows(&model), Vec::<String>::new(), "{word}");
+            for _ in word.chars() {
+                act(
+                    &mut domain,
+                    &mut model,
+                    BoardIntent::ListPickerQueryBackspace,
+                );
+            }
+        }
+        typed(&mut domain, &mut model, "off");
+        act(&mut domain, &mut model, BoardIntent::ListPickerNext);
+        for (work, offshore, office) in [
+            (HomeStatus::Offline, HomeStatus::Online, HomeStatus::Closed),
+            (HomeStatus::Closed, HomeStatus::Offline, HomeStatus::Offline),
+            (HomeStatus::Online, HomeStatus::Online, HomeStatus::Online),
+        ] {
+            (entries[0].status, entries[1].status, entries[2].status) = (work, offshore, office);
+            model.set_homes(&entries, Uuid::from_u128(1));
+            assert_eq!(rows(&model).len(), 2, "{:?}", rows(&model));
+        }
+        // Even when they change places.
+        entries.swap(1, 2);
+        model.set_homes(&entries, Uuid::from_u128(1));
+        assert_eq!(model.list_picker_selected(), 0);
+        act(&mut domain, &mut model, BoardIntent::ConfirmListPicker);
+        assert_eq!(model.take_chosen_home(), Some(Uuid::from_u128(3)));
+    }
+
+    #[test]
+    fn a_list_that_became_shorter_under_the_cursor_is_still_walked() {
+        let entries = [
+            entry(1, "work", HomeStatus::Online, 0),
+            entry(2, "personal", HomeStatus::Online, 0),
+            entry(3, "club", HomeStatus::Online, 0),
+        ];
+        for up in [true, false] {
+            let (mut domain, mut model) = board(&entries);
+            act(&mut domain, &mut model, BoardIntent::OpenHomePicker);
+            act(&mut domain, &mut model, BoardIntent::ListPickerPrev);
+            assert_eq!(model.list_picker_selected(), 2);
+            // The one under the cursor is gone.
+            model.set_homes(&entries[..2], Uuid::from_u128(1));
+            assert!(model.list_picker_selected() < 2);
+            // And whatever else may leave the cursor behind the end.
+            model.ui.picker_state_mut().expect("open").selected = 7;
+            act(
+                &mut domain,
+                &mut model,
+                match up {
+                    true => BoardIntent::ListPickerPrev,
+                    false => BoardIntent::ListPickerNext,
+                },
+            );
+            assert!(model.list_picker_selected() < 2);
+            assert!(model.selected_list_picker_option().is_some());
+            // With nothing to walk nothing happens.
+            typed(&mut domain, &mut model, "nobody");
+            act(&mut domain, &mut model, BoardIntent::ListPickerPrev);
+        }
+    }
+
     #[test]
     fn with_one_home_nothing_offers_another() {
         for entries in [&[][..], &[entry(1, "work", HomeStatus::Offline, 2)]] {
@@ -250,10 +374,6 @@ mod tests {
         let (mut domain, mut model) = board(&entries);
         assert_eq!(model.home_chip().as_deref(), Some("work"));
         act(&mut domain, &mut model, BoardIntent::OpenHomePicker);
-        let rows = |model: &BoardModel| -> Vec<String> {
-            let options = model.visible_list_picker_options().into_iter();
-            options.map(|(_, option)| option.label).collect()
-        };
         assert_eq!(
             rows(&model),
             [

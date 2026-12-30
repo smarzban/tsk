@@ -22,7 +22,9 @@ use super::list::{
     pinned_head, sticky_header_at, ListRow,
 };
 use super::overlays::paint_overlay;
-use super::primitives::{bound_line, clear_area, paint_bounded_line, paint_paragraph, put_line};
+use super::primitives::{
+    bound_line, clear_area, paint_bounded_line, paint_paragraph, put_line, put_line_at,
+};
 use super::projects_index::paint_rule_row;
 use super::row::FrameLinks;
 use super::task_page::{
@@ -220,6 +222,22 @@ pub fn task_header_title_room(width: usize, glyph_w: usize, id_w: usize, state_w
         .saturating_sub(lead)
         .saturating_sub(1)
         .saturating_sub(state_w)
+}
+
+/// The Home of a page that covers the header, at the right of the row above its title.
+fn paint_page_home(
+    frame: &mut Frame<'_>,
+    surface: Rect,
+    width: u16,
+    label: &str,
+    hits: &mut QueueHitMap,
+) {
+    let label = present_line(&format!(" {label} \u{25be} "), usize::from(width));
+    let label_w = u16::try_from(display_width(&label)).unwrap_or(width);
+    let area = Rect::new(width.saturating_sub(label_w), 0, label_w, 1);
+    let line = Line::from(Span::styled(label, style_dim()));
+    put_line_at(frame, surface, area, &line);
+    hits.push(QueueHitTarget::NavHome, area);
 }
 
 /// Two-row header of the wide task column: `● T12 title … started · tsk` on the selector
@@ -708,6 +726,11 @@ fn draw_queue_frame_impl(
     }
 
     paint_overlay(frame, &model.overlay, geo, surface, &mut hits);
+    // A page has no header, and whose board it is of has to be seen all the same: what is approved
+    // or saved there goes to that Home alone. The row above the title is empty anyway.
+    if let (true, Some(home)) = (page_active, model.nav.home.as_ref()) {
+        paint_page_home(frame, surface, width, &home.label, &mut hits);
+    }
     hits.translate_and_clip(surface);
 
     (hits, painted_list_scroll)

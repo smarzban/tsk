@@ -101,9 +101,9 @@ Press `e` to choose where the selected task or the marked set runs. The first ch
 
 ## Switch Home
 
-On a machine with [several Homes](/docs/environments/#several-homes), one board window holds the board of each Home. The header names the Home that shows.
+On a machine with [several Homes](/docs/environments/#several-homes), one board window holds the board of each Home. The header names the Home that shows, and so does an open task page.
 
-1. Press `shift+H`, click the Home in the header, or choose **switch Home…** in the palette.
+1. Press `shift+H` on the board or a task page, click the Home in the header, or choose **switch Home…** in the palette.
 2. Pick a Home with `↑` / `↓`, or type part of its name.
 3. Press `Enter`.
 
@@ -117,7 +117,9 @@ On a machine with [several Homes](/docs/environments/#several-homes), one board 
 
 - Each Home keeps its own tab, selection, search, filters, and open task page while another one shows.
 - Your name and the agents you can assign are those of the Home that shows.
-- A closed board opens by itself once its Home answers. A Home that [removed this device](/docs/environments/#remove-a-device) shows nothing of its board.
+- A closed board opens by itself once its Home answers.
+- A Home that [removed this device](/docs/environments/#remove-a-device), or refuses it for another reason, closes its board at once. Text you typed and did not save stays on a card: `c` copies it, `Esc` discards it.
+- Text selected in a pane fills the title of a new task only on the board of the Home that has that directory.
 - An unsaved draft, a failed save, or an open card holds the switch. Quitting checks the board of every Home.
 - With one Home there is nothing to switch, and `shift+H` does nothing.
 
@@ -441,7 +443,7 @@ A task list has focus unless the Projects view or a task page does:
 - **Set assignee**, **set environment**, **set waiting on…**, **set base**, and **set after** act on the marked set when there is one. **Set waiting on…** needs an open block or review on every targeted task.
 - **Set status: started** dispatches an assigned task and also moves `review` and `done` tasks to `started` (reopening `done` without launching).
 - **Set status: blocked** and **set status: review** always set that status rather than toggling back to `ready`.
-- **Approve launch** signs the launch of a task on [another machine](/docs/dispatch/#approve-a-launch) at once, without a question.
+- **Approve launch** signs the launch of a task on [another machine](/docs/dispatch/#approve-a-launch) at once, without a question. With several Homes it names the one it signs for: **approve launch for work**.
 - **Settle sync conflict…** opens the [sync card](/docs/keys/#decision-cards) on a [change Home did not take](/docs/environments/#settle-a-conflict).
 - **Dispatch again** clears the marks and [relaunches](/docs/dispatch/#relaunch) the cursor task. It is not offered for a task assigned to you or a person.
 

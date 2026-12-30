@@ -431,14 +431,21 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - Which seat shows first says nothing of who hears of the directory (`route::boards`). A seat has it only with a claim
   of its own, or when `--home` or the directory itself led to it. In a repository that no Home has, all of them are at their desk.
 - A Home without a board to show has a closed seat: an empty model that takes no draft
-  (`BoardModel::set_home_closed`), so its board can take that place at any time. A Home that ended the pairing closes
-  its seat, but not under a draft or a failed save.
+  (`BoardModel::set_home_closed`), so its board can take that place at any time.
+- A Home that says no closes its seat at once, whatever is open on it (`Failure::closes_the_board`, for a code that nobody
+  knows too). Only a file, a queue or a length in the way does not. What somebody typed is kept by itself
+  (`BoardModel::typed_text`): of a field that the board had filled in, only what was typed into it. A new place for typed text belongs there.
+- A seat that was refused stays closed until its Home lets the device in, also when nobody answers after that (`Seat::held`).
+  Else the kept board would come back with the end of the network. Only what a network in between can say ends with it. It is in memory only.
+- The pane that a board was opened from may be about another Home. Its selected text is a title only for a seat with that
+  directory, and for a quick capture, which is of that text.
+- The switcher searches names alone. How a Home is doing changes under the cursor, which stays on its Home.
 - The shell never waits for a Home once it is on the screen. All links open at once, and each has `OPEN_PATIENCE` before its
   kept copy shows.
 - An open board asks once more before it tells of its directory (`Guard`), and the picker compares the slot
   and the id of what it showed: names and claims change while they are open.
 - `approve` and `sync resolve` need a Home that somebody named (`Needs::Said`). On a board it is the one whose name
-  the header shows, and it signs with the key in that seat's `home_dir`. Each Home has its own
+  the header or the page shows, the palette and the answer say it too, and it signs with the key in that seat's `home_dir`. Each Home has its own
   `owner-key.json`, and the text that is signed begins with the Home and its id: the digest of one is
   never that of another.
 - `--all-homes` runs one session for each Home, and none is told of another or of where the command was

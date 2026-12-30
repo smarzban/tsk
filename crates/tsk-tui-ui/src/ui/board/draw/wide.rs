@@ -141,7 +141,15 @@ pub(super) fn draw_wide_board(
             .map(|task| (form, task))
     });
     let header_identifier = header_task.and_then(|(_, task)| task.board_identifier());
-    let header_state = header_task.map(|(form, task)| task_header_state(model, form, task));
+    // The page alone has no list beside it whose header would say whose board this is.
+    let of_home = model.home_chip().filter(|_| responsive.board.width == 0);
+    let header_state = header_task.map(|(form, task)| {
+        let state = task_header_state(model, form, task);
+        match &of_home {
+            Some(home) => format!("{state} · {home}"),
+            None => state,
+        }
+    });
     let editing_title = task_focus && model.input_mode() == BoardInputMode::EditTitle;
     let header_title: Option<(String, Option<u16>)> = header_task.map(|(form, task)| {
         if editing_title {

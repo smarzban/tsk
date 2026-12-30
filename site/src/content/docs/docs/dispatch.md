@@ -230,7 +230,7 @@ An approval is your signature on one thing, for one machine, once. An agent cann
 | On Home | Start it on Home. That signs it. For a task that starts by itself later, run `tsk approve T12` |
 | On an `owner` device | Run `tsk approve T12` on that device, then start the task on Home |
 
-The task page's footer says `needs approval` or `approved` after the machine's name. You can sign from the board or from the command line:
+The task page's footer says `needs approval` or `approved` after the machine's name. You can sign from the board or from the command line. With [several Homes](/docs/environments/#several-homes), the palette says **approve launch for work**: it signs for the Home that shows.
 
 | | Palette **approve launch** | `tsk approve T12` |
 | --- | --- | --- |

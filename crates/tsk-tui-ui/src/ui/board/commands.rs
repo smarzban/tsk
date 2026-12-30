@@ -123,7 +123,12 @@ impl BoardModel {
             let unapproved =
                 |id: Uuid| self.snapshot.placement().launch_approved(id) == Some(false);
             if self.marks_under_palette() == 0 && self.selected_id().is_some_and(unapproved) {
-                commands.push(command("approve launch", BoardIntent::ApproveLaunch));
+                // It is signed for one Home alone, so where there are several it says for which.
+                let label = match self.home_name() {
+                    Some(home) => format!("approve launch for {home}"),
+                    None => "approve launch".to_string(),
+                };
+                commands.push(command(label, BoardIntent::ApproveLaunch));
             }
             // Who an open block or review waits on: offered while a target has one. A marked
             // set with a task that has none still refuses as a whole.

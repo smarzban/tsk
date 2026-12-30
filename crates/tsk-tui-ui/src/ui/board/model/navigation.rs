@@ -16,6 +16,10 @@ use super::*;
 pub(in crate::ui::board) const DIRTY_TASK_SWITCH_REFUSAL: &str =
     "save or cancel edits before switching tasks";
 
+/// Said while the text of a board that closed waits on its card: it is nowhere else.
+pub(in crate::ui::board) const TYPED_TEXT_REFUSAL: &str =
+    "this text is not saved · c copies it, esc discards it";
+
 /// Session-only board location: the three persistent destinations plus the read-only
 /// archived focus. Tab digits never shift meaning; slot 2 carries the selected project.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -406,7 +410,10 @@ impl BoardModel {
         if !self.has_unsaved_work() {
             return false;
         }
-        self.set_message(DIRTY_TASK_SWITCH_REFUSAL);
+        self.set_message(match self.typed_card() {
+            Some(_) => TYPED_TEXT_REFUSAL,
+            None => DIRTY_TASK_SWITCH_REFUSAL,
+        });
         true
     }
 
@@ -423,6 +430,7 @@ impl BoardModel {
             || self.ui.row_reply().is_some()
             || self.quick_add_save.is_some()
             || self.task_edit_save.is_some()
+            || self.typed_card().is_some()
         {
             return true;
         }

@@ -63,6 +63,11 @@ pub trait BoardBackend {
         None
     }
 
+    /// What the Home of this board is called on this machine, where somebody gave it a name.
+    fn home_name(&self) -> Option<&str> {
+        None
+    }
+
     /// Moves whenever [`Self::latest`] may answer differently.
     fn stamp(&self) -> BoardStamp;
 

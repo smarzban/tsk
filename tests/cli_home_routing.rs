@@ -96,18 +96,7 @@ impl Routes {
 
     /// `tsk` with `args` on a terminal of the laptop, in `directory`.
     fn on_a_terminal(&self, directory: &str, args: &[&str], more: &[(&str, &str)]) -> Session {
-        let there = self.world().0.join("laptop");
-        let (home, state) = (there.join("home"), there.join("state"));
-        std::fs::create_dir_all(&home).expect("home");
-        let path = format!("{}:/usr/bin:/bin", self.world().0.join("bin").display());
-        let mut envs: Vec<(&str, &OsStr)> = vec![
-            ("HOME", home.as_os_str()),
-            ("TSK_STATE_DIR", state.as_os_str()),
-            ("PATH", path.as_ref()),
-        ];
-        envs.extend(more.iter().map(|(name, value)| (*name, OsStr::new(*value))));
-        let root = scratch_root("routing");
-        Session::spawn(root, directory.as_ref(), args, &envs, 30, 100)
+        on_a_terminal(self.world(), directory, args, more)
     }
 
     /// The scope of the task at `machine` that is called `title`.
@@ -119,6 +108,27 @@ impl Routes {
             .scope
             .clone()
     }
+}
+
+/// `tsk` with `args` on a terminal of the laptop in `world`, in `directory`.
+fn on_a_terminal(world: &World, directory: &str, args: &[&str], more: &[(&str, &str)]) -> Session {
+    let there = world.0.join("laptop");
+    let (home, state) = (there.join("home"), there.join("state"));
+    std::fs::create_dir_all(&home).expect("home");
+    let path = format!("{}:/usr/bin:/bin", world.0.join("bin").display());
+    let mut envs: Vec<(&str, &OsStr)> = vec![
+        ("HOME", home.as_os_str()),
+        ("TSK_STATE_DIR", state.as_os_str()),
+        ("PATH", path.as_ref()),
+    ];
+    envs.extend(more.iter().map(|(name, value)| (*name, OsStr::new(*value))));
+    let root = scratch_root("routing");
+    Session::spawn(root, directory.as_ref(), args, &envs, 30, 100)
+}
+
+fn quit(mut board: Session) {
+    board.send(b"\x11");
+    assert!(board.wait_exit(WAIT).success());
 }
 
 /// Each step of the order, first with neither Home in reach, by what `tsk join` left here alone.
@@ -738,4 +748,154 @@ fn a_machine_that_joined_none_takes_no_home() {
     }
     two.refused(&["list", "--all-homes"], "not-joined");
     assert_eq!(tree(&two.state()), before);
+}
+
+/// `work` was named for a repository that nobody had, and is told of it with the first task there. By
+/// then `personal` has it, by another terminal.
+#[test]
+fn an_open_board_does_not_tell_of_a_repository_that_another_home_got_meanwhile() {
+    let routes = Routes::new();
+    let canary = routes.canary.as_str();
+    routes.listen();
+    let mut board = routes.on_a_terminal(canary, &["--home", "work"], &[]);
+    board.output_until("canary");
+    routes.ok(canary, &["add", "--home", "personal", "-t", "first there"]);
+    board.send(b"+");
+    board.output_until("add to");
+    board.send(b"lost\r");
+    // The reason begins with the directory, which is longer than the row.
+    board.output_until("save failed: ");
+    board.send(b"c");
+    board.output_until("add to canary");
+    board.send(b"\x1b");
+    board.output_until(": commands");
+    quit(board);
+    let heard = routes.world().words_to("office");
+    assert!(heard.contains("\"method\""), "it is on the line");
+    for word in [canary, "acme/canary", "lost"] {
+        assert!(!heard.contains(word), "{word}: {heard}");
+    }
+    assert!(!routes.two.titles("office").contains(&"lost".to_string()));
+    assert!(routes.world().words_to("board").contains(canary));
+}
+
+/// What is selected in a pane of one Home is a title for that one alone. A person who says for which
+/// Home a quick capture is, or who has only one, gets it there.
+#[test]
+fn a_selection_is_offered_only_where_the_pane_belongs() {
+    let routes = Routes::new();
+    let ledger = routes.ledger.as_str();
+    let pane = json!({ "focused_pane_cwd": ledger, "selected_text": "canary audit" }).to_string();
+    let pane = ("HERDR_PLUGIN_CONTEXT_JSON", &*pane);
+    routes.listen();
+    let mut board = routes.on_a_terminal(ledger, &[], &[pane]);
+    board.output_until("close the books");
+    board.send(b"+");
+    board.output_until("canary audit");
+    board.send(b"\x1b");
+    board.output_until(": commands");
+    board.send(b"Hpersonal\r");
+    board.output_until("at home");
+    board.send(b"+");
+    let line = board.output_until("add to desk");
+    assert!(!line.contains("canary"), "{line}");
+    board.send(b"buy milk\r");
+    let saved = |title: &str| routes.two.titles("board").contains(&title.to_string());
+    eventually("saved", || saved("buy milk"));
+    quit(board);
+    // Nor on that board alone, where the directory is the other one's.
+    let alone = [pane, ("TSK_HOME", "personal")];
+    let mut board = routes.on_a_terminal(ledger, &[], &alone);
+    board.output_until("a project of work");
+    board.send(b"+");
+    board.output_until("add to");
+    board.send(b"feed the cat\r");
+    eventually("saved", || saved("feed the cat"));
+    quit(board);
+    assert!(!routes.world().words_to("board").contains("canary"));
+
+    let capture = ["capture", "--home", "personal"];
+    let mut capture = routes.on_a_terminal(ledger, &capture, &[pane]);
+    capture.output_until("canary audit");
+    capture.send(b"\x1b");
+    assert!(capture.wait_exit(WAIT).success());
+
+    let one = Two::joined();
+    let world = &one.homes.0;
+    let garden = world.repository("laptop", "garden", None);
+    let mut board = on_a_terminal(world, &garden, &[], &[pane]);
+    board.output_until("add task");
+    board.send(b"+");
+    board.output_until("canary audit");
+    board.send(b"\x1b");
+    board.output_until(": commands");
+    quit(board);
+}
+
+/// Its file here cannot be read, and its copy could be. The other Home is as it was.
+#[test]
+fn a_home_whose_file_is_damaged_shows_why_and_nothing_of_its_copy() {
+    let routes = Routes::new();
+    let outside = routes.outside();
+    let slot = routes.two.slot("personal");
+    assert!(std::fs::read_to_string(slot.join("mirror.json"))
+        .expect("a copy")
+        .contains("at home"));
+    std::fs::write(slot.join("home.json"), "{ \"version\": 1, ").expect("damage");
+    let mut board = routes.on_a_terminal(&outside, &["--home", "personal"], &[]);
+    let mut shown = board.output_until("no board to show here");
+    board.send(b"H");
+    shown.push_str(&board.output_until("personal \u{b7} closed"));
+    board.send(b"work\r");
+    shown.push_str(&board.output_until("at work"));
+    assert!(shown.contains("home.json is malformed"), "{shown}");
+    assert!(!shown.contains("at home"), "{shown}");
+    board.send(b"+");
+    board.output_until("add to desk");
+    board.send(b"still here\r");
+    eventually("saved", || {
+        let titles = routes.two.titles("office");
+        titles.contains(&"still here".to_string())
+    });
+    quit(board);
+    assert_eq!(routes.two.titles("board"), ["at home"]);
+}
+
+/// Every Home is one, or none: that board opens as it always does. `TSK_HOME` is a fence for one too.
+#[test]
+fn all_homes_of_a_machine_with_one_or_none_are_that_board() {
+    let none = Two::new();
+    none.ok(&["add", "-t", "mine", "--desk"]);
+    let world = &none.homes.0;
+    let outside = world.0.join("laptop/home");
+    let outside = outside.to_str().expect("utf-8");
+    let mut board = on_a_terminal(world, outside, &["--home", "all"], &[]);
+    board.output_until("mine");
+    quit(board);
+
+    let one = Two::joined();
+    let world = &one.homes.0;
+    let outside = world.0.join("laptop/home");
+    let outside = outside.to_str().expect("utf-8");
+    let shows = |args: &[&str]| {
+        let mut board = on_a_terminal(world, outside, args, &[]);
+        let shown = board.output_until("at home");
+        assert!(!shown.contains('\u{25be}') || !shown.contains("personal"));
+        quit(board);
+    };
+    shows(&["--home", "all"]);
+    one.ok(&["home", "name", "work"]);
+    shows(&["--home=all"]);
+    for (pin, told) in [
+        ("work", "TSK_HOME is work"),
+        ("wo\u{1b}]0;rk", "TSK_HOME is wo"),
+    ] {
+        let mut command = world.ready("laptop", &["--home", "all"]);
+        command.current_dir(outside).env("TSK_HOME", pin);
+        let refused = command.stdin(Stdio::null()).output().expect("run tsk");
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        let said = text(&refused.stderr);
+        assert!(said.contains(told) && !said.contains('\u{1b}'), "{said:?}");
+    }
+    one.no_store_here();
 }

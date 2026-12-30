@@ -103,6 +103,8 @@ pub(crate) struct ReplyEditor {
     pub(crate) review: bool,
     /// The empty draft's hint: `reply…`, or `feedback to @claude…`.
     pub(crate) placeholder: String,
+    /// What the draft was filled in with: an option of the block, or the reply it rewrites.
+    pub(crate) seed: String,
 }
 
 impl ReplyEditor {
@@ -126,6 +128,7 @@ impl ReplyEditor {
             width: Cell::new(0),
             review,
             placeholder,
+            seed: prefill.to_string(),
         }
     }
 }
@@ -216,6 +219,8 @@ pub struct BlockCard {
     pub(crate) next: EditBuffer,
     pub(crate) field: BlockCardField,
     pub(crate) refusal: Option<String>,
+    /// The card as it was filled in from the block it edits.
+    pub(crate) before: Option<Box<BlockCard>>,
 }
 
 impl BlockCard {
@@ -235,6 +240,7 @@ impl BlockCard {
             next: seeded_draft(""),
             field: BlockCardField::Why,
             refusal: None,
+            before: None,
         }
     }
 
@@ -260,7 +266,7 @@ impl BlockCard {
         } else {
             Self::new(vec![task.id])
         };
-        Self {
+        let card = Self {
             edit: Some(task.id),
             block: block.map(Block::key),
             why: text(block.and_then(|block| block.why.as_ref())),
@@ -282,6 +288,10 @@ impl BlockCard {
             ),
             next: text(block.and_then(|block| block.next.as_ref())),
             ..base
+        };
+        Self {
+            before: Some(Box::new(card.clone())),
+            ..card
         }
     }
 

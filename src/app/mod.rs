@@ -227,6 +227,10 @@ fn run_capture(state_dir: PathBuf) -> Result<(), Box<dyn Error>> {
 fn run_elsewhere(mut routed: Routed, quick_capture: bool) -> Result<(), Box<dyn Error>> {
     crate::scope::with_projects_elsewhere(true, || {
         let mut board = backend::open_elsewhere(&mut routed)?;
+        // A quick capture is of what is selected, and somebody said for which Home. A board is not.
+        if !quick_capture && routed.withheld.is_some() {
+            board.backend = board.backend.beside_others();
+        }
         let mut model = bootstrap::model_elsewhere(&board, !quick_capture);
         if let Some(why) = routed.withheld_from_board() {
             model.set_message(crate::ui::terminal_text(&why));

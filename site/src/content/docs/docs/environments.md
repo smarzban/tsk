@@ -163,7 +163,7 @@ tsk serve revoke laptop
 ```
 
 - Home stops answering the device at once, open boards included.
-- The device closes its own copy of the board the next time it reaches Home and is told `revoked`. While it stays offline before that, the copy can still be read.
+- The device closes its own copy of the board the next time it reaches Home and is told `revoked`. With [several Homes](#several-homes), an open board closes then too. While it stays offline before that, the copy can still be read.
 - Once told, it refuses with `revoked`, also while Home is out of reach. Pair it again with `tsk join <address> --replace` and a new code.
 - Its tasks stay on the board. Tasks that ran there keep saying so.
 - After [`tsk restore`](/docs/storage/#restore) on Home, every device refuses with `board-restored`. Revoke and pair each one again.

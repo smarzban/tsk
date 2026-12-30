@@ -42,7 +42,7 @@ use crate::app::persistence::{
     refresh_before_mutation, BoardSaveContext,
 };
 use crate::app::runtime::load_baseline;
-use crate::app::selection_drag::copy_task_number;
+use crate::app::selection_drag::{copy_task_number, copy_typed_text};
 use crate::app::session;
 
 /// The real dispatch host for a board: launchers live beside the board's own store.
@@ -210,6 +210,14 @@ pub(in crate::app) fn handle_board_intent_with_host(
         }
         BoardIntent::CloseSyncCard => {
             model.take_sync_card();
+            return Ok(false);
+        }
+        BoardIntent::CopyTyped => {
+            copy_typed_text(model);
+            return Ok(false);
+        }
+        BoardIntent::DiscardTyped => {
+            model.discard_typed_text();
             return Ok(false);
         }
         _ => {}

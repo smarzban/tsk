@@ -336,6 +336,12 @@ impl HomeLink {
         self.shared.keeper.as_ref().map_or(0, Keeper::waiting)
     }
 
+    /// Moves with what is kept here, whether there is a link or not: another command may settle a
+    /// change that waits.
+    pub fn kept_stamp(&self) -> u64 {
+        self.shared.keeper.as_ref().map_or(0, Keeper::stamp)
+    }
+
     /// Have the change that [`Self::to_settle`] gave as `shown` go by `choice`, and send what waits.
     /// That may take as long as Home does, so it is done beside the event loop, and
     /// [`Self::take_settled`] says what came of it.

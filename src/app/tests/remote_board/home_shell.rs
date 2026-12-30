@@ -2,12 +2,32 @@
 
 use super::*;
 use crate::app::home_shell::{HomeShell, Opening};
+use crate::cli::home::link::{Dial, Dialed, News};
 use crate::cli::home::route::{boards, ALL};
+use crate::cli::home::Failure;
+use crate::ui::board::{SyncTask, SyncTrouble};
+
+/// What answers in the place of a Home from now on, when that is something else.
+type Instead = Arc<Mutex<Option<Failure>>>;
+
+/// The way to a Home, until something else answers there.
+struct Way<D>(D, Instead);
+
+impl<D: Dial> Dial for Way<D> {
+    fn dial(&self, news: News) -> Result<Dialed, Failure> {
+        match self.1.lock().expect("lock").clone() {
+            Some(failure) => Err(failure),
+            None => self.0.dial(news),
+        }
+    }
+}
 
 /// A laptop with the Homes `work` and `personal`.
 struct Both {
     device: PathBuf,
     homes: [(&'static str, HomeMachine, HomeCredentials); 2],
+    /// Of `personal`.
+    instead: Instead,
 }
 
 impl Drop for Both {
@@ -43,7 +63,31 @@ impl Both {
                 .join_beside(name, &home.dir, "laptop", Role::Owner, &device);
             (name, home, own)
         });
-        Self { device, homes }
+        Self {
+            device,
+            homes,
+            instead: Instead::default(),
+        }
+    }
+
+    /// End the link to `personal`, and have a refusal by `code` answer there from now on.
+    fn refuse(&self, code: &str) {
+        *self.instead.lock().expect("lock") = Some(Failure::Refused {
+            code: code.into(),
+            message: format!("it says {code}"),
+        });
+        self.home("personal").way.go_away();
+    }
+
+    /// Nothing answers at `personal` any more, and it is out of reach.
+    fn leave(&self) {
+        *self.instead.lock().expect("lock") = None;
+    }
+
+    fn slot(&self, name: &str) -> PathBuf {
+        let root = self.root();
+        let home = root.resolve(Some(name)).expect("read").expect("a Home");
+        home.home_dir
     }
 
     fn home(&self, name: &str) -> &HomeMachine {
@@ -65,11 +109,17 @@ impl Both {
             let its_own = |(name, ..): &&(&str, _, _)| *name == home.name.as_str();
             let (name, at, own) = self.homes.iter().find(its_own).expect("a Home");
             let dir = &routed.home.home_dir;
-            let link = HomeLink::keeping(at.way.way(own.clone()), name, dir, own);
+            let instead = match *name {
+                "personal" => Arc::clone(&self.instead),
+                _ => Instead::default(),
+            };
+            let way = Way(at.way.way(own.clone()), instead);
+            let link = HomeLink::keeping(way, name, dir, own);
             let guard = Guard::new(self.root(), own.home_id.clone());
             let backend = RemoteBoardBackend::new(link, dir, own.machine(), None)
                 .with_settings_in(self.device.clone())
-                .guarded_by(guard);
+                .guarded_by(guard)
+                .called(Some(&home.name));
             Opening {
                 home,
                 backend,
@@ -83,6 +133,7 @@ impl Both {
             terminal: Terminal::new(backend).expect("terminal"),
             input: enable_terminal_input_on(Vec::new(), false).expect("input"),
             events: Script::default(),
+            closed_says: None,
         }
     }
 
@@ -104,6 +155,8 @@ struct Shell {
     terminal: Terminal<NoCursorReplyBackend>,
     input: TerminalInputGuard<Vec<u8>>,
     events: Script,
+    /// A word that no frame has once the board of `personal` is closed.
+    closed_says: Option<&'static str>,
 }
 
 impl Shell {
@@ -111,6 +164,11 @@ impl Shell {
         let step = self
             .shell
             .step(&mut self.terminal, &mut self.input, &mut self.events);
+        if let Some(word) = self.closed_says {
+            let screen = self.screen();
+            let is_seen = screen.contains(word) && !self.shell.is_open("personal");
+            assert!(!is_seen, "{word} on a closed board:\n{screen}");
+        }
         step.expect("step")
     }
 
@@ -334,45 +392,255 @@ fn a_home_without_a_board_leaves_the_others_alone_and_opens_later() {
     here.until("it opens", |it| it.shell.is_open("personal"));
 }
 
-/// Its copy is still on this disk, and nobody gets to see it.
+/// What is open on a board as its Home ends that.
+#[derive(Debug, Clone, Copy)]
+enum Open {
+    /// `+` with a line in it.
+    NewTask,
+    /// The title and the notes of the task that nobody is to see, both with something added.
+    Edit,
+    /// A new task that could not be saved.
+    FailedSave,
+    /// A list over the page of that task, and nothing typed.
+    Picker,
+}
+
+/// Its copy is still on this disk, and nobody gets to see it: not behind a draft, a failed save or a
+/// list either. What somebody typed is theirs, and stays until they discard it.
 #[test]
 fn a_home_that_lets_this_machine_in_no_more_shows_nothing_of_its_board() {
+    for open in [Open::NewTask, Open::Edit, Open::FailedSave, Open::Picker] {
+        let mut state = DomainState::new();
+        let origin = ProvenanceOrigin::Manual;
+        let notes = Some("canary in the notes".to_string());
+        let made = state.create("canary", notes, TaskScope::Global, origin, None);
+        made.expect("task");
+        let mut work = DomainState::new();
+        let made = work.create("at work", None, TaskScope::Global, origin, None);
+        made.expect("task");
+        let both = Both::with(&work, &state);
+        let personal = both.home("personal");
+        let mut here = both.open(Some("personal"), None);
+        here.shows("canary");
+        here.closed_says = Some("canary");
+        match open {
+            Open::NewTask => {
+                here.press(KeyCode::Char('+'));
+                here.write("half a line");
+            }
+            Open::Edit => {
+                here.press(KeyCode::Enter);
+                here.ctrl('e');
+                here.write(" half a line");
+                here.press(KeyCode::Tab);
+                here.write(" and a note");
+                here.shows("canary in the notes and a note");
+            }
+            Open::FailedSave => {
+                here.press(KeyCode::Char('+'));
+                here.write("half a line");
+                personal.way.cut(Cut::BeforeTheSave);
+                here.press(KeyCode::Enter);
+                here.shows("save failed");
+            }
+            Open::Picker => {
+                here.press(KeyCode::Enter);
+                here.press(KeyCode::Char('@'));
+                here.shows("assignee");
+            }
+        }
+        crate::cli::serve::revoke(&personal.dir, "laptop").expect("revoked");
+        here.until("it is closed", |it| !it.shell.is_open("personal"));
+        assert!(!here.screen().contains("canary"), "{open:?}");
+        here.shows("no longer lets this machine in");
+        assert!(here.header().contains("personal · closed"), "{open:?}");
+        if !matches!(open, Open::Picker) {
+            here.shows("Not saved");
+            here.shows("half a line");
+            if matches!(open, Open::Edit) {
+                here.shows("and a note");
+            }
+            // It holds the end and the switch, like any draft, and is not taken for a save.
+            assert!(!here.quits(), "{open:?}");
+            here.shows("this text is not saved");
+            here.press(KeyCode::Char('H'));
+            assert_eq!(here.shell.shown(), "personal");
+            here.press(KeyCode::Enter);
+            here.shows("half a line");
+            here.press(KeyCode::Char('c'));
+            here.shows("copy ");
+            here.shows("half a line");
+            here.press(KeyCode::Esc);
+        }
+        here.until("nothing is left", |it| !it.screen().contains("half a"));
+        here.shows("no board to show here");
+        let session = here.shell.session("personal");
+        assert!(session.domain.tasks().is_empty() && !session.has_unsaved_work());
+        here.go_to("work");
+        here.shows("at work");
+        here.ctrl('s');
+        assert_eq!(both.home("work").status(1), HumanStatus::Started);
+        assert_eq!(personal.titles(), ["canary"], "nothing went there");
+        drop(here);
+
+        // Nor when it opens again, with the copy still there: before Home said anything, once it did,
+        // and without a network after that.
+        let slot = both.slot("personal");
+        for is_away in [false, true] {
+            assert!(slot.join("mirror.json").exists());
+            match is_away {
+                // Home alone has to say it.
+                false => std::fs::remove_file(slot.join("refusal.json")).expect("a refusal"),
+                true => personal.way.go_away(),
+            }
+            let mut here = both.begin(Some("personal"), None);
+            here.closed_says = Some("canary");
+            let asked = Instant::now();
+            here.shows("no longer lets this machine in");
+            while asked.elapsed() < Duration::from_millis(300) {
+                here.step();
+                assert!(!here.shell.is_open("personal"), "{is_away}");
+            }
+            let screen = here.switcher();
+            assert!(screen.contains("personal · closed"), "{screen}");
+        }
+    }
+}
+
+/// What answers may also be another machine, another tsk, or nobody that this one trusts. The kept
+/// board would hide that, on an open board as on one that opens.
+fn closes_when_it_is_told(code: &str, is_offline: bool) {
     let both = Both::new(&["at work"], &["canary"]);
-    let personal = both.home("personal");
     let mut here = both.open(Some("personal"), None);
     here.shows("canary");
+    here.closed_says = Some("canary");
+    if is_offline {
+        both.home("personal").way.go_away();
+        here.until("offline", |it| it.header().contains("personal · offline"));
+    }
     here.press(KeyCode::Char('+'));
     here.write("half a line");
-    crate::cli::serve::revoke(&personal.dir, "laptop").expect("revoked");
-    // What was begun is not taken away.
-    here.shows("half a line");
-    here.until("Home says so", |it| {
-        it.header().contains("closed") || {
-            it.screen().contains("half a line") && it.shell.has_ended("personal")
-        }
-    });
-    here.shows("half a line");
-    here.press(KeyCode::Esc);
+    both.refuse(code);
     here.until("it is closed", |it| !it.shell.is_open("personal"));
-    here.shows("no longer lets this machine in");
-    assert!(!here.screen().contains("canary"), "{}", here.screen());
+    here.shows(&format!("it says {code}"));
+    here.shows("half a line");
+    assert!(here.header().contains("personal · closed"), "{code}");
+    here.press(KeyCode::Esc);
     here.go_to("work");
-    here.shows("at work");
-    here.ctrl('s');
-    assert_eq!(both.home("work").status(1), HumanStatus::Started);
-    drop(here);
-
-    // Nor without a network, where the kept copy would open.
-    personal.way.go_away();
-    let mut here = both.begin(Some("personal"), None);
-    let asked = Instant::now();
-    here.shows("no longer lets this machine in");
-    while asked.elapsed() < Duration::from_secs(1) {
-        here.step();
-        assert!(!here.screen().contains("canary"), "{}", here.screen());
-    }
     let screen = here.switcher();
     assert!(screen.contains("personal · closed"), "{screen}");
+
+    // Being out of reach after that brings nothing back, unless a network in between said it.
+    both.leave();
+    here.go_to("personal");
+    if code == "redirected" {
+        here.shows("canary");
+        here.until("offline", |it| it.header().contains("personal · offline"));
+    } else {
+        let asked = Instant::now();
+        while asked.elapsed() < Duration::from_millis(1200) {
+            here.step();
+            assert!(!here.shell.is_open("personal"), "{code}");
+        }
+        here.shows(&format!("it says {code}"));
+    }
+    both.home("personal").way.come_back();
+    here.until("it is back", |it| it.header().contains("personal ▾"));
+    here.shows("canary");
+}
+
+#[test]
+fn another_protocol_closes_an_open_board() {
+    closes_when_it_is_told("protocol-mismatch", false);
+}
+
+#[test]
+fn another_home_there_closes_a_board_that_is_offline() {
+    closes_when_it_is_told("wrong-home", true);
+}
+
+#[test]
+fn a_refusal_that_nobody_knows_closes_an_open_board() {
+    closes_when_it_is_told("not-let-in", false);
+}
+
+#[test]
+fn a_network_in_between_closes_a_board_as_long_as_it_is_there() {
+    closes_when_it_is_told("redirected", true);
+}
+
+/// A store that is busy says nothing against the board, and nothing half done goes for it.
+#[test]
+fn a_home_that_cannot_read_its_store_now_keeps_its_board_open() {
+    let both = Both::new(&["at work"], &["at home"]);
+    let mut here = both.open(Some("personal"), None);
+    here.press(KeyCode::Char('+'));
+    here.write("half a line");
+    both.refuse("store-error");
+    let asked = Instant::now();
+    while asked.elapsed() < Duration::from_millis(1500) {
+        here.step();
+        assert!(here.shell.is_open("personal"), "{}", here.screen());
+    }
+    assert!(here.screen().contains("half a line"), "{}", here.screen());
+    assert!(here.shell.session("personal").model.quick_add_open());
+}
+
+/// The switcher has it from another terminal that a change waits there no more.
+#[test]
+fn a_closed_home_says_how_many_changes_wait_now() {
+    let both = Both::new(&["at work"], &["at home"]);
+    let personal = both.home("personal");
+    let mut here = both.open(Some("personal"), None);
+    personal.way.go_away();
+    here.until("offline", |it| it.header().contains("personal · offline"));
+    here.press(KeyCode::Char('+'));
+    here.write("later");
+    here.press(KeyCode::Enter);
+    crate::cli::serve::revoke(&personal.dir, "laptop").expect("revoked");
+    personal.way.come_back();
+    here.until("it is closed", |it| !it.shell.is_open("personal"));
+    here.shows("1 change waits");
+    here.go_to("work");
+    here.press(KeyCode::Char('H'));
+    here.shows("personal · closed · 1 waiting");
+
+    let link = crate::spool::Link::of(&both.homes[1].2);
+    let dropped = crate::spool::change_waiting(&both.slot("personal"), &link, |waiting| {
+        waiting.clear();
+        Ok::<_, ()>(())
+    });
+    assert_eq!(dropped.expect("written"), Some(Ok(())));
+    here.until("it is gone", |it| {
+        let screen = it.screen();
+        screen.contains("personal · closed") && !screen.contains("waiting")
+    });
+    here.press(KeyCode::Esc);
+    here.go_to("personal");
+    here.until("nor here", |it| !it.screen().contains("1 change waits"));
+}
+
+/// What is done while one is out of reach waits for it alone, and goes once it is back.
+#[test]
+fn a_change_made_offline_waits_in_the_switcher_until_it_is_sent() {
+    let both = Both::new(&["at work"], &["at home"]);
+    let personal = both.home("personal");
+    let mut here = both.open(Some("personal"), None);
+    personal.way.go_away();
+    here.until("offline", |it| it.header().contains("personal · offline"));
+    here.ctrl('s');
+    here.go_to("work");
+    here.press(KeyCode::Char('H'));
+    here.shows("personal · offline · 1 waiting");
+    here.shows("work · online");
+    assert_eq!(personal.status(1), HumanStatus::Open);
+    personal.way.come_back();
+    here.until("it is sent", |it| {
+        let screen = it.screen();
+        screen.contains("personal · online") && !screen.contains("waiting")
+    });
+    assert_eq!(personal.status(1), HumanStatus::Started);
+    assert_eq!(both.home("work").status(1), HumanStatus::Open);
 }
 
 #[test]
@@ -420,6 +688,52 @@ fn each_home_keeps_its_view_while_another_one_shows() {
     );
 }
 
+/// A filter and the place in a long list are there again, to the row.
+#[test]
+fn a_filtered_list_that_was_scrolled_is_as_it_was() {
+    let mut state = DomainState::new();
+    for at in 0..60 {
+        let origin = ProvenanceOrigin::Manual;
+        let thread = ["chores", "errands"][at % 2];
+        let title = format!("{thread} number {at:02}");
+        let made = state.create(title, None, TaskScope::Global, origin, Some(thread.into()));
+        made.expect("task");
+    }
+    let both = Both::with(&state, &DomainState::new());
+    let mut here = both.open(Some("work"), None);
+    here.press(KeyCode::Char('t'));
+    here.write("chores");
+    here.press(KeyCode::Enter);
+    for _ in 0..25 {
+        here.press(KeyCode::Down);
+    }
+    let rows = |here: &Shell| -> Vec<String> {
+        let screen = here.screen();
+        let rows = screen.lines().filter(|row| row.contains("number"));
+        rows.map(str::to_string).collect()
+    };
+    let before = (here.header(), rows(&here));
+    let model = &here.shell.session("work").model;
+    let (scroll, selected) = (model.list_scroll(), model.selected_id());
+    assert!(scroll > 0, "{}", here.screen());
+    assert!(before.1.len() > 10 && before.1.len() < 30);
+    assert!(before.1.iter().all(|row| row.contains("chores")));
+    assert!(before.0.contains("#chores"), "{}", before.0);
+
+    here.go_to("personal");
+    assert!(rows(&here).is_empty(), "{}", here.screen());
+    here.press(KeyCode::Down);
+    here.go_to("work");
+    here.step();
+    assert_eq!(rows(&here), before.1);
+    assert_eq!(here.header(), before.0);
+    let model = &here.shell.session("work").model;
+    assert_eq!(
+        (model.list_scroll(), model.selected_id()),
+        (scroll, selected)
+    );
+}
+
 /// The palette and the header's chip lead there too, and nothing half done is left out of sight.
 #[test]
 fn a_draft_a_failed_save_and_an_open_card_hold_the_switch_and_the_end() {
@@ -455,13 +769,18 @@ fn a_draft_a_failed_save_and_an_open_card_hold_the_switch_and_the_end() {
     assert!(has_failed(&mut here), "{}", here.screen());
     assert!(!asks(&mut here));
     assert_eq!(here.shell.shown(), "work");
-    here.until("it is saved", |_| true);
+    assert_eq!(both.home("work").titles(), ["at work"], "not saved yet");
     let asked = Instant::now();
     while has_failed(&mut here) {
         here.press(KeyCode::Char('r'));
         assert!(asked.elapsed() < WAIT, "{}", here.screen());
         std::thread::sleep(Duration::from_millis(20));
     }
+    // Without a link it waits here first, and is sent once.
+    here.until("it is at Home", |_| both.home("work").titles().len() > 1);
+    here.until("nothing waits", |it| !it.screen().contains("to send"));
+    assert_eq!(both.home("work").titles(), ["at work", "half"]);
+    assert_eq!(both.home("personal").titles(), ["at home"]);
     assert!(asks(&mut here), "{}", here.screen());
     here.press(KeyCode::Esc);
 
@@ -687,4 +1006,183 @@ fn the_home_in_the_header_is_clicked_and_shows_once_at_every_width() {
     here.write("personal");
     here.press(KeyCode::Enter);
     assert_eq!(here.shell.shown(), "personal", "{}", here.screen());
+}
+
+/// A change that Home did not take, for a card.
+fn trouble() -> SyncTrouble {
+    SyncTrouble {
+        seq: 5,
+        home: "work".into(),
+        is_conflict: false,
+        why: "no such task".into(),
+        tasks: vec![SyncTask {
+            name: "T12".into(),
+            title: "Fix login".into(),
+            parts: Vec::new(),
+        }],
+        can_keep_mine: true,
+        gone: false,
+        behind: 0,
+    }
+}
+
+/// A card waits for an answer, on the board and on the preview of a project. Nobody would be asked
+/// for it on another board.
+#[test]
+fn an_open_card_is_answered_before_the_switch() {
+    let mut state = DomainState::new();
+    let origin = ProvenanceOrigin::Manual;
+    let made = state.create("water", None, project("/w/garden"), origin, None);
+    made.expect("task");
+    for on_preview in [false, true] {
+        let both = Both::with(&state, &DomainState::new());
+        let mut here = both.open(Some("work"), None);
+        here.resize(140);
+        if on_preview {
+            here.press(KeyCode::Char('3'));
+            here.press(KeyCode::Down);
+            here.press(KeyCode::Right);
+            here.press(KeyCode::Right);
+        }
+        let model = &mut here.shell.session("work").model;
+        assert_eq!(model.project_right_seat_focused(), on_preview);
+        let asked = model.input_target_mut();
+        asked.set_sync_trouble(Some(trouble()));
+        assert!(asked.open_sync_card());
+        here.press(KeyCode::Null);
+        here.shows("Change #5");
+
+        // No key of the card leads away, and what else might do it is refused.
+        here.press(KeyCode::Char('H'));
+        assert!(!here.shell.session("work").has_unsaved_work());
+        let area = Rect::new(0, 0, 140, 30);
+        for target in [BoardIntentTarget::Focused, BoardIntentTarget::Outer] {
+            let session = here.shell.session("work");
+            let route = BoardDispatchRoute { area, target };
+            session.dispatch(route, BoardIntent::OpenHomePicker);
+            assert!(!session.model.list_picker_open());
+            here.shows("answer the open card first");
+            assert_eq!(here.shell.shown(), "work");
+            here.shows("Change #5");
+        }
+        let model = &mut here.shell.session("work").model;
+        assert!(model.input_target_mut().sync_card().is_some());
+        here.press(KeyCode::Char('c'));
+        let model = &mut here.shell.session("work").model;
+        assert!(model.input_target_mut().sync_card().is_none());
+        here.go_to("personal");
+        here.go_to("work");
+        here.until("the refusal went with the card", |it| {
+            !it.screen().contains("answer the open card first")
+        });
+    }
+}
+
+/// `shift+H` on a page, and whose page it is: that shows at every width, and in every place a page has.
+#[test]
+fn a_page_says_whose_it_is_and_leads_to_the_others() {
+    let both = Both::new(&["at work"], &["at home"]);
+    let mut here = both.open(Some("work"), None);
+    for width in [40, 80, 100, 140] {
+        here.resize(width);
+        here.press(KeyCode::Enter);
+        // Beside the list, beside the narrow one, and alone.
+        for _ in 0..3 {
+            let screen = here.screen();
+            assert_eq!(
+                screen.matches("work ▾").count() + screen.matches("· work ").count(),
+                1,
+                "{width}: {screen}"
+            );
+            here.press(KeyCode::Right);
+        }
+        assert_eq!(
+            here.shell.session("work").model.input_mode(),
+            BoardInputMode::TaskPage
+        );
+        let screen = here.screen();
+        here.press(KeyCode::Char('H'));
+        here.shows("personal · online");
+        here.press(KeyCode::Esc);
+        assert_eq!(here.screen(), screen, "{width}: the page is as it was");
+        here.go_to("personal");
+        assert!(here.screen().contains("at home"), "{}", here.screen());
+        here.go_to("work");
+        assert_eq!(here.screen(), screen, "{width}");
+        if width < 110 {
+            here.click("work ▾");
+            here.shows("personal · online");
+            here.press(KeyCode::Esc);
+        }
+        // An editor takes the letter.
+        here.ctrl('e');
+        here.press(KeyCode::Char('H'));
+        here.shows("at workH");
+        for _ in 0..6 {
+            here.press(KeyCode::Esc);
+            if here.shell.session("work").model.input_mode() == BoardInputMode::Normal {
+                break;
+            }
+        }
+    }
+    // The page of a new task has it too.
+    here.resize(80);
+    here.press(KeyCode::Char('+'));
+    here.press(KeyCode::Tab);
+    here.shows("work ▾");
+    drop(here);
+
+    // With one Home the key does nothing, and the row above a title is empty.
+    let home = HomeMachine::new(&["the first"]);
+    let laptop = Laptop::new(&home);
+    let mut alone = laptop.open(&home);
+    alone.shows("the first");
+    alone.press(KeyCode::Enter);
+    let screen = alone.screen();
+    assert_eq!(screen.lines().next().map(str::trim), Some(""), "{screen}");
+    alone.press(KeyCode::Char('H'));
+    assert_eq!(alone.screen(), screen);
+}
+
+/// An approval is signed for the Home that shows, which is said before, on the page and after.
+#[test]
+fn an_approval_says_which_home_it_is_for() {
+    let both = Both::new(&[], &["at home"]);
+    let machine = both.homes[0].2.machine();
+    // This machine is on both boards from here on.
+    drop(both.open(None, None));
+    let id = both.home("work").change(|state| {
+        let origin = ProvenanceOrigin::Manual;
+        let created = state.create("greet", None, project("/w/app"), origin, None);
+        let id = created.expect("task");
+        let assigned = state.assign(id, Some(Assignee::agent("claude")));
+        assigned.expect("assign");
+        state.set_task_env(id, Some(machine)).expect("env");
+        id
+    });
+    let mut here = both.open(Some("work"), None);
+    let app = Some(PathBuf::from("/w/app"));
+    here.shell.session("work").model.set_selected_project(app);
+    here.shows("greet");
+    here.resize(140);
+    here.press(KeyCode::Enter);
+    // The page alone, which has no list with a header beside it.
+    here.press(KeyCode::Right);
+    here.press(KeyCode::Right);
+    here.shows("open · app · work ");
+    let approve = |here: &mut Shell| {
+        here.press(KeyCode::Char(':'));
+        here.write("approve launch");
+        here.shows("approve launch for work");
+        here.press(KeyCode::Enter);
+    };
+    approve(&mut here);
+    here.shows("tsk approve --key --home work makes one");
+    assert_eq!(both.home("work").load().launch_approved(id), Some(false));
+    crate::signing::OwnerKey::read_or_make(&both.slot("work")).expect("key");
+    here.resize(100);
+    approve(&mut here);
+    here.shows("approved T1 on work for laptop");
+    assert!(here.screen().contains("work ▾"), "{}", here.screen());
+    assert_eq!(both.home("work").load().launch_approved(id), Some(true));
 }

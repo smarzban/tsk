@@ -466,20 +466,21 @@ pub fn boards(
     pin: Option<&str>,
     launch: Option<&Launch>,
 ) -> Result<Option<Boards>, HomeError> {
-    let registry = match root.paired()? {
-        Paired::Named(registry) if registry.homes.len() > 1 => registry,
-        _ => return Ok(None),
+    let Paired::Named(registry) = root.paired()? else {
+        return Ok(None);
     };
-    if let Some(pin) = pin {
-        return match flag {
-            Some(ALL) => Err(HomeError::refused(
-                "home-pinned",
-                format!(
-                    "{HOME_ENV} is {pin} for every command here, and --home {ALL} is for each Home"
-                ),
-            )),
-            _ => Ok(None),
-        };
+    // Also with one Home alone: what is asked for goes against the fence all the same.
+    if let (Some(pin), Some(ALL)) = (pin, flag) {
+        let pin = terminal_text(pin);
+        return Err(HomeError::refused(
+            "home-pinned",
+            format!(
+                "{HOME_ENV} is {pin} for every command here, and --home {ALL} is for each Home"
+            ),
+        ));
+    }
+    if pin.is_some() || registry.homes.len() < 2 {
+        return Ok(None);
     }
     let find = |name: &str| registry.find(name).ok_or_else(|| registry.unknown(name));
     let named = flag.filter(|name| *name != ALL).map(find).transpose()?;
