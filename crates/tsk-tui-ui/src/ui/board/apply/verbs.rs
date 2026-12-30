@@ -336,7 +336,12 @@ pub(super) fn apply_verbs(
             }
             // Success has no message: disappearing rows are the feedback.
         }
-        BoardIntent::Undo => {
+        // Only its own machine knows whether that delete is still the last thing that was done.
+        BoardIntent::UndoDelete if crate::scope::projects_elsewhere() => {
+            model.clear_marks();
+            return Ok(ArmResult::Handled(IntentOutcome::UndoDeleteElsewhere));
+        }
+        BoardIntent::Undo | BoardIntent::UndoDelete => {
             model.clear_marks();
             // Picker open: the archived tab's ctrl+u is the unarchive route; the main
             // tab stays inert (undo exactly as before the feature).

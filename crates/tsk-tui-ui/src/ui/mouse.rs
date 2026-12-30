@@ -1260,7 +1260,7 @@ pub fn map_board_mouse(
             Some(QueueHitTarget::Verb(index)) => verb_intent(model, index),
             Some(QueueHitTarget::DeleteNoticeUndo) => Some(match model.home_of_delete() {
                 Some(home) => BoardIntent::UndoDeleteIn(home),
-                None => BoardIntent::Undo,
+                None => BoardIntent::UndoDelete,
             }),
             _ => None,
         },

@@ -528,6 +528,9 @@ pub enum BoardIntent {
     PressHomeRow(crate::ui::queue::HomeRow, HomePress),
     /// A click on a project of a Home on that list, by its row id there.
     PressHomeProject(crate::ui::queue::HomeRow),
+    /// A click on the undo of a delete notice on one board. It is `ctrl+u`, but on the board of another machine
+    /// it is for that delete alone.
+    UndoDelete,
     /// A click on the undo of a delete notice on that list, which is about this Home and no other.
     UndoDeleteIn(uuid::Uuid),
     /// Put the cursor on this row of the board, if it is there.

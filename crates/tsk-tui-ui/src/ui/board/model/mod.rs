@@ -182,6 +182,8 @@ pub enum IntentOutcome {
     Persisted,
     /// The change to take back is in the history of the machine that has this board's store.
     UndoElsewhere,
+    /// The delete that a notice names is to take back there, and nothing else.
+    UndoDeleteElsewhere,
     /// Leave the board UI.
     Quit,
 }

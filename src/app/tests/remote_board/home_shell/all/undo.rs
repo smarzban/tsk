@@ -594,7 +594,7 @@ fn a_plain_undo_never_runs_on_the_list() {
 }
 
 /// What a click says whose delete is not the last change of its Home any more.
-const NOT_FROM_HERE: &str = "that delete is not undone from here any more";
+const NOT_FROM_HERE: &str = crate::app::backend::NOT_THAT_DELETE;
 
 /// `T1` of work is ready, and `T2` was deleted on the list right after. The notice is on the row of the
 /// other Home, or stays in its own where that has one more task.
@@ -777,4 +777,121 @@ fn a_late_click_on_a_delete_notice_is_not_for_an_earlier_delete() {
     here.shows(NOT_FROM_HERE);
     assert!(is_deleted(work), "{}", here.screen());
     assert!(!work.task(1).soft_deleted);
+}
+
+/// A click on the undo of a delete notice, as the board of one Home gets it.
+fn late_click(here: &mut Shell, name: &str) {
+    let route = BoardDispatchRoute {
+        area: Rect::new(0, 0, 100, 30),
+        target: BoardIntentTarget::Outer,
+    };
+    let session = here.shell.session(name);
+    session.dispatch(route, BoardIntent::UndoDelete);
+    here.step();
+}
+
+/// A change that waited for its Home comes after the delete there, once that is back. The notice that was left on
+/// the other view went as the change was made, and a click that comes late takes nothing back.
+#[test]
+fn a_notice_that_was_left_goes_with_a_change_that_waits() {
+    for from_list in [false, true] {
+        let both = Both::new(&["first", "second", "third"], &["at home"]);
+        let mut here = both.open(None, None);
+        let work = both.home("work");
+        let [first, second] = [1, 2].map(|number| work.task(number).id);
+        let (deletes, changes) = match from_list {
+            true => (ALL, "work"),
+            false => ("work", ALL),
+        };
+        if !from_list {
+            here.go_to(deletes);
+        }
+        here.select("work", second);
+        here.ctrl('x');
+        here.ctrl('x');
+        here.shows(OFFERS_UNDO);
+        here.go_to(changes);
+        here.select("work", first);
+        work.way.go_away();
+        here.until("offline", |it| it.screen().contains("offline"));
+        here.ctrl('n');
+        here.until("it waits", |it| {
+            let screen = it.screen();
+            screen.contains("1 waiting") || screen.contains("1 change to send")
+        });
+        assert_eq!(work.status(1), HumanStatus::Open);
+        // Before anything else could take it down.
+        here.go_to(deletes);
+        assert!(!here.screen().contains(OFFERS_UNDO), "{}", here.screen());
+        work.way.come_back();
+        here.until("it is sent", |_| work.status(1) == HumanStatus::Ready);
+        here.until("online", |it| !it.screen().contains("offline"));
+        match from_list {
+            true => here.ask(BoardIntent::UndoDelete),
+            false => late_click(&mut here, "work"),
+        }
+        here.shows(NOT_FROM_HERE);
+        assert_eq!(work.status(1), HumanStatus::Ready, "{}", here.screen());
+        assert!(is_deleted(work));
+    }
+}
+
+/// On the list, a click that names no Home is for the one with the cursor, and for no more than the other one.
+#[test]
+fn a_click_that_names_no_home_is_no_plain_undo_on_the_list() {
+    let (both, mut here, first) = deleted_on_the_list(false);
+    let work = both.home("work");
+    here.ask(BoardIntent::UndoDelete);
+    here.shows("work · undone");
+    assert!(!is_deleted(work));
+    here.ask(BoardIntent::UndoDelete);
+    here.shows(NOT_FROM_HERE);
+    assert_eq!(work.task(1).id, first);
+    assert_eq!(work.status(1), HumanStatus::Ready, "{}", here.screen());
+}
+
+/// A conflict is settled on the list, so a change that waited comes after the delete.
+#[test]
+fn a_notice_that_was_left_goes_as_a_conflict_is_settled() {
+    let both = Both::new(&["first", "second"], &["at home"]);
+    let mut here = both.open(None, None);
+    let work = both.home("work");
+    let [first, second] = [1, 2].map(|number| work.task(number).id);
+    here.go_to("work");
+    here.select("work", first);
+    work.way.go_away();
+    here.until("offline", |it| it.screen().contains("offline"));
+    here.press(KeyCode::Enter);
+    here.ctrl('e');
+    here.write(" from here");
+    here.key(KeyCode::Enter, KeyModifiers::SHIFT);
+    for _ in 0..3 {
+        if here.shell.session("work").model.list_rests() {
+            break;
+        }
+        here.press(KeyCode::Esc);
+    }
+    work.change(|state| {
+        let edited = state.edit(first, "changed there", None, TaskScope::Global, None);
+        edited.map(drop)
+    })
+    .expect("a title");
+    work.way.come_back();
+    here.until("a conflict", |it| it.screen().contains("settles it"));
+    here.select("work", second);
+    here.ctrl('x');
+    here.ctrl('x');
+    here.shows(OFFERS_UNDO);
+    here.go_to(ALL);
+    here.press(KeyCode::Char(':'));
+    here.write("settle sync conflict");
+    here.press(KeyCode::Enter);
+    here.shows("make the change on what work has now");
+    here.press(KeyCode::Char('m'));
+    here.go_to("work");
+    assert!(!here.screen().contains(OFFERS_UNDO), "{}", here.screen());
+    here.until("it is made", |_| work.titles()[0] == "first from here");
+    late_click(&mut here, "work");
+    assert_eq!(work.titles()[0], "first from here", "{}", here.screen());
+    assert!(is_deleted(work));
 }

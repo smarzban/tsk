@@ -469,6 +469,7 @@ pub fn board_intent_may_persist(model: &BoardModel, intent: &BoardIntent) -> boo
                 | BoardIntent::Reopen
                 | BoardIntent::SoftDelete
                 | BoardIntent::Undo
+                | BoardIntent::UndoDelete
                 | BoardIntent::File
                 | BoardIntent::LaunchUnarchive
                 | BoardIntent::PrimaryVerb

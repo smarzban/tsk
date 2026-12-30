@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use super::{BoardBackend, BoardStamp, LocalBoardBackend, OwnerName};
 use crate::app::bootstrap::launch_snapshot;
-use crate::cli::home::link::{Dial, Dialed, HomeLink, News, Undoable};
+use crate::cli::home::link::{ends_an_undo, is_overtaken, Dial, Dialed, HomeLink, News, Undoable};
 use crate::cli::home::place::{Known, Launch};
 use crate::cli::home::route::{Guard, Routed};
 use crate::cli::home::sync::{About, Choice, Standing, Waiting};
@@ -49,11 +49,17 @@ pub struct RemoteBoardBackend {
     slot: Uuid,
     /// What was done here that `ctrl+u` takes back, and what it did take back, until somebody asks.
     history: RefCell<Vec<Past>>,
+    /// The entry at Home of the delete that was the last thing done here, which is what a notice of it takes
+    /// back. `None` once anything else was done, and where nobody can say which entry it is.
+    delete_entry: RefCell<Option<String>>,
     /// The pane it was opened from may be about another Home, as long as this one has no place there.
     of_several: bool,
 }
 
-/// Something that was done here and is in the history at Home, or was taken back there.
+/// Said for the undo of a delete that is not the last thing that was done any more.
+pub(in crate::app) const NOT_THAT_DELETE: &str = "that delete is not undone from here any more";
+
+/// Something that was done here, or was taken back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::app) enum Past {
     Done {
@@ -63,6 +69,9 @@ pub(in crate::app) enum Past {
         is_delete: bool,
     },
     Undone(String),
+    /// Something else was done that has no entry there that anybody here takes back: it waits for its Home,
+    /// it is of a device that is no owner, or a conflict was settled.
+    Changed,
 }
 
 /// A Home whose files here cannot be read, and why. Nobody is called.
@@ -231,6 +240,7 @@ impl RemoteBoardBackend {
             named: None,
             slot,
             history: RefCell::default(),
+            delete_entry: RefCell::default(),
             of_several: false,
         }
     }
@@ -275,8 +285,17 @@ impl RemoteBoardBackend {
     ) -> Result<String, Failure> {
         let (copy, note) = self.link.undo_only(entry)?;
         *state = self.read(&copy);
-        self.history.borrow_mut().push(Past::Undone(entry.into()));
+        self.note(Past::Undone(entry.into()));
         Ok(note)
+    }
+
+    /// Note what was done. A delete is what its notice takes back only until then.
+    fn note(&self, past: Past) {
+        *self.delete_entry.borrow_mut() = match &past {
+            Past::Done { entry, is_delete } if *is_delete => entry.clone(),
+            Past::Done { .. } | Past::Undone(_) | Past::Changed => None,
+        };
+        self.history.borrow_mut().push(past);
     }
 
     /// `first`, which this Home did not take, for the card.
@@ -371,13 +390,16 @@ impl BoardBackend for RemoteBoardBackend {
         let (copy, note, undoable) = saved.map_err(|failure| self.not_taken(failure))?;
         *state = self.read(&copy);
         let named = match undoable {
-            Undoable::Nothing => return Ok(note),
+            Undoable::Nothing => {
+                self.note(Past::Changed);
+                return Ok(note);
+            }
             Undoable::Entry(name) => Some(name),
             Undoable::Unknown => None,
         };
         let is_delete = |leaf: &&UndoEntry| matches!(leaf, UndoEntry::SoftDelete { .. });
         let leaves = entry.as_ref().map(UndoEntry::leaf_entries);
-        self.history.borrow_mut().push(Past::Done {
+        self.note(Past::Done {
             entry: named,
             is_delete: leaves.unwrap_or_default().iter().any(is_delete),
         });
@@ -388,8 +410,29 @@ impl BoardBackend for RemoteBoardBackend {
         let undone = self.link.undo();
         let (copy, note, entry) = undone.map_err(|failure| self.not_taken(failure))?;
         *state = self.read(&copy);
-        self.history.borrow_mut().extend(entry.map(Past::Undone));
+        self.note(entry.map_or(Past::Changed, Past::Undone));
         Ok(note)
+    }
+
+    fn undo_delete(&self, state: &mut DomainState) -> Result<String, StoreError> {
+        let Some(entry) = self.delete_entry.borrow().clone() else {
+            return Err(StoreError::NotTaken(NOT_THAT_DELETE.into()));
+        };
+        self.undo_only(state, &entry).map_err(|why| {
+            if ends_an_undo(&why) {
+                *self.delete_entry.borrow_mut() = None;
+            }
+            match is_overtaken(&why) {
+                true => StoreError::NotTaken(
+                    "something else was done since; press ctrl+u to undo it".into(),
+                ),
+                false => self.not_taken(why),
+            }
+        })
+    }
+
+    fn has_delete_to_undo(&self) -> bool {
+        self.delete_entry.borrow().is_some()
     }
 
     fn present(&self) -> Option<Present> {
@@ -412,6 +455,7 @@ impl BoardBackend for RemoteBoardBackend {
             false => Choice::KeepHome,
         };
         self.link.settle_change(shown, choice);
+        self.note(Past::Changed);
     }
 
     fn snapshot(&self, state: &DomainState) -> InvocationSnapshot {

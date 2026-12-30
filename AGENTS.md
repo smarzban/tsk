@@ -453,8 +453,12 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   undo of a delete notice names its Home (`UndoDeleteIn`), and the notice goes once that entry does, from every seat, view
   and project beside the list (`forget_said`).
 - A delete notice is only for the last change of its Home. Whatever is done or taken back there from this terminal takes
-  the others down, also on a view that does not show (`HomeShell::end_notices`): on the board of one Home a click is a plain
-  undo. On the list the click looks again (`Done::has_notice`). Two views of a Home never say that of two deletes.
+  the others down, also on a view that does not show (`HomeShell::end_notices`), and so does what has no entry to take back
+  (`Past::Changed`: a change that waits, a conflict that was settled). On the list the click looks again (`Done::has_notice`).
+  Two views of a Home never say that of two deletes.
+- On the board of another machine the click is never a plain undo (`BoardIntent::UndoDelete`). `RemoteBoardBackend::undo_delete`
+  names the entry of that delete, as another terminal, or a change that waited, may be the last by then. A refusal for good
+  ends the notice. One that may pass keeps both, so the next click is for the same delete. On a local board it is `ctrl+u`.
 - What may pass keeps that entry, and only what Home refuses for good drops it (`link::ends_an_undo`). One of a closed Home
   stays the last: an older one, of another Home, is not what a person means then.
 - An archived row is restored by `ctrl+u` only when a person went there (`is_led`; a press is going there), and only while

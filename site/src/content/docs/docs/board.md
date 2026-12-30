@@ -396,7 +396,7 @@ After an upgrade, one `What's new in tsk` notice can appear in NEEDS YOU, in rev
 | Double-click a header that opens nothing: `no thread`, `unassigned`, `desk` on the desk, the inbox, archived | Fold or unfold it |
 | Click the narrow left rail in wide Task or Projects Rail view | Slide back to Split (or switch project in Projects Rail) |
 | Click `[x]` or outside a popup (palette, pickers, Help) | Close it |
-| Click `ctrl+u undo` in a delete notice | Undo the delete |
+| Click `ctrl+u undo` in a delete notice | [Undo the delete](#delete-and-undo) |
 | Click a footer action | Run it |
 | Wheel, or drag a scrollbar | Scroll (including the command palette) |
 | Drag across text | Select it; it is copied on release |
@@ -460,6 +460,8 @@ Launching the board inside an archived project asks whether to restore it. Keepi
 Undo keeps the last 50 steps, and never stops an agent. A marked set is one step. Each task keeps only its latest step: a new change to T12 replaces the one before it.
 
 If a task changed since the action, undo refuses and changes nothing: `T12 changed since it was completed (archived); nothing undone`. On an archived cursor, `ctrl+u` restores that task, unless the last action was an archive.
+
+On a paired machine, clicking `ctrl+u undo` in a delete notice undoes that delete and nothing else. When another change came after it, the click refuses: `something else was done since; press ctrl+u to undo it`.
 
 Deleted tasks wait in the [trash](/docs/storage/#deleted-tasks) for a while. They never appear on the board.
 

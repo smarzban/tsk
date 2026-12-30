@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::intents::{on_list, For, Marking};
 use super::HomeShell;
-use crate::app::backend::Past;
+use crate::app::backend::{Past, NOT_THAT_DELETE};
 use crate::app::orchestrator::NO_LONGER_HERE;
 use crate::app::routing::{open_projects_preview_if_wide, BoardDispatchRoute, BoardIntentTarget};
 use crate::cli::home::place::Launch;
@@ -373,6 +373,8 @@ impl HomeShell {
                         entry,
                         has_notice: is_delete,
                     }),
+                    // `ctrl+u` goes past it.
+                    Past::Changed => {}
                     Past::Undone(entry) => {
                         let is_it =
                             |done: &Done| done.home == home && done.entry.as_ref() == Some(&entry);
@@ -507,7 +509,10 @@ impl HomeShell {
             For::Marked | For::Task => self.run_at(self.shown, route, intent),
             For::Mark(marking) => self.mark(marking),
             For::Undo => self.undo(route),
-            For::UndoDelete(home) => self.undo_delete(home, route),
+            For::UndoDelete(home) => {
+                let home = home.unwrap_or_else(|| self.slot());
+                self.undo_delete(home, route)
+            }
             For::Add => self.add(),
             For::Conflict(slot) => {
                 if self.go_to(slot, To::Nowhere, false) {
@@ -780,7 +785,7 @@ impl HomeShell {
             return self.undo(route);
         }
         self.forget_said(home);
-        self.with(|it| it.set_message("that delete is not undone from here any more"));
+        self.with(|it| it.set_message(NOT_THAT_DELETE));
         Ok(false)
     }
 

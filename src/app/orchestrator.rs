@@ -904,20 +904,29 @@ pub(in crate::app) fn handle_board_intent_with_host(
         // way, and this one is not archived any more.
         model.sync_from_domain(domain);
         model.set_message(ALREADY_RESTORED);
-    } else if outcome == IntentOutcome::UndoElsewhere {
-        match store.undo(domain) {
-            Ok(note) => {
-                model.sync_from_domain(domain);
-                model.set_message(note);
-            }
-            Err(refusal) => model.set_message(refusal.to_string()),
+    } else if matches!(
+        outcome,
+        IntentOutcome::UndoElsewhere | IntentOutcome::UndoDeleteElsewhere
+    ) {
+        let undone = match outcome == IntentOutcome::UndoDeleteElsewhere {
+            true => store.undo_delete(domain),
+            false => store.undo(domain),
+        };
+        if undone.is_ok() {
+            model.sync_from_domain(domain);
         }
+        if !store.has_delete_to_undo() {
+            // A notice that stays while the network is away is still about that one delete.
+            model.clear_delete_notice_for(model.own_slot());
+        }
+        model.set_message(undone.unwrap_or_else(|refusal| refusal.to_string()));
     }
     match outcome {
         IntentOutcome::Quit => Ok(true),
         IntentOutcome::Persist
         | IntentOutcome::Persisted
         | IntentOutcome::UndoElsewhere
+        | IntentOutcome::UndoDeleteElsewhere
         | IntentOutcome::None => Ok(quick_capture && quick_capture_finished(model)),
     }
 }

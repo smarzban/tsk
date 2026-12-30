@@ -274,6 +274,7 @@ pub fn board_intent_needs_fresh_state(intent: &BoardIntent) -> bool {
     matches!(
         intent,
         BoardIntent::Undo
+            | BoardIntent::UndoDelete
             | BoardIntent::ConfirmEdit
             | BoardIntent::ConfirmEditNext
             | BoardIntent::DispatchAgain
