@@ -424,6 +424,24 @@ fn a_home_that_has_the_checkout_by_now_is_taken_at_its_word() {
     }
 }
 
+/// Each has a project with that origin, and none the checkout. The board of the one that is named
+/// says no more than its copy did, so it is not told where that is.
+#[test]
+fn a_home_that_says_only_the_origin_itself_is_told_nothing() {
+    let two = Two::new();
+    let ours = two.repository("ours", Some("app"));
+    for home in ["personal", "work"] {
+        two.give_origin(home, "App", "app");
+    }
+    let added = two.ok(Some(&ours), &[&ADD[..], &["--home", "work"]].concat());
+    assert!(added.stderr.contains("work is not told of it"), "{added:?}");
+    let made = two.state("work");
+    let made = made.tasks().last().expect("a task");
+    assert_eq!(made.scope, TaskScope::Global);
+    let ours = ours.to_str().expect("utf-8");
+    assert!(!two.way("work").heard().contains(ours));
+}
+
 fn set_default(two: &Two, name: &str) {
     let set = ClientRoot::new(&two.device).locked(|homes| homes.set_default(Some(name)));
     set.unwrap_or_else(|why: crate::homes::HomesError| panic!("{why:?}"));
