@@ -238,6 +238,28 @@ impl Isles {
         serde_json::from_str(&self.ok(&args)).expect("one JSON value")
     }
 
+    /// What `tsk list` says with `args` in the clone of `side`, which is nothing of the other Home.
+    fn reads_own(&self, side: Side, args: &[&str]) -> Value {
+        let args = [&["list"], args, &["--json"]].concat();
+        let read = self.ok_at(&self.checkout(side), &args);
+        assert!(!read.contains(side.other().canary), "{args:?}: {read}");
+        serde_json::from_str(&read).expect("one JSON value")
+    }
+
+    /// The clone of `side` leads to its T12. That has one title in both, so its notes and the directory
+    /// of its project tell which it is.
+    fn leads_to_its_twin(&self, side: Side) {
+        let shown = self.reads_own(side, &["T12"]);
+        assert_eq!(shown[0]["title"], TWIN);
+        assert_eq!(shown[0]["notes"], json!(side.says("only")));
+        let listed = self.reads_own(side, &[]);
+        let there = json!(self.path(side.machine, &app(side)));
+        assert_eq!(listed[0]["number"], 12);
+        assert_eq!(listed[0]["project"], there);
+        let desk = self.reads_own(side, &["--desk"]);
+        assert_eq!(desk[0]["title"], json!(side.says("errand 1")));
+    }
+
     /// Refused with `code`, and nobody was dialled, not even to say hello.
     fn refused_unheard(&self, directory: &str, args: &[&str], code: &str) -> String {
         let dialled = self.world().0.join("ssh-words");
@@ -657,15 +679,17 @@ fn case_01_online_each_checkout_leads_to_its_own_home() {
     let isles = Isles::new();
     for side in SIDES {
         let checkout = isles.checkout(side);
-        let listed = isles.ok_at(&checkout, &["list"]);
-        assert!(listed.contains(TWIN), "{listed}");
-        assert!(!listed.contains(side.other().canary), "{listed}");
+        isles.leads_to_its_twin(side);
         let title = side.says("by checkout");
         let mut added = isles.world().ready("laptop", &["add", "-t", &title]);
         let added = added.current_dir(&checkout).output().expect("run tsk");
         assert_eq!(text(&added.stdout).lines().count(), 1, "{added:?}");
         assert!(isles.has(side, &title) && !isles.has(side.other(), &title));
         assert_eq!(isles.scope(side, &title), isles.scope(side, TWIN));
+        // What a person reads there has it as well.
+        let listed = isles.ok_at(&checkout, &["list"]);
+        assert!(listed.contains(TWIN) && listed.contains(&title), "{listed}");
+        assert!(!listed.contains(side.other().canary), "{listed}");
         // In a directory below it too.
         let below = format!("{checkout}/src");
         std::fs::create_dir_all(&below).expect("directory");
@@ -684,23 +708,7 @@ fn case_02_offline_each_checkout_leads_to_its_own_home() {
     let heard = SIDES.map(|side| isles.world().words_to(side.machine));
     for side in SIDES {
         let checkout = isles.checkout(side);
-        // T12 has one title in both, so what tells them apart is in the notes.
-        let read = |args: &[&str]| -> Value {
-            let read = isles.ok_at(&checkout, args);
-            assert!(!read.contains(side.other().canary), "{args:?}: {read}");
-            serde_json::from_str(&read).expect("one JSON value")
-        };
-        let shown = read(&["list", "T12", "--json"]);
-        assert_eq!(shown[0]["title"], TWIN);
-        assert_eq!(shown[0]["notes"], json!(side.says("only")));
-        let listed = read(&["list", "--json"]);
-        let there = json!(isles.path(side.machine, &app(side)));
-        assert_eq!(
-            (&listed[0]["number"], &listed[0]["project"]),
-            (&json!(12), &there)
-        );
-        let desk = read(&["list", "--desk", "--json"]);
-        assert_eq!(desk[0]["title"], json!(side.says("errand 1")));
+        isles.leads_to_its_twin(side);
         let title = side.says("on a train");
         let added = isles.ok_at(&checkout, &["add", "-t", &title]);
         assert!(added.contains("added L-"), "{added}");
@@ -1234,6 +1242,11 @@ fn case_13_a_home_in_the_place_of_another_gets_nothing_of_it() {
     let world = isles.world();
     let new = isles.slot(annex);
     assert!(new != old && !old.exists());
+    // Already now, as the next command gets its board again: its copy is here and of it alone. It was
+    // told of nothing so far, its own words included.
+    assert!(has(&everything(&new), annex.canary), "there is no copy");
+    isles.backs_up();
+    assert_eq!(isles.leaks(), ["the wire of the annex says nothing"]);
     assert!(!new.join("owner-key.json").exists());
     assert_ne!(isles.ok(&["approve", "--key", "--home", "work"]), keys[1]);
     assert_eq!(
