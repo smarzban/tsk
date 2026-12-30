@@ -212,7 +212,7 @@ Some terminals send a plain line feed for `shift+Enter`, such as Ghostty with `k
 
 `!e devbox` in the line chooses where the task runs. All tokens: [Title tokens](/docs/capture/#title-tokens).
 
-In the Herdr, Rex, or `tsk capture` popup, the full draft opens with Title focused: `Enter` moves from Title to Notes, and `shift+Enter` saves and closes the popup. `Esc` or `ctrl+c` discards the popup, after first closing an open step editor or picker. [Capture](/docs/capture/).
+In the Herdr, Rex, or `tsk capture` popup, the full draft opens with Title focused: `Enter` moves from Title to Notes, and `shift+Enter` saves and closes the popup. `Esc` or `ctrl+c` discards the popup, after first closing an open step editor or picker. On a machine with several Homes it may first ask [which Home](/docs/capture/#in-the-terminal): `↑` / `↓`, then `Enter`. [Capture](/docs/capture/).
 
 ## Pickers, search, palette, help
 

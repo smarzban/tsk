@@ -51,33 +51,44 @@ pub enum Surface {
 /// The internal flag of the detached agent-naming helper.
 pub use crate::dispatch::NAME_AGENT_FLAG;
 
-/// The store `tsk capture` opens, from the arguments after `capture`: `--state-dir <dir>`
-/// or `--state-dir=<dir>`, else `None` for the default. Any other argument is refused with
-/// the reason.
-pub fn capture_state_dir<S: AsRef<str>>(
+/// What `tsk capture` was asked for, from the arguments after `capture`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FlagCapture {
+    /// `--state-dir`: the store to open, else the default one.
+    pub state_dir: Option<PathBuf>,
+    /// `--home`: the Home that the task goes to.
+    pub home: Option<String>,
+}
+
+/// Parse the arguments after `capture`. Any other than its flags is refused with the reason.
+pub fn capture_flags<S: AsRef<str>>(
     tail: impl IntoIterator<Item = S>,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<FlagCapture, String> {
     let mut tail = tail.into_iter();
-    let mut state_dir = None;
+    let mut parsed = FlagCapture::default();
     while let Some(arg) = tail.next() {
         let arg = arg.as_ref();
-        let dir = match arg.strip_prefix("--state-dir=") {
-            Some(dir) => dir.to_owned(),
-            None if arg == "--state-dir" => tail
-                .next()
-                .ok_or("--state-dir needs a directory")?
-                .as_ref()
-                .to_owned(),
-            None => return Err(format!("unknown argument {arg}")),
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value.to_owned())),
+            None => (arg, None),
         };
-        if dir.is_empty() {
-            return Err("--state-dir needs a directory".into());
-        }
-        if state_dir.replace(PathBuf::from(dir)).is_some() {
-            return Err("--state-dir given twice".into());
+        let what = match name {
+            "--state-dir" => "a directory",
+            "--home" => "a name",
+            _ => return Err(format!("unknown argument {arg}")),
+        };
+        let value = inline.or_else(|| tail.next().map(|value| value.as_ref().to_owned()));
+        let value = value.filter(|value| !value.is_empty());
+        let value = value.ok_or_else(|| format!("{name} needs {what}"))?;
+        let is_again = match name {
+            "--home" => parsed.home.replace(value).is_some(),
+            _ => parsed.state_dir.replace(PathBuf::from(value)).is_some(),
+        };
+        if is_again {
+            return Err(format!("{name} given twice"));
         }
     }
-    Ok(state_dir)
+    Ok(parsed)
 }
 
 /// Select a process surface from argv-style arguments, including argv0.
@@ -167,7 +178,7 @@ pub fn route<S: AsRef<str>>(
 
 #[cfg(test)]
 mod tests {
-    use super::{capture_state_dir, route, Surface};
+    use super::{capture_flags, route, FlagCapture, Surface};
     use std::path::PathBuf;
 
     #[test]
@@ -253,29 +264,39 @@ mod tests {
     }
 
     #[test]
-    fn capture_takes_a_state_dir_and_nothing_else() {
-        assert_eq!(capture_state_dir([] as [&str; 0]), Ok(None));
+    fn capture_takes_a_state_dir_and_a_home_and_nothing_else() {
+        assert_eq!(capture_flags([] as [&str; 0]), Ok(FlagCapture::default()));
+        let state_dir = Some(PathBuf::from("/tmp/x"));
         for tail in [&["--state-dir", "/tmp/x"][..], &["--state-dir=/tmp/x"]] {
+            let parsed = capture_flags(tail.iter()).expect("taken");
+            assert_eq!((parsed.state_dir, parsed.home), (state_dir.clone(), None));
+        }
+        for tail in [
+            &["--home", "work", "--state-dir=/tmp/x"][..],
+            &["--state-dir", "/tmp/x", "--home=work"],
+        ] {
+            let home = Some("work".to_string());
+            let state_dir = state_dir.clone();
             assert_eq!(
-                capture_state_dir(tail.iter()),
-                Ok(Some(PathBuf::from("/tmp/x")))
+                capture_flags(tail.iter()),
+                Ok(FlagCapture { state_dir, home })
             );
         }
         for (tail, reason) in [
             (&["--state-dir"][..], "--state-dir needs a directory"),
             (&["--state-dir="], "--state-dir needs a directory"),
+            (&["--home"], "--home needs a name"),
+            (&["--home="], "--home needs a name"),
             (&["--help", "--state-dir=/tmp/x"], "unknown argument --help"),
+            (&["--all-homes"], "unknown argument --all-homes"),
             (
                 &["--state-dir", "/a", "--state-dir", "/b"],
                 "--state-dir given twice",
             ),
+            (&["--home=a", "--home=b"], "--home given twice"),
             (&["extra"], "unknown argument extra"),
         ] {
-            assert_eq!(
-                capture_state_dir(tail.iter()),
-                Err(reason.into()),
-                "{tail:?}"
-            );
+            assert_eq!(capture_flags(tail.iter()), Err(reason.into()), "{tail:?}");
         }
     }
 

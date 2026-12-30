@@ -87,20 +87,28 @@ pub(crate) fn run_in<R: Read>(
     terminal_width: Option<usize>,
     context: &InvocationContext,
 ) -> CliOutput {
+    let state_dir = args::scan_state_dir(&args);
+    as_context(state_dir, context, || {
+        run_verb(args, stdin, stdin_is_tty, terminal_width, context)
+    })
+}
+
+/// Run `body` as `context` has it, with the settings of the machine whose board that is.
+pub(crate) fn as_context<T>(
+    state_dir: std::path::PathBuf,
+    context: &InvocationContext,
+    body: impl FnOnce() -> T,
+) -> T {
     // Every change a verb makes is recorded as made by the context's actor.
     // Your handle reads as the store's `[board] me`, which typed names also accept. It is read
     // the first time a verb needs it, and every setting a verb reads shares one read of
     // `config.toml`.
-    let state_dir = context.state_dir(Some(args::scan_state_dir(&args)));
+    let state_dir = context.state_dir(Some(state_dir));
     let known = context.home().map(|home| home.board().owner.clone());
     crate::agents::with_config_cache(|| {
         crate::domain::with_owner_name_lazy(
             move || known.unwrap_or_else(|| owner_name(&state_dir)),
-            || {
-                crate::domain::acting_as(&context.actor, || {
-                    run_verb(args, stdin, stdin_is_tty, terminal_width, context)
-                })
-            },
+            || crate::domain::acting_as(&context.actor, body),
         )
     })
 }
@@ -757,7 +765,10 @@ fn run_reply(args: Vec<String>, context: &InvocationContext) -> CliOutput {
 
 fn run_edit(args: Vec<String>, context: &InvocationContext) -> CliOutput {
     let input = match parser::parse_flag_edit(&args) {
-        Ok(input) => input,
+        Ok(input) => parser::FlagEdit {
+            on: input.on.map(|on| context.own_task(&on).to_string()),
+            ..input
+        },
         Err(reason) => return presenter::edit_usage(&reason),
     };
     if input.help {
@@ -1122,13 +1133,7 @@ fn run_sync(args: Vec<String>) -> CliOutput {
     if input.help {
         return presenter::sync_help();
     }
-    match home::sync::run(&input) {
-        Ok(report) => {
-            let asked = input.asked != home::sync::Asked::Status;
-            presenter::synced(&report, input.json, asked)
-        }
-        Err(failure) => presenter::home_failed("sync", &failure),
-    }
+    home::sync::run(&input)
 }
 
 fn run_list(
@@ -1224,32 +1229,15 @@ fn add_output<R: Read>(
     context: &InvocationContext,
 ) -> CliOutput {
     share_fetch_window(&input.state_dir);
-    if input.has_item_flags {
-        if input.title.is_none() {
-            return presenter::usage("title is required");
+    let values = match read_plan(&input, stdin, stdin_is_tty) {
+        Ok(Some((_, values))) => values,
+        Ok(None) => {
+            let json = input.json;
+            return match add::run(input, context) {
+                Ok(result) => presenter::added(result, json),
+                Err(error) => presenter::rejected(error),
+            };
         }
-        let json = input.json;
-        return match add::run(input, context) {
-            Ok(result) => presenter::added(result, json),
-            Err(error) => presenter::rejected(error),
-        };
-    }
-
-    const NOTHING_TO_ADD: &str = "title is required: use -t <title>, or pipe a JSON plan";
-    if input.file.is_none() && stdin_is_tty {
-        return presenter::usage(NOTHING_TO_ADD);
-    }
-
-    let source = match read_plan_source(&input, stdin) {
-        Ok(source) => source,
-        Err(reason) => return presenter::usage(&reason),
-    };
-    // Nobody piped a plan: `tsk add --json` without its title, in a harness that closes stdin.
-    if input.file.is_none() && source.trim_start_matches('\u{feff}').trim().is_empty() {
-        return presenter::usage(NOTHING_TO_ADD);
-    }
-    let values = match parse_plan(&source) {
-        Ok(values) => values,
         Err(reason) => return presenter::usage(&reason),
     };
     match add::run_plan(values, input.state_dir, context) {
@@ -1258,7 +1246,36 @@ fn add_output<R: Read>(
     }
 }
 
-fn read_plan_source<R: Read>(input: &parser::FlagAdd, stdin: &mut R) -> Result<String, String> {
+/// The JSON plan of `tsk add`, as it was typed and as its items. `None` for one task that the flags
+/// name. The error is what is wrong with the command, whatever board it is for.
+fn read_plan<R: Read + ?Sized>(
+    input: &parser::FlagAdd,
+    stdin: &mut R,
+    stdin_is_tty: bool,
+) -> Result<Option<(String, Vec<Value>)>, String> {
+    const NOTHING_TO_ADD: &str = "title is required: use -t <title>, or pipe a JSON plan";
+    if input.has_item_flags {
+        return match input.title {
+            Some(_) => Ok(None),
+            None => Err("title is required".into()),
+        };
+    }
+    if input.file.is_none() && stdin_is_tty {
+        return Err(NOTHING_TO_ADD.into());
+    }
+    let source = read_plan_source(input, stdin)?;
+    // Nobody piped a plan: `tsk add --json` without its title, in a harness that closes stdin.
+    if input.file.is_none() && source.trim_start_matches('\u{feff}').trim().is_empty() {
+        return Err(NOTHING_TO_ADD.into());
+    }
+    let items = parse_plan(&source)?;
+    Ok(Some((source, items)))
+}
+
+fn read_plan_source<R: Read + ?Sized>(
+    input: &parser::FlagAdd,
+    stdin: &mut R,
+) -> Result<String, String> {
     match input.file.as_deref() {
         Some(path) if path == std::path::Path::new("-") => {
             let mut source = String::new();

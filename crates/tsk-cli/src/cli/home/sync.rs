@@ -13,12 +13,16 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use super::offline::{conflict_of, is_about, touched_by, view_of, Keeper, Sent, CONFLICT};
-use super::{name_of, resolve, Client, Failure, ANSWER};
+use super::place::Launch;
+use super::route::{route, Needs};
+use super::words::HomeWords;
+use super::{everywhere, name_of, Client, Failure, HomeError, ANSWER};
 use crate::cli::args::ArgCursor;
-use crate::cli::common;
 use crate::cli::serve::rpc::can_be_sent;
 use crate::cli::serve::rpc::change::{ArtifactChange, Change, Changes, TaskRef};
 use crate::cli::serve::rpc::merge::{added, on_record_of, told, Field, TaskBase};
+use crate::cli::{common, presenter, CliOutput};
+use crate::homes::{self, ClientRoot, ResolvedHome};
 use crate::spool::{
     change_waiting, note_retry, read_all_waiting, Link, QueuedChange, SetAside, Spool,
 };
@@ -52,7 +56,16 @@ pub struct FlagSync {
     pub asked: Asked,
     pub json: bool,
     pub state_dir: Option<PathBuf>,
+    /// Which Home it is for, or that it is for all of them.
+    pub homes: HomeWords,
     pub help: bool,
+}
+
+impl FlagSync {
+    /// Whether anything goes to Home.
+    pub(super) fn asks_home(&self) -> bool {
+        self.asked != Asked::Status
+    }
 }
 
 /// Parse `tsk sync` arguments, including argv0.
@@ -65,9 +78,16 @@ pub fn parse(args: &[String]) -> Result<FlagSync, String> {
             parsed.state_dir = Some(dir);
             continue;
         }
+        if cursor.take_home()? {
+            continue;
+        }
         let chosen = match word {
             "--json" => {
                 parsed.json = true;
+                None
+            }
+            "--all-homes" => {
+                cursor.homes.all = true;
                 None
             }
             "--help" => {
@@ -88,6 +108,7 @@ pub fn parse(args: &[String]) -> Result<FlagSync, String> {
         }
         cursor.advance();
     }
+    parsed.homes = cursor.homes;
     if parsed.help {
         return Ok(parsed);
     }
@@ -108,6 +129,14 @@ pub fn parse(args: &[String]) -> Result<FlagSync, String> {
         (_, Some(_)) => return Err("that goes with sync resolve <number>".into()),
         _ => return Err("sync takes status, or resolve <number>".into()),
     };
+    if parsed.homes.all && parsed.homes.flag.is_some() {
+        return Err("--all-homes cannot be used with --home".into());
+    }
+    if parsed.homes.all && matches!(parsed.asked, Asked::Resolve(..)) {
+        return Err(
+            "--all-homes does not go with sync resolve: each Home has its own numbers".into(),
+        );
+    }
     Ok(parsed)
 }
 
@@ -204,7 +233,7 @@ impl Report {
 
 /// Nothing on this machine is Home's to ask for.
 #[derive(Clone)]
-struct Deaf;
+pub(in crate::cli) struct Deaf;
 
 impl Handler for Deaf {
     fn request(&self, _: &Peer, method: &str, _: Value) -> Result<Value, RpcError> {
@@ -222,15 +251,39 @@ fn refused(code: &str, message: impl Into<String>) -> Failure {
 }
 
 /// Do what `tsk sync` was asked for.
-pub fn run(input: &FlagSync) -> Result<Report, Failure> {
-    let state_dir = common::state_dir_or_default(input.state_dir.clone());
-    let home = resolve(&state_dir)?.ok_or_else(|| {
-        refused(
-            "not-joined",
-            "this machine works on a board of its own: nothing waits to be sent",
-        )
-    })?;
-    let (state_dir, credentials) = (home.home_dir, home.credentials);
+pub fn run(input: &FlagSync) -> CliOutput {
+    let root = ClientRoot::new(common::state_dir_or_default(input.state_dir.clone()));
+    let pin = homes::pinned();
+    if input.homes.all {
+        return everywhere::sync(&root, input, pin.as_deref());
+    }
+    let needs = match input.asked {
+        // Two Homes may each have a change by that number.
+        Asked::Resolve(..) => {
+            Needs::Said("each numbers its own changes: say which one it is with --home <name>")
+        }
+        Asked::Send | Asked::Status => Needs::Any,
+    };
+    let routed = route(&root, &input.homes, pin.as_deref(), Launch::here(), needs);
+    let done = routed.map_err(|why| Failure::from(HomeError::from(why)));
+    let done = done.and_then(|routed| {
+        let routed = routed.ok_or_else(|| {
+            refused(
+                "not-joined",
+                "this machine works on a board of its own: nothing waits to be sent",
+            )
+        })?;
+        run_at(&routed.home, input)
+    });
+    match done {
+        Ok(report) => presenter::synced(&report, input.json, input.asks_home()),
+        Err(failure) => presenter::home_failed("sync", &failure),
+    }
+}
+
+/// [`run`], with `home`.
+pub(super) fn run_at(home: &ResolvedHome, input: &FlagSync) -> Result<Report, Failure> {
+    let (state_dir, credentials) = (home.home_dir.clone(), home.credentials.clone());
     let keeper = Keeper::new(&state_dir, &credentials);
     let name = name_of(&credentials);
     let mut dropped = None;
@@ -239,7 +292,7 @@ pub fn run(input: &FlagSync) -> Result<Report, Failure> {
     }
     let mut sent = Sent::default();
     let mut held_up = None;
-    if input.asked != Asked::Status {
+    if input.asks_home() {
         let opened = Client::open(&credentials, Deaf).map_err(Failure::from);
         let done = opened.and_then(|client| {
             keeper.entered();
@@ -263,7 +316,7 @@ pub fn run(input: &FlagSync) -> Result<Report, Failure> {
     Ok(report)
 }
 
-fn code_of(failure: &Failure) -> (String, String) {
+pub(super) fn code_of(failure: &Failure) -> (String, String) {
     let code = match failure {
         Failure::Away(_) => "home-unreachable",
         Failure::Refused { code, .. } => code,

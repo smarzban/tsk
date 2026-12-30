@@ -2,13 +2,14 @@
 
 use serde_json::json;
 
-use super::error::usage_error;
+use super::error::{human_reason, usage_error};
 use super::help::{exit_line, group, help, lines, HelpDoc, HOME_USAGE};
 use super::json::receipt;
+use super::quiet;
 use super::serve::printed;
 use crate::cli::home::names::{Done, Listed};
 use crate::cli::CliOutput;
-use crate::homes::HOME_ENV;
+use crate::homes::{HomeName, HOME_ENV};
 use crate::text::terminal_text;
 
 pub fn home_usage(reason: &str) -> CliOutput {
@@ -67,14 +68,14 @@ fn listed(home: &Listed) -> String {
 pub fn home_help() -> CliOutput {
     help(HelpDoc {
         usage: lines(HOME_USAGE),
-        purpose: format!("Name the Homes this machine is paired with, and list or forget them. tsk join --home adds one. With more than one, {HOME_ENV}=<name> says which a command is for."),
+        purpose: format!("Name the Homes this machine is paired with, and list or forget them. tsk join --home adds one. With more than one, a command goes to the Home that has its directory, or that --home <name>, work:T12 or {HOME_ENV}=<name> says."),
         groups: vec![
             group(
                 "Actions",
                 &[
                     ("list", "every Home, what it calls this machine, and what waits for it"),
                     ("name", "name the one Home that has no name yet"),
-                    ("default", "note one as the default; no command goes by it yet"),
+                    ("default", "the Home for commands outside of Git repositories that name none"),
                     ("rename", "call one something else"),
                     (
                         "forget",
@@ -123,4 +124,77 @@ pub fn home_help() -> CliOutput {
         ],
         exit: exit_line("done", Some("refused"), true),
     })
+}
+
+/// What one Home of several answered.
+#[derive(Debug, Clone)]
+pub struct OfHome {
+    /// What it is called here. `None` for the one that nobody named.
+    pub name: Option<HomeName>,
+    /// The machine it is on, which stands for that.
+    pub host: String,
+    /// What the command prints for it, or a code and why there is nothing.
+    pub said: Result<String, (String, String)>,
+    /// What to say beside it.
+    pub notes: Vec<String>,
+    /// The command did not get through there with all that it was to do, and why, as far as that is
+    /// not in what it prints.
+    pub held_up: Option<Option<(String, String)>>,
+}
+
+/// The answers of every Home to `verb`. With `json` each has printed one value, and with `is_table`
+/// lines that name their Home themselves. It fails when one of them did.
+pub fn each_home(verb: &str, homes: &[OfHome], json: bool, is_table: bool) -> CliOutput {
+    let mut output = quiet();
+    let mut parts = Vec::new();
+    for home in homes {
+        let called = home
+            .name
+            .as_ref()
+            .map_or(home.host.as_str(), HomeName::as_str);
+        let called = terminal_text(called);
+        let line = |(code, why): &(String, String)| {
+            let (code, why) = (terminal_text(code), human_reason(why));
+            format!("tsk {verb}: {called}: {code}: {why}\n")
+        };
+        for note in &home.notes {
+            let note = terminal_text(note);
+            output.stderr.push_str(&format!("tsk: {called}: {note}\n"));
+        }
+        if home.said.is_err() || home.held_up.is_some() {
+            output.code = 1;
+        }
+        // A script reads it in the value itself.
+        let held_up = home.held_up.iter().flatten().filter(|_| !json);
+        held_up.for_each(|why| output.stderr.push_str(&line(why)));
+        match &home.said {
+            Ok(said) if json => {
+                let name = json!(home.name);
+                parts.push(format!(
+                    "{{\"home\":{name},\"result\":{}}}",
+                    said.trim_end()
+                ));
+            }
+            Err((code, message)) if json => parts.push(
+                json!({ "home": home.name, "error": { "code": code, "message": message } })
+                    .to_string(),
+            ),
+            Err(why) => output.stderr.push_str(&line(why)),
+            Ok(said) if is_table => parts.push(said.clone()),
+            Ok(said) => {
+                let is_line = said.trim_end().lines().count() == 1;
+                parts.push(match is_line {
+                    true => format!("{called}: {said}"),
+                    false => format!("{called}:\n{said}"),
+                });
+            }
+        }
+    }
+    output.stdout = match (json, is_table) {
+        (true, _) => format!("[{}]\n", parts.join(",")),
+        (_, true) => parts.concat(),
+        _ if parts.iter().all(|part| part.lines().count() == 1) => parts.concat(),
+        _ => parts.join("\n"),
+    };
+    output
 }

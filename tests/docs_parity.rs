@@ -793,13 +793,19 @@ fn sample(name: &str) -> &'static str {
 }
 
 /// Every command that a usage line stands for: with and without each `[…]`, and with each side of
-/// each `|`.
+/// each `|`. A value belongs to the flag before it.
 fn invocations(usage: &str) -> Vec<Vec<String>> {
     /// Up to the `]` that ends this part, one list of alternatives for each place in it.
     fn part<'a>(words: &mut impl Iterator<Item = &'a str>) -> Vec<Vec<String>> {
         let mut places: Vec<Vec<Vec<String>>> = Vec::new();
         let mut is_or = false;
         while let Some(word) = words.next() {
+            let flag = places.last_mut().and_then(|place| place.last_mut());
+            let flag = flag.filter(|flag| flag.last().is_some_and(|it| it.starts_with("--")));
+            if let Some(flag) = flag.filter(|_| word.starts_with('<') && !is_or) {
+                flag.push(sample(word).to_string());
+                continue;
+            }
             let either = match word {
                 "]" => break,
                 "|" => {
@@ -1154,6 +1160,7 @@ fn cli_md_codes_about_other_machines_exist_in_the_source() {
     let source = shipped_source();
     let is_in = |text: &str, code: &str| text.contains(&format!("\"{code}\""));
     for (heading, at_least) in [
+        ("## Which Home", 7),
         ("## approve", 10),
         ("### Title", 3),
         ("### On this machine", 5),

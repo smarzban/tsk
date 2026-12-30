@@ -14,22 +14,25 @@ use crate::cli::serve::rpc::{Changed, Replayed};
 pub use crate::cli::serve::HomeError;
 use crate::devices::{read_home, HomeCredentials};
 use crate::domain::Present;
-use crate::homes::{self, ClientRoot, HomesError, ResolvedHome};
+use crate::homes::HomesError;
 use crate::transport::{
     connect, race, CallError, ConnectError, Connection, Handler, Hello, LinkUrl,
 };
 
 mod copy;
+mod everywhere;
 pub mod link;
 pub mod names;
-mod offline;
+pub(in crate::cli) mod offline;
 pub mod place;
+pub mod route;
 pub(crate) mod run;
 mod session;
 pub mod sync;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub(crate) mod translate;
+pub mod words;
 
 pub use copy::HomeBoard;
 pub(crate) use session::{HomeSession, Waited};
@@ -38,14 +41,7 @@ pub(crate) use session::{HomeSession, Waited};
 pub(super) const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How long a command waits for an answer.
-const ANSWER: Duration = Duration::from_secs(60);
-
-/// The Home to work with on the machine with `state_dir`: the one that `TSK_HOME` names, else the
-/// only one. `None` when it has joined none, and works on a board of its own.
-pub fn resolve(state_dir: &Path) -> Result<Option<ResolvedHome>, HomeError> {
-    let pin = homes::pinned();
-    Ok(ClientRoot::new(state_dir).resolve(pin.as_deref())?)
-}
+pub(in crate::cli) const ANSWER: Duration = Duration::from_secs(60);
 
 impl From<HomesError> for HomeError {
     fn from(error: HomesError) -> Self {

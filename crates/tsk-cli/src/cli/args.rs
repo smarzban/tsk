@@ -2,10 +2,15 @@
 
 use std::path::PathBuf;
 
+use crate::cli::home::words::{split_home, HomeWords};
+use crate::cli::parser::{parse_after, parse_task_address, TaskAddress};
+
 /// Cursor over a command's argv slice (`args[2..]`).
 pub(crate) struct ArgCursor<'a> {
     args: &'a [String],
     index: usize,
+    /// What was read of Homes so far.
+    pub(crate) homes: HomeWords,
 }
 
 impl<'a> ArgCursor<'a> {
@@ -14,12 +19,16 @@ impl<'a> ArgCursor<'a> {
         if args.get(1).map(String::as_str) != Some(verb) {
             return Err(format!("expected {verb} command"));
         }
-        Ok(Self { args, index: 2 })
+        Ok(Self::from_index(args, 2))
     }
 
     /// Return a cursor starting at `start` without checking `args[1]`.
     pub(crate) fn from_index(args: &'a [String], start: usize) -> Self {
-        Self { args, index: start }
+        Self {
+            args,
+            index: start,
+            homes: HomeWords::default(),
+        }
     }
 
     /// Peek the current argument without advancing.
@@ -93,6 +102,48 @@ impl<'a> ArgCursor<'a> {
     pub(crate) fn take_state_dir(&mut self) -> Result<Option<PathBuf>, String> {
         self.take_value_flag("--state-dir")
             .map(|value| value.map(PathBuf::from))
+    }
+
+    /// Consume `--home <name>` or `--home=<name>` if present at the cursor, and note it.
+    pub(crate) fn take_home(&mut self) -> Result<bool, String> {
+        let Some(name) = self.take_value_flag("--home")? else {
+            return Ok(false);
+        };
+        if name.is_empty() {
+            return Err("missing value for --home".into());
+        }
+        if self.homes.flag.replace(name).is_some() {
+            return Err("--home given more than once".into());
+        }
+        Ok(true)
+    }
+
+    /// The task that `word` names, with the Home it is said to be of noted: `T12` or `work:T12`.
+    pub(crate) fn task(&mut self, word: &str) -> Result<TaskAddress, String> {
+        let Some((home, rest)) = split_home(word) else {
+            return parse_task_address(word);
+        };
+        let task = parse_task_address(rest).map_err(|_| format!("invalid task id {word}"))?;
+        self.homes.of_task(home);
+        Ok(task)
+    }
+
+    /// [`parse_after`], with the Home that the task is said to be of noted.
+    pub(crate) fn after(&mut self, word: &str) -> Result<TaskAddress, String> {
+        let Some((home, rest)) = split_home(word) else {
+            return parse_after(word);
+        };
+        let whole = |_| parse_after(word).expect_err("it has a Home before it");
+        let task = parse_after(rest).map_err(whole)?;
+        self.homes.of_after(home);
+        Ok(task)
+    }
+
+    /// Note the Home of the task in `word`, the value of `--on`, where it is one.
+    pub(crate) fn note_on(&mut self, word: &str) {
+        if let Some((home, _)) = split_home(word).filter(|(_, rest)| parse_after(rest).is_ok()) {
+            self.homes.of_on(home);
+        }
     }
 
     /// Advance past the current argument by one.

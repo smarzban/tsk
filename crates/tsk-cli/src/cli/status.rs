@@ -119,7 +119,7 @@ fn run_as_seen(
     // `--on` by the name rule: a block or review handed to an agent names its profile. A
     // malformed config never blocks the status change: the name is then kept as plain text.
     let on = BlockKind::for_status(status).and_then(|kind| {
-        let value = block.on.as_deref()?;
+        let value = context.own_task(block.on.as_deref()?);
         let profiles = context.profiles(&state_dir).unwrap_or_default();
         Some(profiles.resolve_on(value, kind))
     });

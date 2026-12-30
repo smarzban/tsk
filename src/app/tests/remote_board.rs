@@ -14,6 +14,8 @@ use crate::app::bootstrap::model_elsewhere;
 use crate::app::runtime::board_session_env;
 use crate::app::session::{BoardEvents, BoardSession, SessionEnv, Step};
 use crate::cli::home::link::HomeLink;
+use crate::cli::home::place::Launch;
+use crate::cli::home::route::Guard;
 use crate::cli::home::testing::{temp_dir, Cut, TestHome};
 use crate::device::Role;
 use crate::devices::HomeCredentials;
@@ -22,6 +24,7 @@ use crate::domain::{
     AgentHost, Artifact, Assignee, BlockDraft, BlockOn, Dispatch, EnvId, RepositoryOrigin,
     ReviewDraft, OWNER,
 };
+use crate::homes::ClientRoot;
 use crate::open::Opener;
 use crate::ui::mouse::{enable_terminal_input_on, TerminalInputGuard};
 use crate::ui::queue::NavTab;
@@ -51,6 +54,11 @@ impl Drop for HomeMachine {
 
 impl HomeMachine {
     fn new(titles: &[&str]) -> Self {
+        Self::at("https://home.example.ts.net:18443", titles)
+    }
+
+    /// The same, reached at `url`: two Homes of one device have two addresses.
+    fn at(url: &str, titles: &[&str]) -> Self {
         let dir = temp_dir("home");
         let mut state = DomainState::new();
         for title in titles {
@@ -59,7 +67,7 @@ impl HomeMachine {
             created.expect("task");
         }
         TaskStore::new(&dir).save(&state).expect("save");
-        let way = TestHome::open(&dir);
+        let way = TestHome::open_at(url, &dir);
         Self { dir, way }
     }
 
@@ -269,7 +277,8 @@ impl Laptop {
         let way = home.way.way(self.own.clone());
         let link = HomeLink::keeping(way, "box", &self.dir, &self.own);
         link.opened_within(WAIT);
-        RemoteBoardBackend::new(link, &self.dir, self.own.machine(), directory)
+        let place = directory.and_then(Launch::of);
+        RemoteBoardBackend::new(link, &self.dir, self.own.machine(), place)
     }
 
     fn open(&self, home: &HomeMachine) -> Seat<RemoteBoardBackend> {
@@ -751,7 +760,13 @@ fn what_waits_on_a_revoked_device_is_still_told() {
 
     let way = home.way.way(laptop.own.clone());
     let link = HomeLink::keeping(way, "box", &laptop.dir, &laptop.own);
-    let opened = open_over(link, laptop.own.machine(), laptop.dir.clone(), WAIT);
+    let opened = open_over(
+        link,
+        laptop.own.machine(),
+        laptop.dir.clone(),
+        Launch::here(),
+        WAIT,
+    );
     let why = opened.map(drop).expect_err("no board").to_string();
     assert!(why.contains("no longer lets this machine in"), "{why}");
     assert!(why.contains(told), "{why}");
@@ -1198,6 +1213,70 @@ fn a_repository_of_a_device_becomes_a_project_with_its_first_task() {
     std::fs::remove_dir_all(&clone).expect("clean up");
 }
 
+/// A board stays open for days. The directory it was opened in may be another Home's by the time
+/// something is added there.
+#[test]
+fn an_open_board_tells_its_home_of_no_directory_that_another_one_got_since() {
+    let homes = ["work", "personal"].map(|name| {
+        let home = HomeMachine::at(&format!("https://{name}.example.ts.net"), &["the first"]);
+        (name, home)
+    });
+    let device = temp_dir("both");
+    let [work, personal] = homes.each_ref().map(|(name, home)| {
+        let own = home
+            .way
+            .join_beside(name, &home.dir, "laptop", Role::Owner, &device);
+        let root = ClientRoot::new(&device);
+        let at = root.resolve(Some(name)).expect("read").expect("a Home");
+        // As a command there does: it leaves a copy of the board.
+        let (mine, dir) = (own.clone(), at.home_dir.clone());
+        let look = move || {
+            let link = HomeLink::keeping(home.way.way(mine.clone()), name, &dir, &mine);
+            assert!(link.opened_within(WAIT));
+            link
+        };
+        drop(look());
+        (home, own, at.home_dir, look)
+    });
+    let clone = temp_dir("canary");
+    let mut git = crate::process::git_command(&clone);
+    assert!(git.args(["init", "-q"]).status().expect("git").success());
+
+    let (home, own, dir, look) = work;
+    let place = Launch::of(&clone);
+    let path = place.as_ref().expect("a place").place.path.clone();
+    let guard = Guard::new(ClientRoot::new(&device), own.home_id.clone());
+    let backend = RemoteBoardBackend::new(look(), &dir, own.machine(), place).guarded_by(guard);
+    let state = backend.latest().expect("a live board");
+    let add = |title: &str, scope: TaskScope| {
+        let mut state = state.clone();
+        let made = state.create(title, None, scope, ProvenanceOrigin::Manual, None);
+        made.expect("a task");
+        backend.merge_save(&mut state).map(drop)
+    };
+    let here = crate::scope::with_projects_elsewhere(true, || backend.snapshot(&state));
+    assert_ne!(here.default_scope, TaskScope::Global, "it goes there");
+
+    let (other, own, _, look) = personal;
+    other.change(|state| {
+        let key = state.add_neutral_project("Mine").expect("a project");
+        let noted = state.add_checkout(&key, Some(&own.machine()), &path);
+        assert!(noted.expect("a checkout"));
+    });
+    drop(look());
+    let refused = add("lost", here.default_scope).expect_err("it is the other one's");
+    let why = refused.to_string();
+    assert!(why.contains("a project of personal"), "{why}");
+    assert!(!home.way.heard().contains("canary"));
+    assert_eq!(home.titles(), ["the first"]);
+    // What is for the desk is none of that.
+    add("on the desk", TaskScope::Global).expect("saved");
+    assert_eq!(home.titles(), ["the first", "on the desk"]);
+    for dir in [&device, &clone] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// Whose undo it is, Home decides: only the owner's history is there.
 #[test]
 fn a_device_that_is_not_the_owners_takes_nothing_back() {
@@ -1251,7 +1330,13 @@ fn a_board_opens_while_its_home_says_nothing() {
     };
     let open = || {
         let patience = Duration::from_millis(300);
-        open_over(link(), laptop.own.machine(), laptop.dir.clone(), patience)
+        open_over(
+            link(),
+            laptop.own.machine(),
+            laptop.dir.clone(),
+            Launch::here(),
+            patience,
+        )
     };
     let board = open().unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(home.way.held_boards(), 1, "it is asked for");
@@ -1318,7 +1403,13 @@ fn a_revoked_device_shows_no_board_without_a_network() {
 
     let way = home.way.way(laptop.own.clone());
     let link = HomeLink::keeping(way, "box", &laptop.dir, &laptop.own);
-    let opened = open_over(link, laptop.own.machine(), laptop.dir.clone(), WAIT);
+    let opened = open_over(
+        link,
+        laptop.own.machine(),
+        laptop.dir.clone(),
+        Launch::here(),
+        WAIT,
+    );
     let why = opened.map(drop).expect_err("no board").to_string();
     assert!(why.contains("no longer lets this machine in"), "{why}");
 }

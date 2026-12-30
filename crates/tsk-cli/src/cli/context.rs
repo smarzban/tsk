@@ -7,7 +7,9 @@ use std::rc::Rc;
 
 use crate::agents::{AgentLoadError, AgentProfiles};
 use crate::cli::common;
+use crate::cli::home::words::split_home;
 use crate::cli::home::HomeSession;
+use crate::cli::parser::parse_after;
 use crate::context::{snapshot_from_env, InvocationSnapshot};
 use crate::dispatch::exec::{home_router, BaseChecks};
 use crate::dispatch::HostKind;
@@ -71,6 +73,15 @@ impl InvocationContext {
 
     pub(crate) fn home_session(&self) -> Option<Rc<HomeSession>> {
         self.home.clone()
+    }
+
+    /// `word` without the name of the Home it works on, where it is a task of that: `T12` of
+    /// `work:T12`. Any other word is as it was.
+    pub(crate) fn own_task<'a>(&self, word: &'a str) -> &'a str {
+        let own = self.home().and_then(HomeSession::called);
+        let named =
+            split_home(word).filter(|(home, rest)| Some(home) == own && parse_after(rest).is_ok());
+        named.map_or(word, |(_, rest)| rest)
     }
 
     /// The agent profiles a task can be assigned to: the ones where the board is.
@@ -197,7 +208,7 @@ impl InvocationContext {
         if let Some(home) = self.home() {
             return match project {
                 Some(token) => home
-                    .project(token, domain)
+                    .project_of_new(token, domain)
                     .map(|path| TaskScope::Project { path }),
                 None if global => Ok(TaskScope::Global),
                 None => Ok(home.scope(domain)),

@@ -37,7 +37,7 @@ pub use help_tasks::{
     artifacts_help, checks_help, clean_help, dispatch_help, edit_help, reply_help, status_help,
     steps_help,
 };
-pub use home::{home_done, home_help, home_usage};
+pub use home::{each_home, home_done, home_help, home_usage, OfHome};
 pub use human::status_name;
 pub use human::{
     added, archived, archived_many, artifacts, checks, checks_many, cleaned, cleaned_merged,

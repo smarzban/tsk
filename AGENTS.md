@@ -70,7 +70,7 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | Path | What |
 | --- | --- |
 | `src/main.rs`, `src/lib.rs` | `tsk` binary entry (enables background backups & release checks); facade re-exports |
-| `src/app/` | application orchestration split by concern: `backend/` (where a session's board is), `bootstrap`, `cleanup/`, `dispatch_flow/`, `orchestrator`, `persistence`, `routing/`, `runtime`, `selection_drag`, `session` (board loop), `terminal` |
+| `src/app/` | application orchestration split by concern: `backend/` (where a session's board is), `bootstrap`, `cleanup/`, `dispatch_flow/`, `home_picker` (which Home a quick capture is for), `orchestrator`, `persistence`, `routing/`, `runtime`, `selection_drag`, `session` (board loop), `terminal` |
 | `src/board_pane.rs` | board pane lookup, and the installed plugin's launchers (`tsk --open-board`, `tsk --open-capture`) |
 | `src/open.rs` | the shell-free system opener for artifacts, behind the `Opener` seam in `SessionEnv` so tests never launch a browser |
 | `src/guides.rs`, `src/announcements.rs`, `src/announcements/catalog.toml` | seeded notice tasks (kept in root so only full board open seeds them, and `parity-pty-smoke.py` reads them directly) |
@@ -78,7 +78,7 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `repository` (a worktree's main checkout, and `origin`), `delivery`, `devices` (Home's `devices.json` and `pairing.json`, a device's `home.json`), `homes` (a device's named Homes: which there are, which one a command is for, and every change to that), `signing` (the owner's key), `runner` (what a machine that runs agents keeps, and the doors on Home), `backup/`, `agents` (`config.toml` profiles), `spool` (a device's `mirror.json`, `outbox.jsonl`, `aliases.json`, `refusal.json` and `retry.json`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
 | `crates/tsk-transport/src/` | the link to tsk on another machine: `frame` (JSON lines), `message` (hello, requests), `connection` (both ways at once, `heartbeat`), `child`, `ssh` (the one command line), `auth` (a device and its Home prove themselves), `upgrade/` (the link over HTTPS: `dial`, `listen`, `tls`, `head`) |
 | `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, `claim`, launch, `record`, launcher, naming, cleanup, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`, `exec/` for the machine an operation runs on, with the runner in `exec/server.rs` and the way to it in `exec/door.rs`), `git_base` |
-| `crates/tsk-cli/src/` | `cli/` (headless verbs, `context` for who runs one and where, `serve/` and `join` for paired devices, with `serve/rpc/` for what each role may ask, change and see and `serve/runner.rs` for a runner that is connected, `runner` and `approve` for agents on other machines, `home/` for the verbs on a device that has joined, with and without a link (`offline`), `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
+| `crates/tsk-cli/src/` | `cli/` (headless verbs, `context` for who runs one and where, `serve/` and `join` for paired devices, with `serve/rpc/` for what each role may ask, change and see and `serve/runner.rs` for a runner that is connected, `runner` and `approve` for agents on other machines, `home/` for the verbs on a device that has joined, with and without a link (`offline`), `home/route.rs` and `home/words.rs` for which Home a command is for, `home/everywhere.rs` for `--all-homes`, `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
 | `crates/tsk-tui-ui/src/` | `ui/` (`input/`, `mouse`, `render/`, `edit` re-exporting `tsk_domain::wrap`, `markdown`, `tier`, `board/` with `model/`, `apply/`, `draw/`, cards, commands, selector), `capture`, `linked_branches` (branches of joined machines), `save_recovery` |
 | `scripts/open-board.sh`, `scripts/open-capture.sh`, `scripts/*.ps1` | Herdr launchers for a source checkout's `herdr plugin link .`; `tsk setup herdr` registers the native flags instead |
 | `scripts/release.py`, `.github/workflows/release.yml`, `packaging/` | native packaging |
@@ -400,9 +400,37 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   neither names a Home: `config.toml` is pushed by backups.
 - With named Homes, `home.json` in the state directory is a list with version 2, which an older tsk
   refuses. `read_home` fails there and never gives `None`: whoever began before would open a board.
-- `ClientRoot::resolve` is asked which Home a command is for, never the list itself. It refuses rather
-  than guess, and a `TSK_HOME` that names none never falls back to a board here. The default Home routes
-  nothing: a command in a repository of another Home would tell the default one of it.
+- `ClientRoot::resolve` refuses rather than guess, and a `TSK_HOME` that names none never falls back to a
+  board here.
+- Which Home a command, a board or a quick capture is for is found by `home/route.rs` alone, before anything
+  is asked, sent or run. It reads the list of Homes and the kept copies, without a lock
+  (`spool::read_mirror`). Never open a session to find it: that sends what waits, and tells a Home that has
+  nothing to do with the command.
+- A repository that no Home has goes to none, also not to the default Home: a new task would tell that one
+  where the repository is and what it is a clone of. A copy that cannot be read stops the guess. Nor does
+  the default one hear of a task for a project by a name that is not on its board.
+- How a board knows a place is a `Claim`: `Here` for that very checkout, `Origin` for a project with the same
+  address. `Here` wins the choice of a Home. And it alone lets a Home be told of a place that another one
+  has: anyone may have a project with that address, and it says nothing of a checkout of somebody else.
+- A Home is never told of a directory that another one has (`Others::objection`). `Routed::launch` is then
+  `None`, for the board and quick capture too. A session gets its place from there, never from the process.
+  Only a relative path that a person typed, and `project link` without one, go by the directory of the process.
+  Only a person who names both, the directory and the Home, has it told (`check_out`). `check_told` refuses
+  before the first dial, for directories, files and every project of a plan. The name of a file tells of every
+  directory above it, so `Launch::around` goes on above a repository.
+- What a plan is about is read from the items that `add::sound_items` leaves, by the rules of `run_plan`
+  itself. It takes a task of any Home for one: were it stricter than the run, a directory would pass unseen.
+- The kept copy of a Home may be older than its checkout. `Routed::hear` looks again on the board that came,
+  for a command, a quick capture and a board alike.
+- An open board asks once more before it tells of its directory (`Guard`), and the picker compares the slot
+  and the id of what it showed: names and claims change while they are open.
+- `approve` and `sync resolve` need a Home that somebody named (`Needs::Said`). Each Home has its own
+  `owner-key.json`, and the text that is signed begins with the Home and its id: the digest of one is
+  never that of another.
+- `--all-homes` runs one session for each Home, and none is told of another or of where the command was
+  given. One that failed is an error in the answer, never an empty list.
+- A plan is read once, before its Home is looked for: its projects say which that is, and whoever pipes it may
+  take their time. It is refused whole when it is for two Homes.
 - Every change to the Homes goes through `ClientRoot::locked`. It writes `homes/pending.json` first, and
   replaces `home.json` in one step. That file alone says which Homes there are: `settle` finishes or takes
   back what was noted by it. Without the note nothing of a Home is ever removed. With it a slot goes only

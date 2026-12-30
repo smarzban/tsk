@@ -92,15 +92,15 @@ pub(super) fn group(heading: &str, options: &[(&str, &str)]) -> HelpGroup {
 
 /// Usage lines shared by a command's `--help` and its usage errors, so the two never disagree.
 pub(super) const ADD_USAGE: &[&str] = &[
-    "tsk add -t <title> [-n <notes>] [-p <project> | --desk] [--thread <name>] [--assignee <name> | --unassign] [--base <branch> | --clear-base] [--env <name> | --clear-env] [--due <date>] [--step <text>]... [--after <task>]... [--status open|ready] [--json] [--compact] [--state-dir <dir>]",
-    "tsk add [--file <path|->] [--state-dir <dir>]",
+    "tsk add -t <title> [-n <notes>] [-p <project> | --desk] [--thread <name>] [--assignee <name> | --unassign] [--base <branch> | --clear-base] [--env <name> | --clear-env] [--due <date>] [--step <text>]... [--after <task>]... [--status open|ready] [--json] [--compact] [--home <name>] [--state-dir <dir>]",
+    "tsk add [--file <path|->] [--home <name>] [--state-dir <dir>]",
 ];
 pub(super) const LIST_USAGE: &[&str] = &[
-    "tsk list [-p <project> | --desk | --all] [--thread <name> | --no-thread] [--assignee <name>] [--env <name>] [--open | --ready | --on-deck | --done | --deleted | --archived] [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--since <when>] [--group <by>] [--sort <by>] [--limit <n>] [--offset <n>] [--json] [--compact] [--fields <keys>] [--format tsv] [--count | --summary] [--state-dir <dir>]",
-    "tsk list <task>... [--json] [--compact] [--include <parts>] [--fields <keys>] [--format tsv] [--state-dir <dir>]",
+    "tsk list [-p <project> | --desk | --all] [--thread <name> | --no-thread] [--assignee <name>] [--env <name>] [--open | --ready | --on-deck | --done | --deleted | --archived] [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--since <when>] [--group <by>] [--sort <by>] [--limit <n>] [--offset <n>] [--json] [--compact] [--fields <keys>] [--format tsv] [--count | --summary] [--home <name> | --all-homes] [--state-dir <dir>]",
+    "tsk list <task>... [--json] [--compact] [--include <parts>] [--fields <keys>] [--format tsv] [--home <name>] [--state-dir <dir>]",
 ];
 pub(super) const STATUS_USAGE: &[&str] = &[
-    "tsk status <task>... <status> [--json] [--compact] [--state-dir <dir>]",
+    "tsk status <task>... <status> [--json] [--compact] [--home <name>] [--state-dir <dir>]",
     "tsk status <task>... started [--no-dispatch | --again] [--force]",
     "tsk status <task> started --reply <text> [--send]",
     "tsk status <task> done [--clean | --merge]",
@@ -108,46 +108,46 @@ pub(super) const STATUS_USAGE: &[&str] = &[
     "tsk status <task> review [--done <text>] [--check <text>]... [--next <text>] [--artifact <url|path>]... [--on <who>]",
 ];
 pub(super) const EDIT_USAGE: &[&str] = &[
-    "tsk edit <task>... [--title <title>] [--notes <notes> | --append-notes <text>] [--assignee <name> | --unassign] [--thread <name> | --clear-thread] [--base <branch> | --clear-base] [--env <name> | --clear-env] [--due <date> | --clear-due] [--after <task>]... [--clear-after] [--on <who>] [--json] [--compact] [--state-dir <dir>]",
+    "tsk edit <task>... [--title <title>] [--notes <notes> | --append-notes <text>] [--assignee <name> | --unassign] [--thread <name> | --clear-thread] [--base <branch> | --clear-base] [--env <name> | --clear-env] [--due <date> | --clear-due] [--after <task>]... [--clear-after] [--on <who>] [--json] [--compact] [--home <name>] [--state-dir <dir>]",
 ];
 pub(super) const STEPS_USAGE: &[&str] = &[
-    "tsk steps <task> add <text> [<place>] [--json] [--compact] [--state-dir <dir>]",
-    "tsk steps <task> toggle <step-short-id> [--json] [--compact] [--state-dir <dir>]",
-    "tsk steps <task> check|uncheck <step-short-id>... [--json] [--compact] [--state-dir <dir>]",
-    "tsk steps <task> rename <step-short-id> <text> [--json] [--compact] [--state-dir <dir>]",
-    "tsk steps <task> move <step-short-id> <place> [--json] [--compact] [--state-dir <dir>]",
-    "tsk steps <task> remove <step-short-id> [--json] [--compact] [--state-dir <dir>]",
+    "tsk steps <task> add <text> [<place>] [--json] [--compact] [--home <name>] [--state-dir <dir>]",
+    "tsk steps <task> toggle <step-short-id> [--json] [--compact] [--home <name>] [--state-dir <dir>]",
+    "tsk steps <task> check|uncheck <step-short-id>... [--json] [--compact] [--home <name>] [--state-dir <dir>]",
+    "tsk steps <task> rename <step-short-id> <text> [--json] [--compact] [--home <name>] [--state-dir <dir>]",
+    "tsk steps <task> move <step-short-id> <place> [--json] [--compact] [--home <name>] [--state-dir <dir>]",
+    "tsk steps <task> remove <step-short-id> [--json] [--compact] [--home <name>] [--state-dir <dir>]",
 ];
 pub(super) const CHECKS_USAGE: &[&str] = &[
-    "tsk checks <task> set <n> open|passed|failed [--json] [--compact] [--state-dir <dir>]",
-    "tsk checks <task> set <n>=<state>... [--json] [--compact] [--state-dir <dir>]",
+    "tsk checks <task> set <n> open|passed|failed [--json] [--compact] [--home <name>] [--state-dir <dir>]",
+    "tsk checks <task> set <n>=<state>... [--json] [--compact] [--home <name>] [--state-dir <dir>]",
 ];
 pub(super) const ARTIFACTS_USAGE: &[&str] = &[
-    "tsk artifacts <task> [--json] [--compact] [--state-dir <dir>]",
-    "tsk artifacts <task> add <url|path> [--label <text>] [--json] [--compact] [--state-dir <dir>]",
-    "tsk artifacts <task> remove <n> [--json] [--compact] [--state-dir <dir>]",
+    "tsk artifacts <task> [--json] [--compact] [--home <name>] [--state-dir <dir>]",
+    "tsk artifacts <task> add <url|path> [--label <text>] [--json] [--compact] [--home <name>] [--state-dir <dir>]",
+    "tsk artifacts <task> remove <n> [--json] [--compact] [--home <name>] [--state-dir <dir>]",
 ];
 pub(super) const REPLY_USAGE: &[&str] =
-    &["tsk reply <task> <text> [--send] [--json] [--compact] [--state-dir <dir>]"];
+    &["tsk reply <task> <text> [--send] [--json] [--compact] [--home <name>] [--state-dir <dir>]"];
 pub(super) const DISPATCH_USAGE: &[&str] = &[
     "tsk dispatch <task> [--again] [--base <branch>] [--json] [--compact] [--state-dir <dir>]",
     "tsk dispatch <task> --show-prompt [--base <branch>] [--state-dir <dir>]",
 ];
 pub(super) const APPROVE_USAGE: &[&str] = &[
-    "tsk approve <task> [--again | --clean] [--confirm <digest>] [--state-dir <dir>]",
-    "tsk approve <task> --merge --pr <number> --head <commit> [--method merge|squash|rebase] [--confirm <digest>] [--state-dir <dir>]",
-    "tsk approve <task> --withdraw [--state-dir <dir>]",
-    "tsk approve --key [--state-dir <dir>]",
+    "tsk approve <task> [--again | --clean] [--confirm <digest>] [--home <name>] [--state-dir <dir>]",
+    "tsk approve <task> --merge --pr <number> --head <commit> [--method merge|squash|rebase] [--confirm <digest>] [--home <name>] [--state-dir <dir>]",
+    "tsk approve <task> --withdraw [--home <name>] [--state-dir <dir>]",
+    "tsk approve --key [--home <name>] [--state-dir <dir>]",
 ];
 pub(super) const CLEAN_USAGE: &[&str] =
     &["tsk clean <task> [--merge] [--json] [--compact] [--state-dir <dir>]"];
 pub(super) const PROJECT_USAGE: &[&str] = &[
-    "tsk project archive <name> [--state-dir <dir>]",
-    "tsk project unarchive <name> [--state-dir <dir>]",
-    "tsk project title <name> <title> [--state-dir <dir>]",
-    "tsk project title <name> --clear [--state-dir <dir>]",
-    "tsk project link <name> [<path>] [--state-dir <dir>]",
-    "tsk project add <title> [<path>] [--state-dir <dir>]",
+    "tsk project archive <name> [--home <name>] [--state-dir <dir>]",
+    "tsk project unarchive <name> [--home <name>] [--state-dir <dir>]",
+    "tsk project title <name> <title> [--home <name>] [--state-dir <dir>]",
+    "tsk project title <name> --clear [--home <name>] [--state-dir <dir>]",
+    "tsk project link <name> [<path>] [--home <name>] [--state-dir <dir>]",
+    "tsk project add <title> [<path>] [--home <name>] [--state-dir <dir>]",
 ];
 pub(super) const SERVE_USAGE: &[&str] = &[
     "tsk serve --tailscale-serve [--https-port <n>] [--port <n>] [--state-dir <dir>]",
@@ -177,14 +177,14 @@ pub(super) const HOME_USAGE: &[&str] = &[
     "tsk home forget <name> [--state-dir <dir>]",
 ];
 pub(super) const SYNC_USAGE: &[&str] = &[
-    "tsk sync [--json] [--state-dir <dir>]",
-    "tsk sync status [--json] [--state-dir <dir>]",
-    "tsk sync resolve <number> --keep-mine | --keep-home | --drop [--json] [--state-dir <dir>]",
+    "tsk sync [--json] [--home <name> | --all-homes] [--state-dir <dir>]",
+    "tsk sync status [--json] [--home <name> | --all-homes] [--state-dir <dir>]",
+    "tsk sync resolve <number> --keep-mine | --keep-home | --drop [--json] [--home <name>] [--state-dir <dir>]",
 ];
 pub(super) const TRASH_USAGE: &[&str] = &["tsk trash restore <task> [--state-dir <dir>]"];
 pub(super) const WATCH_USAGE: &[&str] = &[
-    "tsk watch --once [-p <project> | --desk | --all] [--thread <name> | --no-thread] [--assignee <name>] [--env <name>] [--open | --ready | --done | --archived] [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--immediate] [--timeout <secs>] [--interval-ms <ms>] [--json] [--compact] [--fields <keys>] [--state-dir <dir>]",
-    "tsk watch --once <task>... [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--immediate] [--timeout <secs>] [--interval-ms <ms>] [--json] [--compact] [--fields <keys>] [--state-dir <dir>]",
+    "tsk watch --once [-p <project> | --desk | --all] [--thread <name> | --no-thread] [--assignee <name>] [--env <name>] [--open | --ready | --done | --archived] [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--immediate] [--timeout <secs>] [--interval-ms <ms>] [--json] [--compact] [--fields <keys>] [--home <name>] [--state-dir <dir>]",
+    "tsk watch --once <task>... [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--immediate] [--timeout <secs>] [--interval-ms <ms>] [--json] [--compact] [--fields <keys>] [--home <name>] [--state-dir <dir>]",
 ];
 pub(super) const BACKUP_USAGE: &[&str] = &[
     "tsk backup setup [--repo <name>] [--state-dir <dir>]",
@@ -194,10 +194,21 @@ pub(super) const BACKUP_USAGE: &[&str] = &[
     "tsk backup remove <target> [--state-dir <dir>]",
 ];
 pub(super) const RESTORE_USAGE: &[&str] = &["tsk restore [<version>] [--all] [--state-dir <dir>]"];
-pub(super) const CAPTURE_USAGE: &[&str] = &["tsk capture [--state-dir <dir>]"];
+pub(super) const CAPTURE_USAGE: &[&str] = &["tsk capture [--home <name>] [--state-dir <dir>]"];
 
 pub(super) fn lines(usage: &[&str]) -> Vec<String> {
     usage.iter().map(|line| (*line).to_string()).collect()
+}
+
+/// The option that every command for a board takes.
+pub(super) const HOME_OPTION: (&str, &str) = (
+    "--home <name>",
+    "the Home it is for, on a machine with several; work:T12 is a task of the Home work",
+);
+
+/// What a command for a board refuses on a machine with several Homes.
+pub(super) fn home_refusals() -> String {
+    "with several Homes: home-required, unknown-home, ambiguous-home, other-home, home-mismatch, home-pinned, home-unreadable".into()
 }
 
 /// What `list` and `watch` refuse.
@@ -206,6 +217,7 @@ fn list_refusals() -> Vec<String> {
         "unknown-task: a task address that is not on the board".into(),
         "unknown-project: a -p name shared by two or more projects".into(),
         "unknown-environment: an --env name no machine joined as".into(),
+        home_refusals(),
     ]
 }
 
@@ -276,7 +288,7 @@ pub fn add_help() -> CliOutput {
                 &[
                     (
                         "-p, --project <project>",
-                        "a project on the board, or an absolute path",
+                        "a project on the board, or an absolute path; on a joined device also a relative one",
                     ),
                     ("--desk", "the desk"),
                 ],
@@ -313,6 +325,7 @@ pub fn add_help() -> CliOutput {
                         "--file <path|->",
                         "read a JSON plan from a file, or - for stdin",
                     ),
+                    HOME_OPTION,
                     ("--state-dir <dir>", "use another board store"),
                     ("--flag=<value>", "use = for a value that starts with -"),
                 ],
@@ -361,6 +374,7 @@ pub fn add_help() -> CliOutput {
         refusals: vec![
             "empty-title, invalid-title, unknown-project, project-archived, unknown-base, unknown-environment, invalid-due, invalid-after, empty-step-text, invalid-step-text".into(),
             "in a plan item: invalid-item, invalid-ref, invalid-thread, invalid-assignee, invalid-after, invalid-due, empty-step-text, invalid-step-text".into(),
+            home_refusals(),
         ],
         exit: exit_line(
             "every item created or already there",
@@ -388,6 +402,10 @@ pub fn list_help(_terminal_width: Option<usize>) -> CliOutput {
                     ("-p, --project <project>", "a project"),
                     ("--desk", "the desk"),
                     ("--all", "every project and the desk"),
+                    (
+                        "--all-homes",
+                        "every Home of this machine, all of each unless -p or --desk says less; with --json one {home, result or error} for each",
+                    ),
                 ],
             ),
             group(
@@ -448,6 +466,7 @@ pub fn list_help(_terminal_width: Option<usize>) -> CliOutput {
             group(
                 "Options",
                 &[
+                    HOME_OPTION,
                     ("--state-dir <dir>", "use another board store"),
                     ("--flag=<value>", "use = for a value that starts with -"),
                 ],
@@ -490,6 +509,7 @@ pub fn list_help(_terminal_width: Option<usize>) -> CliOutput {
             "tsk list --all --thread release --json".into(),
             "tsk list --all --group project --sort title".into(),
             "tsk list --archived --all".into(),
+            "tsk list --all-homes --needs-you".into(),
         ],
         refusals: list_refusals(),
         exit: exit_line(
@@ -638,6 +658,7 @@ pub fn watch_help() -> CliOutput {
                         "--interval-ms <ms>",
                         "check every ms, 1 to 1000; default 100, slowing to 1000",
                     ),
+                    HOME_OPTION,
                     ("--state-dir <dir>", "use another board store"),
                     ("--flag=<value>", "use = for a value that starts with -"),
                 ],
