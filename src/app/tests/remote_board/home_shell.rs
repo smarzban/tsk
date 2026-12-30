@@ -134,6 +134,7 @@ impl Both {
             input: enable_terminal_input_on(Vec::new(), false).expect("input"),
             events: Script::default(),
             closed_says: None,
+            never_says: None,
         }
     }
 
@@ -157,6 +158,8 @@ struct Shell {
     events: Script,
     /// A word that no frame has once the board of `personal` is closed.
     closed_says: Option<&'static str>,
+    /// A word that no frame has at all.
+    never_says: Option<&'static str>,
 }
 
 impl Shell {
@@ -168,6 +171,10 @@ impl Shell {
             let screen = self.screen();
             let is_seen = screen.contains(word) && !self.shell.is_open("personal");
             assert!(!is_seen, "{word} on a closed board:\n{screen}");
+        }
+        if let Some(word) = self.never_says {
+            let screen = self.screen();
+            assert!(!screen.contains(word), "{word} on a frame:\n{screen}");
         }
         step.expect("step")
     }
@@ -494,7 +501,7 @@ fn a_home_that_lets_this_machine_in_no_more_shows_nothing_of_its_board() {
                 true => personal.way.go_away(),
             }
             let mut here = both.begin(Some("personal"), None);
-            here.closed_says = Some("canary");
+            here.never_says = Some("canary");
             let asked = Instant::now();
             here.shows("no longer lets this machine in");
             while asked.elapsed() < Duration::from_millis(300) {
