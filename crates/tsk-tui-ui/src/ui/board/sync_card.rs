@@ -3,7 +3,9 @@
 //! the change on what Home has now, `h` leaves it as Home has it, `Esc` leaves it for later.
 
 use super::selector::{CardChoice, CardOption, OptionCard, OptionSelector};
+use crate::spool::Link;
 use crate::ui::input::BoardIntent;
+use uuid::Uuid;
 
 /// One of the sync card's choices, by its key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +56,10 @@ pub struct SyncTask {
 /// A change that Home did not take, as the card tells it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncTrouble {
+    /// Which of the Homes here it is. Each numbers its own changes, so a number alone names none.
+    pub slot: Uuid,
+    /// The board there that the change was made for.
+    pub link: Link,
     /// Its number, which `tsk sync resolve` takes too.
     pub seq: u64,
     /// What people call Home.

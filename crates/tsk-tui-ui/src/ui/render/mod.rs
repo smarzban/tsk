@@ -4,6 +4,7 @@
 //! `Modifier::{BOLD, DIM, UNDERLINED, REVERSED}`, plus [`draw_queue_frame`] for the
 //! the deck-only board skeleton.
 
+mod all_rows;
 mod chrome;
 mod frame;
 mod header_verbs;
@@ -60,10 +61,11 @@ pub use self::task_page::{
     task_page_layout_with_meta, PageContentLayout, TaskPageLayout,
 };
 pub use self::types::{
-    BlockCardPaint, BlockPageRow, BlockRowKind, BoardSurface, BottomInputSlot, FormDropdown,
-    InlineStepEditor, LayoutPaint, NavChipKind, NavChipPaint, NavPaint, PaletteCommandRow,
-    PickerTabsPaint, QueueFrameModel, QueueHit, QueueHitMap, QueueHitTarget, QueueOverlay,
-    RowPlace, RowReplyPaint, ScrolledRows, StepView, VerbEntry, COMMANDS_VERB, OPEN_ARTIFACT_VERB,
+    AllFrame, BlockCardPaint, BlockPageRow, BlockRowKind, BoardSurface, BottomInputSlot,
+    FormDropdown, HomeFrame, HomePaint, InlineStepEditor, LayoutPaint, NavChipKind, NavChipPaint,
+    NavPaint, PaletteCommandRow, PickerTabsPaint, QueueFrameModel, QueueHit, QueueHitMap,
+    QueueHitTarget, QueueOverlay, RowPlace, RowReplyPaint, ScrolledRows, StepView, VerbEntry,
+    COMMANDS_VERB, OPEN_ARTIFACT_VERB,
 };
 pub(crate) use super::display_width;
 

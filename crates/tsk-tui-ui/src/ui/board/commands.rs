@@ -65,8 +65,26 @@ impl BoardModel {
             ];
         }
         let mut commands = Vec::new();
-        // Only while there is something to settle.
-        if self.chrome.sync_trouble.is_some() {
+        if self.has_several_homes() {
+            commands.push(command("switch Home…", BoardIntent::OpenHomePicker));
+        }
+        // There is no board to do anything on.
+        if self.is_home_closed() {
+            commands.extend([
+                command("show all keys", BoardIntent::OpenHelp),
+                command("quit", BoardIntent::Quit),
+            ]);
+            return commands;
+        }
+        // Only while there is something to settle, and for each Home that has it.
+        if let Some(all) = self.all_view() {
+            commands.extend(all.in_trouble().map(|(slot, home)| {
+                command(
+                    format!("settle sync conflict in {home}…"),
+                    BoardIntent::OpenSyncCardOf(slot),
+                )
+            }));
+        } else if self.chrome.sync_trouble.is_some() {
             commands.push(command("settle sync conflict…", BoardIntent::OpenSyncCard));
         }
         if self.selected_id().is_some() {
@@ -112,7 +130,12 @@ impl BoardModel {
             let unapproved =
                 |id: Uuid| self.snapshot.placement().launch_approved(id) == Some(false);
             if self.marks_under_palette() == 0 && self.selected_id().is_some_and(unapproved) {
-                commands.push(command("approve launch", BoardIntent::ApproveLaunch));
+                // It is signed for one Home alone, so where there are several it says for which.
+                let label = match self.home_name() {
+                    Some(home) => format!("approve launch for {home}"),
+                    None => "approve launch".to_string(),
+                };
+                commands.push(command(label, BoardIntent::ApproveLaunch));
             }
             // Who an open block or review waits on: offered while a target has one. A marked
             // set with a task that has none still refuses as a whole.
@@ -171,8 +194,10 @@ impl BoardModel {
         if self.selected_id().is_some() {
             commands.push(command("delete task", BoardIntent::SoftDelete));
         }
+        // Several Homes have a history each, so it says whose it is.
+        let undo = self.undo_told().unwrap_or("undo").to_string();
         commands.extend_from_slice(&[
-            command("undo", BoardIntent::Undo),
+            command(undo, BoardIntent::Undo),
             command("show / hide done drawer", BoardIntent::ToggleDoneDrawer),
         ]);
         // Layout commands act on the task list, never over an open task page.

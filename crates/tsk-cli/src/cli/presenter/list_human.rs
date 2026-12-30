@@ -19,6 +19,9 @@ pub fn list(
     terminal_width: Option<usize>,
 ) -> CliOutput {
     let json = output.format == ListFormat::Json;
+    // `work:` before a number names the task on any machine that calls that Home so.
+    let home = output.home.as_ref();
+    let home = home.map_or_else(String::new, |home| format!("{home}:"));
     let stdout = if output.count {
         let count: usize = results.iter().map(|result| result.rows.len()).sum();
         if json {
@@ -34,10 +37,10 @@ pub fn list(
                 Ok(stdout) => stdout,
                 Err(reason) => return list_usage(&reason, terminal_width),
             },
-            ListFormat::Tsv => list_tsv(&results),
+            ListFormat::Tsv => list_tsv(&results, &home),
             ListFormat::Human => results
                 .iter()
-                .map(|result| list_human(result, terminal_width))
+                .map(|result| list_human(result, &home, terminal_width))
                 .collect::<Vec<_>>()
                 .join("\n"),
         }
@@ -93,7 +96,7 @@ fn list_summary(results: &[ListResult], json: bool) -> String {
 
 /// `--format tsv`: `T<n>`, status, project or `desk`, thread, assignee and title per line,
 /// `-` for an empty field. Control characters become spaces, so no field forges a row.
-fn list_tsv(results: &[ListResult]) -> String {
+fn list_tsv(results: &[ListResult], home: &str) -> String {
     let rows: Vec<&ListRow> = results.iter().flat_map(|result| &result.rows).collect();
     let labels = distinct_scope_labels(rows.iter().map(|row| row.project.clone()), |path| {
         rows.iter()
@@ -118,7 +121,7 @@ fn list_tsv(results: &[ListResult]) -> String {
             .map(String::as_str)
             .unwrap_or("desk");
         out.push_str(&format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\n",
+            "{home}{}\t{}\t{}\t{}\t{}\t{}\n",
             row.number,
             status_name(row.status),
             field(scope),
@@ -130,7 +133,7 @@ fn list_tsv(results: &[ListResult]) -> String {
     out
 }
 
-fn list_human(result: &ListResult, terminal_width: Option<usize>) -> String {
+fn list_human(result: &ListResult, home: &str, terminal_width: Option<usize>) -> String {
     let output_width = terminal_width.unwrap_or(usize::MAX);
     let groups: &[(Option<HumanStatus>, &str)] = match result.view {
         ListView::Open => &[
@@ -164,6 +167,7 @@ fn list_human(result: &ListResult, terminal_width: Option<usize>) -> String {
         if result.group != GroupBy::None {
             append_arranged_groups(
                 &mut output,
+                home,
                 rows,
                 result.group,
                 labels.as_ref(),
@@ -179,7 +183,7 @@ fn list_human(result: &ListResult, terminal_width: Option<usize>) -> String {
                 append_row(
                     &mut output,
                     row,
-                    " ",
+                    (" ", home),
                     output_width,
                     true,
                     true,
@@ -189,6 +193,7 @@ fn list_human(result: &ListResult, terminal_width: Option<usize>) -> String {
         } else if result.include_scope {
             append_scope_groups(
                 &mut output,
+                home,
                 rows,
                 labels.as_ref().expect("scope labels"),
                 output_width,
@@ -196,6 +201,7 @@ fn list_human(result: &ListResult, terminal_width: Option<usize>) -> String {
         } else {
             append_rows(
                 &mut output,
+                home,
                 &rows,
                 " ",
                 output_width,
@@ -223,6 +229,7 @@ fn list_human(result: &ListResult, terminal_width: Option<usize>) -> String {
 /// row's scope.
 fn append_arranged_groups(
     output: &mut String,
+    home: &str,
     rows: Vec<&ListRow>,
     group: GroupBy,
     labels: Option<&BTreeMap<Option<String>, String>>,
@@ -244,7 +251,7 @@ fn append_arranged_groups(
             append_row(
                 output,
                 row,
-                "    ",
+                ("    ", home),
                 output_width,
                 group != GroupBy::Thread,
                 group != GroupBy::Assignee,
@@ -257,6 +264,7 @@ fn append_arranged_groups(
 
 fn append_scope_groups(
     output: &mut String,
+    home: &str,
     rows: Vec<&ListRow>,
     labels: &BTreeMap<Option<String>, String>,
     output_width: usize,
@@ -279,12 +287,13 @@ fn append_scope_groups(
                 .expect("label for displayed scope"),
         );
         append_wrapped(output, "  ", "  ", &label, output_width);
-        append_rows(output, &rows, "    ", output_width, true);
+        append_rows(output, home, &rows, "    ", output_width, true);
     }
 }
 
 fn append_rows(
     output: &mut String,
+    home: &str,
     rows: &[&ListRow],
     indent: &str,
     output_width: usize,
@@ -294,7 +303,7 @@ fn append_rows(
         append_row(
             output,
             row,
-            indent,
+            (indent, home),
             output_width,
             include_thread,
             include_thread,
@@ -314,11 +323,11 @@ fn after_text(link: &AfterLink) -> String {
 
 /// One task row. `include_assignee` paints `@assignee` and `⎇ base`; `due` shows when either
 /// flag does. Both flags drop out for a direct listing (detail blocks carry them) and each
-/// drops out for the dimension a group names.
+/// drops out for the dimension a group names. `home` stands before the number, or is empty.
 fn append_row(
     output: &mut String,
     row: &ListRow,
-    indent: &str,
+    (indent, home): (&str, &str),
     output_width: usize,
     include_thread: bool,
     include_assignee: bool,
@@ -378,8 +387,8 @@ fn append_row(
         content.push_str(mark);
     }
     let first_prefix = match row.number {
-        TaskName::Number(number) => format!("{indent}- {number} "),
-        TaskName::Local(handle) => format!("{indent}- {handle} "),
+        TaskName::Number(number) if home.is_empty() => format!("{indent}- {number} "),
+        name => format!("{indent}- {home}{name} "),
     };
     let continuation_prefix = " ".repeat(first_prefix.len());
     append_wrapped(

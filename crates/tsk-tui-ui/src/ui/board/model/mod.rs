@@ -1,5 +1,6 @@
 //! Session-only board state, forms, selection, and recovery presentation.
 
+mod all;
 mod branch_cache;
 mod cards;
 mod chrome_state;
@@ -7,6 +8,7 @@ mod envs;
 mod filter_pickers;
 mod form;
 mod gesture;
+mod homes;
 mod navigation;
 mod project_picker;
 mod quick_add;
@@ -43,6 +45,7 @@ use crate::worker_hub::WorkerWaker;
 pub use super::snapshot::BoardSnapshot;
 use super::view_cache::DerivedViewCache;
 
+pub use self::all::{AllFolds, AllHome, AllView, Lens, Said};
 pub(in crate::ui::board) use self::branch_cache::Repository;
 pub use self::branch_cache::REFRESHING_BRANCHES;
 use self::branch_cache::{BasePickerResult, BasePickerWorker, DefaultBranchCache};
@@ -60,7 +63,9 @@ pub(super) use self::filter_pickers::{
 use self::form::PreviewForm;
 pub(super) use self::form::{BoardForm, TaskEditSave};
 pub(super) use self::gesture::MouseGestureState;
-pub(super) use self::navigation::{BoardLocation, DIRTY_TASK_SWITCH_REFUSAL};
+use self::homes::Homes;
+pub use self::homes::{HomeChoice, HomeEntry, HomeStatus};
+pub(super) use self::navigation::{BoardLocation, DIRTY_TASK_SWITCH_REFUSAL, TYPED_TEXT_REFUSAL};
 pub use self::navigation::{FilterTab, ProjectsView};
 pub(super) use self::project_picker::ProjectPickerState;
 pub use self::project_picker::{project_option_label, PickerTab, ProjectScopeOption};
@@ -120,6 +125,8 @@ pub enum BoardInputMode {
     LaunchCard,
     /// The sync card owns input: a change that Home did not take awaits a choice.
     SyncCard,
+    /// What was typed on a board that closed owns input, until it is copied and discarded.
+    TypedCard,
     /// A cursor-pinned clean worktree is awaiting y/n/Esc cleanup choice.
     CleanupConfirm,
     /// A dirty worktree can only be kept and completed, or cancelled.
@@ -175,6 +182,8 @@ pub enum IntentOutcome {
     Persisted,
     /// The change to take back is in the history of the machine that has this board's store.
     UndoElsewhere,
+    /// The delete that a notice names is to take back there, and nothing else.
+    UndoDeleteElsewhere,
     /// Leave the board UI.
     Quit,
 }
@@ -274,6 +283,8 @@ pub struct BoardModel {
     /// A preview seat's request for the outer board (a sub-header opening a thread view
     /// that only the outer board can show). Drained by the dispatcher after each intent.
     pub(super) outer_request: Option<BoardIntent>,
+    /// The Homes whose boards are open in this terminal, when there are several.
+    pub(super) homes: Homes,
     /// Furthest cleanup-card scroll the last painted card could show (renderer-recorded).
     pub(super) cleanup_max_scroll: Cell<usize>,
     /// The painted cleanup card's option rows, so `↑`/`↓` scroll the selection into view.
@@ -423,6 +434,7 @@ impl BoardModel {
             mark_mode: false,
             marked_ids: BTreeSet::new(),
             outer_request: None,
+            homes: Homes::default(),
             cleanup_max_scroll: Cell::new(usize::MAX),
             cleanup_layout: std::cell::RefCell::default(),
             form: None,

@@ -4,7 +4,9 @@ use std::path::Path;
 
 use crate::domain::{HumanStatus, TaskScope};
 use crate::ui::capture::CaptureField;
-use crate::ui::render::{self, BoardSurface, NavChipKind, NavChipPaint, NavPaint, VerbEntry};
+use crate::ui::render::{
+    self, BoardSurface, HomePaint, NavChipKind, NavChipPaint, NavPaint, VerbEntry,
+};
 use crate::ui::tier;
 
 use super::super::chrome::{notice_framed, row_width, DELETE_NOTICE_UNDO};
@@ -416,7 +418,13 @@ pub(super) fn footer_context(model: &BoardModel, surface: BoardSurface) -> Strin
         return format!(" {}", model.env_paint().project_path(&edit.path));
     }
     let mut context = match surface {
-        BoardSurface::Desk => " desk".to_string(),
+        BoardSurface::Desk if model.is_all_painted() => {
+            return format!(" all desks{}", model.homes_standing());
+        }
+        BoardSurface::Desk => match model.home_name().filter(|_| model.is_on_all()) {
+            Some(home) => format!(" {home} · desk"),
+            None => " desk".to_string(),
+        },
         BoardSurface::Projects | BoardSurface::ThreadView => " projects".to_string(),
         BoardSurface::Project => {
             let path = model.archived_focus().or_else(|| model.active_project());
@@ -463,6 +471,8 @@ pub(super) fn nav_paint(model: &BoardModel) -> NavPaint {
         None => label,
     };
     let chip = match (&model.board_location, model.projects_view()) {
+        // A filter is by the projects, threads and people of one Home.
+        _ if model.is_on_all() => None,
         (BoardLocation::Desk, _) => Some(NavChipPaint {
             label: model
                 .desk_filter()
@@ -493,6 +503,15 @@ pub(super) fn nav_paint(model: &BoardModel) -> NavPaint {
         _ => None,
     };
     NavPaint {
+        // The preview is a column of the board that says it.
+        home: model
+            .home_chip()
+            .filter(|_| !model.preview_seat)
+            .map(|label| HomePaint {
+                label,
+                is_closed: model.is_home_closed()
+                    && model.all_view().is_none_or(|all| all.homes().is_empty()),
+            }),
         active: model.nav_tab(),
         slot2_label,
         slot2_project: model.selected_project().is_some() || model.focus_is_archived(),
@@ -523,11 +542,25 @@ pub(super) fn status_row_content(
     let bulk_count = model.visible_delete_notice_count();
     let notice = model.visible_delete_notice().map(|title| match bulk_count {
         Some(count) => format!(
-            "deleted {count} {} · {DELETE_NOTICE_UNDO}",
-            if count == 1 { "task" } else { "tasks" }
+            "deleted {count} {}{} · {DELETE_NOTICE_UNDO}",
+            if count == 1 { "task" } else { "tasks" },
+            // On the list of all Homes.
+            model
+                .delete_notice_label()
+                .map(|home| format!(" in {home}"))
+                .unwrap_or_default(),
         ),
         None => notice_framed(model.delete_notice_label(), title, true),
     });
+    // The marks of the list of all Homes are those of one of them, which the cursor may have left.
+    let marks = match (
+        model.all_view().and_then(|all| all.marks()),
+        model.marked_count(),
+    ) {
+        (Some((home, count)), _) => format!("{count} in {}", home.name),
+        (None, 0) => String::new(),
+        (None, count) => count.to_string(),
+    };
     let status_owned = match (notice.as_deref(), model.message()) {
         (Some(notice), Some(msg)) => Some(format!("{notice}  ·  {msg}")),
         (Some(notice), None) => Some(notice.to_string()),
@@ -538,12 +571,11 @@ pub(super) fn status_row_content(
             if model.mark_mode_active()
                 && (model.cleanup_prompt().is_some() || model.dispatch_prompt().is_some()) =>
         {
-            Some(format!("multi-select · {} selected", model.marked_count()))
+            Some(format!("multi-select · {marks} selected"))
         }
-        (None, None) if model.mark_mode_active() && model.marked_count() > 0 => Some(format!(
-            "multi-select · {} selected · esc clear",
-            model.marked_count()
-        )),
+        (None, None) if model.mark_mode_active() && !marks.is_empty() => {
+            Some(format!("multi-select · {marks} selected · esc clear"))
+        }
         (None, None) if model.mark_mode_active() => {
             Some("multi-select · space/click mark · esc exit".to_string())
         }

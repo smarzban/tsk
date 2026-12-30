@@ -8,7 +8,9 @@
 //! background result the model asked to show, work still in flight, or an age label due to
 //! tick over. An idle board on a quiet store paints nothing.
 
+use std::cell::RefCell;
 use std::io::{self, Write};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, KeyCode, KeyModifiers};
@@ -16,7 +18,7 @@ use ratatui_core::backend::Backend;
 use ratatui_core::layout::{Position, Rect};
 use ratatui_core::terminal::Terminal;
 
-use super::backend::{BoardBackend, LocalBoardBackend};
+use super::backend::{BoardBackend, LocalBoardBackend, RemoteBoardBackend};
 use super::worker_hub::{WorkerHub, WorkerWaker};
 use super::{board_background_step, mouse_intent_target};
 use super::{
@@ -26,6 +28,7 @@ use super::{
     sync_frame_presentation, take_pending_after_paint, tick_drag_autoscroll, BoardDispatchRoute,
     BoardIntentTarget, FramePoll, ReflowRowClick, RoutedBoardIntent, StoreWatch,
 };
+use crate::cli::home::Failure;
 use crate::dispatch::{self, ExecutionRouter, HostKind, SystemDispatchHost};
 use crate::domain::DomainState;
 use crate::linked_branches::LinkedBranches;
@@ -35,10 +38,10 @@ use crate::store::TaskStore;
 use crate::ui::board::{draw_board, BoardModel};
 use crate::ui::input::BoardIntent;
 use crate::ui::mouse::{
-    focused_mouse_area, map_responsive_board_mouse, press_on_focused_surface,
+    focused_mouse_area, home_target_at, map_responsive_board_mouse, press_on_focused_surface,
     wide_mouse_focus_intent, ScrollbarMouse, TerminalInputGuard,
 };
-use crate::ui::render::QueueHitMap;
+use crate::ui::render::{QueueHitMap, QueueHitTarget};
 use crate::ui::scheduler;
 use crate::ui::text_select::{frame_rows, FrameRow};
 
@@ -63,6 +66,29 @@ impl BoardEvents for TerminalEvents {
     }
 }
 
+type CopyText = dyn FnMut(&str) -> bool;
+
+/// Where copied text goes: the terminal's clipboard, but for tests.
+#[derive(Clone)]
+pub(crate) struct Clipboard(Rc<RefCell<CopyText>>);
+
+impl Clipboard {
+    fn new(copy: impl FnMut(&str) -> bool + 'static) -> Self {
+        Self(Rc::new(RefCell::new(copy)))
+    }
+
+    /// Whether the terminal was given `text`.
+    pub(crate) fn copy(&self, text: &str) -> bool {
+        (self.0.borrow_mut())(text)
+    }
+}
+
+impl std::fmt::Debug for Clipboard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Clipboard")
+    }
+}
+
 /// What a board session reads from its environment once, at the start.
 #[derive(Debug, Clone)]
 pub(crate) struct SessionEnv {
@@ -76,6 +102,7 @@ pub(crate) struct SessionEnv {
     pub(crate) waker: WorkerWaker,
     /// Opens an artifact in the system's own app.
     pub(crate) opener: Opener,
+    pub(crate) clipboard: Clipboard,
     /// The way to the machines that joined the board, kept for the session with its open links.
     pub(crate) router: ExecutionRouter,
 }
@@ -94,6 +121,7 @@ impl SessionEnv {
             } else {
                 Opener::system()
             },
+            clipboard: Clipboard::new(crate::ui::text_select::copy_to_clipboard),
             router: ExecutionRouter::default(),
         }
     }
@@ -129,6 +157,22 @@ pub(crate) enum Step {
     Quit,
 }
 
+/// What the loop steps: one board, or the boards of several Homes.
+pub(crate) trait Turns {
+    /// One turn of the loop: background work, a paint when due, then one event or an idle
+    /// tick.
+    fn step<B, W, E>(
+        &mut self,
+        terminal: &mut Terminal<B>,
+        input: &mut TerminalInputGuard<W>,
+        events: &mut E,
+    ) -> io::Result<Step>
+    where
+        B: Backend<Error = io::Error>,
+        W: Write,
+        E: BoardEvents;
+}
+
 /// The last frame painted: its hit map, and the size and render generation it was painted at.
 #[derive(Debug, Default)]
 struct PaintedFrame {
@@ -143,6 +187,22 @@ impl PaintedFrame {
     /// The painted hit map when it still describes the model at `area` and `render_gen`.
     fn live_hits(&self, area: Rect, render_gen: u64) -> Option<&QueueHitMap> {
         (self.key == Some((area, render_gen))).then_some(&self.hits)
+    }
+}
+
+/// What a press on the list of all Homes was on: the row, and the task that is open beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Pressed {
+    row: Option<QueueHitTarget>,
+    beside: Option<uuid::Uuid>,
+}
+
+impl Pressed {
+    fn at(model: &BoardModel, hits: &QueueHitMap, pos: Position) -> Self {
+        Self {
+            row: home_target_at(hits, pos),
+            beside: model.cursor_row(),
+        }
     }
 }
 
@@ -173,9 +233,12 @@ pub(crate) struct BoardSession<S = LocalBoardBackend> {
     render_gen: u64,
     /// When the soonest painted age label next reads differently.
     age_repaint_at: Option<Instant>,
-    clipboard: Box<dyn FnMut(&str) -> bool>,
+    /// What was asked for on the list of all Homes, for whoever has their boards.
+    asked: Vec<(BoardDispatchRoute, BoardIntent)>,
+    /// What was under the pointer there as the button went down.
+    pressed: Option<Pressed>,
     /// Where background work says it landed.
-    hub: WorkerHub,
+    hub: Rc<WorkerHub>,
     /// Frames painted, for tests and benches.
     pub(crate) redraws: u64,
 }
@@ -184,20 +247,28 @@ impl<S: BoardBackend> BoardSession<S> {
     pub(crate) fn new(
         store: S,
         domain: DomainState,
+        model: BoardModel,
+        quick_capture: bool,
+        env: SessionEnv,
+        area: Rect,
+    ) -> Self {
+        let hub = Rc::new(WorkerHub::new());
+        Self::in_hub(hub, store, domain, model, quick_capture, env, area)
+    }
+
+    /// [`Self::new`], for a board whose background work says in `hub` that it landed.
+    pub(crate) fn in_hub(
+        hub: Rc<WorkerHub>,
+        store: S,
+        domain: DomainState,
         mut model: BoardModel,
         quick_capture: bool,
         mut env: SessionEnv,
         area: Rect,
     ) -> Self {
-        if env.update_opt_out {
-            model.set_update_check(None);
-        }
-        model.opened_by_the_owner(env.is_owner());
-        let hub = WorkerHub::new();
         env.waker = hub.waker();
-        model.attach_worker_waker(hub.waker());
         store.wake_through(hub.waker());
-        model.set_present(store.present());
+        attach(&mut model, &env, &store);
         let store_watch = if let Some(store) = store.local_store() {
             model.attach_linked_branches(LinkedBranches::new(env.router.clone(), hub.waker()));
             // `load_board` just read the store, so seed the watch from that snapshot: the first
@@ -226,7 +297,8 @@ impl<S: BoardBackend> BoardSession<S> {
             dirty: true,
             render_gen: 0,
             age_repaint_at: None,
-            clipboard: Box::new(crate::ui::text_select::copy_to_clipboard),
+            asked: Vec::new(),
+            pressed: None,
             hub,
             redraws: 0,
         }
@@ -235,14 +307,35 @@ impl<S: BoardBackend> BoardSession<S> {
     /// Send copied text somewhere other than the terminal's clipboard (tests).
     #[cfg(test)]
     pub(crate) fn with_clipboard(mut self, clipboard: impl FnMut(&str) -> bool + 'static) -> Self {
-        self.clipboard = Box::new(clipboard);
+        self.set_clipboard(clipboard);
         self
+    }
+
+    /// The same, on a session that somebody else has.
+    #[cfg(test)]
+    pub(crate) fn set_clipboard(&mut self, clipboard: impl FnMut(&str) -> bool + 'static) {
+        self.env.clipboard = Clipboard::new(clipboard);
     }
 
     /// Have `intent` done as if a key or a click had asked for it.
     #[cfg(test)]
     pub(crate) fn dispatch(&mut self, route: BoardDispatchRoute, intent: BoardIntent) {
-        let quit = dispatch_board_intent_in(
+        assert!(!self.run(route, intent).expect("dispatched"));
+    }
+
+    /// Have `intent` done on this board. Returns whether that ends the session.
+    pub(crate) fn run(
+        &mut self,
+        route: BoardDispatchRoute,
+        intent: BoardIntent,
+    ) -> io::Result<bool> {
+        let quit = self.scoped(|it| it.dispatch_now(route, intent));
+        self.mark_dirty();
+        quit
+    }
+
+    fn dispatch_now(&mut self, route: BoardDispatchRoute, intent: BoardIntent) -> io::Result<bool> {
+        dispatch_board_intent_in(
             &self.env,
             &self.store,
             &mut self.domain,
@@ -251,12 +344,63 @@ impl<S: BoardBackend> BoardSession<S> {
             intent,
             &mut self.save_recovery,
             self.quick_capture,
-        );
-        assert!(!quit.expect("dispatched"));
-        self.mark_dirty();
+        )
     }
 
-    fn mark_dirty(&mut self) {
+    /// Do what a key or a click asked for. On the list of all Homes nothing is done here: it may be for
+    /// another one, which [`Self::take_asked`] leaves to whoever has them all.
+    fn act(&mut self, route: BoardDispatchRoute, intent: BoardIntent) -> io::Result<bool> {
+        if self.model.is_on_all() {
+            self.asked.push((route, intent));
+            return Ok(false);
+        }
+        self.dispatch_now(route, intent)
+    }
+
+    /// Have `intent` be asked for, as a key or a click on the list of all Homes does.
+    #[cfg(test)]
+    pub(crate) fn ask(&mut self, route: BoardDispatchRoute, intent: BoardIntent) {
+        self.asked.push((route, intent));
+    }
+
+    pub(crate) fn take_asked(&mut self) -> Vec<(BoardDispatchRoute, BoardIntent)> {
+        std::mem::take(&mut self.asked)
+    }
+
+    /// The first click of two, which the second one is compared with where the columns moved between.
+    pub(super) fn take_first_click(&mut self) -> ReflowRowClick {
+        std::mem::take(&mut self.reflow_click)
+    }
+
+    pub(super) fn set_first_click(&mut self, click: ReflowRowClick) {
+        self.reflow_click = click;
+    }
+
+    /// Let go of what the mouse began and of a key that waits for its frame. The rows under it may be of a
+    /// board that is closed by now, or this board does not show any more.
+    pub(super) fn drop_input(&mut self) {
+        self.drag_gesture.clear();
+        self.scrollbar_drag = false;
+        self.reflow_click.clear();
+        self.pressed = None;
+        self.pending_event = None;
+        self.model.end_mouse_press();
+        self.model.clear_text_selection();
+    }
+
+    /// Have `model` in the place of the one that shows. That one is given back.
+    pub(crate) fn swap_model(&mut self, mut model: BoardModel) -> BoardModel {
+        attach(&mut model, &self.env, &self.store);
+        let last = std::mem::replace(&mut self.model, model);
+        self.scoped(|it| {
+            it.store.adopt_settings(&mut it.model);
+            it.model.sync_from_domain(&it.domain);
+        });
+        self.shows_in(self.area);
+        last
+    }
+
+    pub(super) fn mark_dirty(&mut self) {
         self.dirty = true;
         self.render_gen = self.render_gen.wrapping_add(1);
     }
@@ -268,21 +412,61 @@ impl<S: BoardBackend> BoardSession<S> {
         self.drag_gesture.last_drag_row().is_some() || self.model.text_selection().is_some()
     }
 
-    /// One turn of the loop: background work, a paint when due, then one event or an idle
-    /// tick.
-    pub(crate) fn step<B, W, E>(
-        &mut self,
-        terminal: &mut Terminal<B>,
-        input: &mut TerminalInputGuard<W>,
-        events: &mut E,
-    ) -> io::Result<Step>
-    where
-        B: Backend<Error = io::Error>,
-        W: Write,
-        E: BoardEvents,
-    {
+    /// Do `work` as this board: its paths are those of its own machine, and the owner goes by the name
+    /// that they have there. Whatever reads or paints a board goes through here, as this thread may
+    /// have several.
+    pub(super) fn scoped<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
         let elsewhere = self.store.local_store().is_none();
-        crate::scope::with_projects_elsewhere(elsewhere, || self.turn(terminal, input, events))
+        let owner = self.store.owner_name();
+        let work = || crate::scope::with_projects_elsewhere(elsewhere, || work(self));
+        match owner {
+            Some(owner) => crate::domain::with_owner_name(owner.0, work),
+            None => work(),
+        }
+    }
+
+    /// Keep up with the board while another one shows: no paint, and no event.
+    pub(crate) fn follow(&mut self) {
+        self.scoped(|it| {
+            it.model.expire_ephemeral_message();
+            it.model.expire_delete_notice();
+            it.model.set_present(it.store.present());
+            super::revalidate_board_from_store(
+                &it.store,
+                &mut it.domain,
+                &mut it.model,
+                &mut it.store_watch,
+                &it.save_recovery,
+            );
+        });
+    }
+
+    /// Whether something here would be lost or out of sight: a draft, or a save that failed.
+    pub(crate) fn has_unsaved_work(&self) -> bool {
+        self.save_recovery.is_pending() || self.model.has_unsaved_work()
+    }
+
+    /// Begin anew with `domain` and `model`, as the board opened just now, or has none any more.
+    pub(crate) fn begin_anew(&mut self, domain: DomainState, mut model: BoardModel) {
+        attach(&mut model, &self.env, &self.store);
+        self.domain = domain;
+        self.model = model;
+        self.save_recovery = SaveRecovery::new();
+        self.store_watch = StoreWatch::new();
+        self.shows_in(self.area);
+    }
+
+    /// This board shows from now on, in `area`. What was pressed or painted before is of another one.
+    pub(crate) fn shows_in(&mut self, area: Rect) {
+        self.area = area;
+        self.frame = PaintedFrame::default();
+        self.asked.clear();
+        self.drop_input();
+        self.mark_dirty();
+    }
+
+    pub(crate) fn area(&self) -> Rect {
+        self.area
     }
 
     fn turn<B, W, E>(
@@ -449,7 +633,6 @@ impl<S: BoardBackend> BoardSession<S> {
         }
         sync_frame_presentation(self.area, &self.model);
         let area = self.area;
-        let env = &self.env;
         let quick_capture = self.quick_capture;
         match next {
             Event::Key(key) if board_takes_key(&key) => {
@@ -473,31 +656,16 @@ impl<S: BoardBackend> BoardSession<S> {
                 else {
                     return Ok(Step::Continue);
                 };
-                if dispatch_board_intent_in(
-                    env,
-                    &self.store,
-                    &mut self.domain,
-                    &mut self.model,
-                    BoardDispatchRoute { area, target },
-                    intent,
-                    &mut self.save_recovery,
-                    quick_capture,
-                )? {
+                if self.act(BoardDispatchRoute { area, target }, intent)? {
                     return Ok(Step::Quit);
                 }
                 if return_to_index
-                    && dispatch_board_intent_in(
-                        env,
-                        &self.store,
-                        &mut self.domain,
-                        &mut self.model,
+                    && self.act(
                         BoardDispatchRoute {
                             area,
                             target: BoardIntentTarget::Outer,
                         },
                         BoardIntent::StageLeft,
-                        &mut self.save_recovery,
-                        quick_capture,
                     )?
                 {
                     return Ok(Step::Quit);
@@ -514,16 +682,7 @@ impl<S: BoardBackend> BoardSession<S> {
                 } else {
                     BoardIntentTarget::Outer
                 };
-                if dispatch_board_intent_in(
-                    env,
-                    &self.store,
-                    &mut self.domain,
-                    &mut self.model,
-                    BoardDispatchRoute { area, target },
-                    intent,
-                    &mut self.save_recovery,
-                    quick_capture,
-                )? {
+                if self.act(BoardDispatchRoute { area, target }, intent)? {
                     return Ok(Step::Quit);
                 }
                 Ok(Step::Continue)
@@ -564,7 +723,7 @@ impl<S: BoardBackend> BoardSession<S> {
             scrollbar_drag,
             reflow_click,
             render_gen,
-            clipboard,
+            pressed,
             ..
         } = self;
         let frame_hits = &frame.hits;
@@ -598,16 +757,7 @@ impl<S: BoardBackend> BoardSession<S> {
                 reflow_click.clear();
                 drag_gesture.clear();
                 let target = mouse_intent_target(model, area, mouse, frame_hits, &intent);
-                if dispatch_board_intent_in(
-                    env,
-                    store,
-                    domain,
-                    model,
-                    BoardDispatchRoute { area, target },
-                    intent,
-                    save_recovery,
-                    quick_capture,
-                )? {
+                if self.act(BoardDispatchRoute { area, target }, intent)? {
                     return Ok(Step::Quit);
                 }
                 return Ok(Step::Continue);
@@ -656,11 +806,19 @@ impl<S: BoardBackend> BoardSession<S> {
                 model.end_mouse_press();
                 match drag_gesture.handle(DragSelectPhase::Release, pos, model.text_selection()) {
                     DragSelectOutcome::Copy => {
-                        copy_drag_selection(model, drag_gesture, &frame.hits, clipboard);
+                        let mut copy = |text: &str| env.clipboard.copy(text);
+                        copy_drag_selection(model, drag_gesture, &frame.hits, &mut copy);
                         return Ok(Step::Continue);
                     }
                     DragSelectOutcome::Click(down) => {
                         model.clear_text_selection();
+                        // A board changed while the button was down, and something else is there now.
+                        // On the list of all Homes that may be the task of another one.
+                        let now = Pressed::at(model, frame_hits, down);
+                        if model.is_on_all() && pressed.take() != Some(now) {
+                            reflow_click.clear();
+                            return Ok(Step::Continue);
+                        }
                         click = crossterm::event::MouseEvent {
                             kind: MouseEventKind::Down(MouseButton::Left),
                             column: down.x,
@@ -703,6 +861,7 @@ impl<S: BoardBackend> BoardSession<S> {
                 } else {
                     model.end_mouse_press();
                 }
+                *pressed = Some(Pressed::at(model, frame_hits, pos));
                 let _ = drag_gesture.handle(DragSelectPhase::Press, pos, None);
                 // The frame painted before this press kept no rows. The next one does, before
                 // any drag is read: a press alone changes no row.
@@ -737,20 +896,57 @@ impl<S: BoardBackend> BoardSession<S> {
             return Ok(Step::Continue);
         };
         let target = mouse_intent_target(model, area, click, frame_hits, &intent);
-        if dispatch_board_intent_in(
-            env,
-            store,
-            domain,
-            model,
-            BoardDispatchRoute { area, target },
-            intent,
-            save_recovery,
-            quick_capture,
-        )? {
+        if self.act(BoardDispatchRoute { area, target }, intent)? {
             return Ok(Step::Quit);
         }
         Ok(Step::Continue)
     }
+}
+
+impl BoardSession<RemoteBoardBackend> {
+    /// Take back the `entry` of the history at Home, if it is still the last one there.
+    pub(super) fn undo_only(&mut self, entry: &str) -> Result<String, Failure> {
+        self.scoped(|it| {
+            it.model.clear_marks();
+            let undone = it.store.undo_only(&mut it.domain, entry);
+            if undone.is_ok() {
+                it.model.sync_from_domain(&it.domain);
+            }
+            it.mark_dirty();
+            undone
+        })
+    }
+
+    /// Whether a save failed here, and waits for somebody to say what to do.
+    pub(super) fn has_failed_save(&self) -> bool {
+        self.save_recovery.is_pending()
+    }
+}
+
+impl<S: BoardBackend> Turns for BoardSession<S> {
+    fn step<B, W, E>(
+        &mut self,
+        terminal: &mut Terminal<B>,
+        input: &mut TerminalInputGuard<W>,
+        events: &mut E,
+    ) -> io::Result<Step>
+    where
+        B: Backend<Error = io::Error>,
+        W: Write,
+        E: BoardEvents,
+    {
+        self.scoped(|it| it.turn(terminal, input, events))
+    }
+}
+
+/// Have `model` be the one of a session in `env` over `store`.
+fn attach(model: &mut BoardModel, env: &SessionEnv, store: &dyn BoardBackend) {
+    if env.update_opt_out {
+        model.set_update_check(None);
+    }
+    model.opened_by_the_owner(env.is_owner());
+    model.attach_worker_waker(env.waker.clone());
+    model.set_present(store.present());
 }
 
 /// Paint one board frame and keep what the loop reads back from it.

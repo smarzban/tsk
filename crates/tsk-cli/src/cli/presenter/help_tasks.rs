@@ -1,8 +1,8 @@
 //! Help screens for task mutation commands.
 
 use super::help::{
-    exit_line, group, help, lines, HelpDoc, ARTIFACTS_USAGE, CHECKS_USAGE, CLEAN_USAGE,
-    DISPATCH_USAGE, EDIT_USAGE, REPLY_USAGE, STATUS_USAGE, STEPS_USAGE,
+    exit_line, group, help, home_refusals, lines, HelpDoc, ARTIFACTS_USAGE, CHECKS_USAGE,
+    CLEAN_USAGE, DISPATCH_USAGE, EDIT_USAGE, HOME_OPTION, REPLY_USAGE, STATUS_USAGE, STEPS_USAGE,
 };
 use crate::cli::CliOutput;
 
@@ -48,7 +48,7 @@ pub fn steps_help() -> CliOutput {
                     ("--last", "at the bottom"),
                 ],
             ),
-            group("Options", &[("--state-dir <dir>", "use another board store")]),
+            group("Options", &[HOME_OPTION, ("--state-dir <dir>", "use another board store")]),
             group(
                 "Output",
                 &[
@@ -67,8 +67,7 @@ pub fn steps_help() -> CliOutput {
         ],
         refusals: vec![
             "unknown-task, soft-deleted-task, empty-step-text, invalid-step-text".into(),
-            "unknown-step, ambiguous-step, same-step".into(),
-        ],
+            "unknown-step, ambiguous-step, same-step".into(), home_refusals()],
         exit: exit_line(
             "step created, toggled, renamed, moved, or removed",
             Some("step refusal, verify with list before retrying"),
@@ -111,6 +110,7 @@ pub fn artifacts_help() -> CliOutput {
                 "Options",
                 &[
                     ("--label <text>", "with add: a short name for the target"),
+                    HOME_OPTION,
                     ("--state-dir <dir>", "use another board store"),
                 ],
             ),
@@ -131,8 +131,7 @@ pub fn artifacts_help() -> CliOutput {
         refusals: vec![
             "unknown-task, soft-deleted-task, unknown-artifact".into(),
             "invalid-artifact, artifact-too-long, empty-artifact-label, artifact-label-too-long"
-                .into(),
-        ],
+                .into(), home_refusals()],
         exit: exit_line(
             "listed, attached, relabeled, already attached, or removed",
             Some("artifact refusal, nothing persisted"),
@@ -166,7 +165,10 @@ pub fn checks_help() -> CliOutput {
             ),
             group(
                 "Options",
-                &[("--state-dir <dir>", "use another board store")],
+                &[
+                    HOME_OPTION,
+                    ("--state-dir <dir>", "use another board store"),
+                ],
             ),
             group(
                 "Output",
@@ -181,7 +183,10 @@ pub fn checks_help() -> CliOutput {
             "tsk checks T12 set 1 failed".into(),
             "tsk checks T12 set 1=passed 2=passed 3=failed".into(),
         ],
-        refusals: vec!["unknown-task, soft-deleted-task, not-in-review, unknown-check".into()],
+        refusals: vec![
+            "unknown-task, soft-deleted-task, not-in-review, unknown-check".into(),
+            home_refusals(),
+        ],
         exit: exit_line(
             "check set, or it already had that state",
             Some("check refusal, nothing persisted"),
@@ -393,6 +398,7 @@ pub fn status_help() -> CliOutput {
             group(
                 "Options",
                 &[
+                    HOME_OPTION,
                     ("--state-dir <dir>", "use another board store"),
                     ("--flag=<value>", "use = for a value that starts with -"),
                 ],
@@ -421,8 +427,7 @@ pub fn status_help() -> CliOutput {
             "several tasks, or --reply: would-dispatch; --reply: not-blocked, empty-reply".into(),
             "started: after-not-done, agent-gone, other-host, other-environment, ambiguous-environment, needs-git-project, unknown-agent, agent-config, unknown-base, no-default-base, host-failed, unsafe-state-dir, and on Windows unsupported-platform".into(),
             "done --clean: the clean codes except not-dispatched and already-cleaned".into(),
-            "done --merge: the --clean codes, not-dispatched, already-cleaned, gh-unavailable, no-pr, pr-not-open, pr-base-mismatch, merge-failed, merge-config".into(),
-        ],
+            "done --merge: the --clean codes, not-dispatched, already-cleaned, gh-unavailable, no-pr, pr-not-open, pr-base-mismatch, merge-failed, merge-config".into(), home_refusals()],
         exit: exit_line(
             "status set, or it already had the value",
             Some("status refusal, verify with list before retrying"),
@@ -451,6 +456,7 @@ pub fn reply_help() -> CliOutput {
                         "--send",
                         "also send this reply, and only it, to the task's running agent; the status stays",
                     ),
+                    HOME_OPTION,
                     ("--state-dir <dir>", "use another board store"),
                 ],
             ),
@@ -468,8 +474,7 @@ pub fn reply_help() -> CliOutput {
             "tsk reply T12 -- \"-5 degrees is fine\"".into(),
         ],
         refusals: vec![
-            "unknown-task, soft-deleted-task, not-blocked, empty-reply, text-too-long".into(),
-        ],
+            "unknown-task, soft-deleted-task, not-blocked, empty-reply, text-too-long".into(), home_refusals()],
         exit: exit_line(
             "reply stored",
             Some("reply refusal, verify with list before retrying"),
@@ -533,6 +538,7 @@ pub fn edit_help() -> CliOutput {
                         "--on <who>",
                         "who the open block or review waits on, as for tsk status",
                     ),
+                    HOME_OPTION,
                     ("--state-dir <dir>", "use another board store"),
                     (
                         "--flag=<value>",
@@ -561,8 +567,7 @@ pub fn edit_help() -> CliOutput {
             "active-dispatch: the task's dispatch is not cleaned up, so where it runs stays".into(),
             "--on: not-blocked (nothing open to change), invalid-blocker, text-too-long".into(),
             "invalid-after: the task itself, one not on the board, or one already done".into(),
-            "after-loop: the link would close a loop".into(),
-        ],
+            "after-loop: the link would close a loop".into(), home_refusals()],
         exit: exit_line(
             "fields written, or already had the values",
             Some("edit refusal, verify with list before retrying"),

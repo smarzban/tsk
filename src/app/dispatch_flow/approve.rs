@@ -11,9 +11,13 @@ use crate::save_recovery::SaveRecovery;
 use crate::signing::OwnerKey;
 use crate::ui::board::BoardModel;
 
-/// Said where the key is not. It is on one machine only, which need not be the board's.
-pub(in crate::app) const NO_KEY: &str =
-    "you have no key on this machine · tsk approve --key makes one";
+/// Said where the key is not. It is on one machine only, which need not be the board's. Each named
+/// Home has one of its own.
+fn no_key(home: Option<&str>) -> String {
+    let flag = home.map(|home| format!(" --home {home}"));
+    let flag = flag.unwrap_or_default();
+    format!("you have no key on this machine · tsk approve --key{flag} makes one")
+}
 
 /// Said to an agent that opened the board.
 const OWNER_ONLY: &str = "an approval is the owner's own word, and no agent gives it";
@@ -38,9 +42,12 @@ pub(in crate::app) fn approve_launch(
     if !model.is_the_owners() {
         return model.set_message(OWNER_ONLY);
     }
-    let key = match OwnerKey::read(store.state_dir()) {
+    let key = match OwnerKey::read(store.home_dir()) {
         Ok(Some(key)) => key,
-        Ok(None) => return model.set_message(NO_KEY),
+        Ok(None) => {
+            let why = no_key(store.home_name());
+            return model.set_message(crate::ui::terminal_text(&why));
+        }
         Err(error) => return model.set_message(crate::ui::terminal_text(&error.to_string())),
     };
     let draft = |state: &DomainState| Draft::of(state, TaskAddress::Id(id), &What::Launch, None);
@@ -74,7 +81,10 @@ pub(in crate::app) fn approve_launch(
     match saved {
         Ok(started) => {
             model.sync_from_domain(domain);
-            let done = format!("approved {} for {}", approved.name, approved.machine);
+            // With several Homes in one terminal the word is about the one that shows, and says which.
+            let on = model.home_name().map(|home| format!(" on {home}"));
+            let on = on.unwrap_or_default();
+            let done = format!("approved {}{on} for {}", approved.name, approved.machine);
             model.set_message(with_released(crate::ui::terminal_text(&done), started));
         }
         Err(error) => fail_board_save(domain, model, save_recovery, baseline, error.to_string()),

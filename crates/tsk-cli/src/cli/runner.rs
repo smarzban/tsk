@@ -24,6 +24,7 @@ use crate::devices::HomeCredentials;
 use crate::dispatch::exec::{is_under, Confirm, ExecServer, RunnerLinks, ServedMachine, METHODS};
 use crate::dispatch::{approved_brief, spawn_agent_naming, HostKind, SystemDispatchHost};
 use crate::domain::{AgentHost, ApprovedAction, DomainState, LaunchManifest, MergeWay, TaskScope};
+use crate::homes::{ClientRoot, Paired};
 use crate::repository::repository_root;
 use crate::runner::{read_runner, while_running, write_runner, Run, RunnerCredentials, Trust};
 use crate::signing::OwnerPublicKey;
@@ -175,6 +176,20 @@ fn home(state_dir: &Path) -> Result<HomeCredentials, HomeError> {
     })
 }
 
+/// A machine that runs agents has one Home, without a name: its approvals and dispatches are all of
+/// that one.
+pub fn check_one_home(state_dir: &Path) -> Result<(), HomeError> {
+    let root = ClientRoot::new(state_dir);
+    root.check_is_machine_dir()?;
+    match root.paired()? {
+        Paired::Named(_) => Err(HomeError::refused(
+            "named-homes",
+            "a machine with named Homes runs no agents; pair another state directory for that, with --state-dir",
+        )),
+        Paired::No | Paired::Unnamed(_) => Ok(()),
+    }
+}
+
 /// Have this machine run agents for the board it joined, with the code that was made for that. What
 /// it gets for it opens no board, as its token for the board runs no agents.
 pub fn enroll(
@@ -182,6 +197,17 @@ pub fn enroll(
     stdin: &mut impl Read,
     at_a_terminal: bool,
 ) -> Result<HomeCredentials, HomeError> {
+    home(state_dir)?;
+    // Until the token is kept: the Home gets no name and no other one beside it meanwhile.
+    ClientRoot::new(state_dir).locked(|_| enroll_here(state_dir, stdin, at_a_terminal))
+}
+
+fn enroll_here(
+    state_dir: &Path,
+    stdin: &mut impl Read,
+    at_a_terminal: bool,
+) -> Result<HomeCredentials, HomeError> {
+    check_one_home(state_dir)?;
     let home = home(state_dir)?;
     if at_a_terminal {
         eprint!("Pairing code: ");

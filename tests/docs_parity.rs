@@ -11,7 +11,8 @@ use tsk_tui::domain::{
     BlockDraft, Dispatch, DomainState, EnvId, HumanStatus, ProvenanceOrigin, TaskScope,
 };
 use tsk_tui::ui::board::{
-    apply_intent, BoardInputMode, BoardModel, CardChoice, SyncChoice, SyncTrouble,
+    apply_intent, BoardInputMode, BoardModel, CardChoice, HomeEntry, HomeStatus, SyncChoice,
+    SyncTrouble,
 };
 use tsk_tui::ui::input::{map_key, BoardIntent};
 
@@ -193,9 +194,28 @@ fn unapproved_model(marked: bool) -> BoardModel {
 }
 
 /// An empty board on a device, with a change that its Home did not take.
+/// A machine with two Homes.
+fn homes_model() -> BoardModel {
+    let mut model = selected_model(false);
+    let homes = ["personal", "work"].map(|name| HomeEntry {
+        slot: uuid::Uuid::new_v4(),
+        name: name.into(),
+        status: HomeStatus::Online,
+        waiting: 0,
+    });
+    model.set_homes(&homes, homes[0].slot);
+    model
+}
+
 fn conflict_model() -> BoardModel {
     let mut model = BoardModel::from_tasks(Vec::new(), None);
     model.set_sync_trouble(Some(SyncTrouble {
+        slot: uuid::Uuid::nil(),
+        link: tsk_tui::spool::Link {
+            home_id: tsk_tui::domain::EnvId::parse("studio-664a1c4a").expect("an id"),
+            board_generation: uuid::Uuid::nil(),
+            device_id: uuid::Uuid::nil(),
+        },
         seq: 1,
         home: "studio".into(),
         is_conflict: true,
@@ -283,6 +303,7 @@ fn board_md_palette_table_matches_the_palette_catalog() {
     let with_unapproved = labels(&unapproved_model(false));
     let with_unapproved_marked = labels(&unapproved_model(true));
     let with_conflict = labels(&conflict_model());
+    let with_homes = labels(&homes_model());
 
     model.begin_save_recovery("disk full");
     let recovery = labels(&model);
@@ -334,6 +355,7 @@ fn board_md_palette_table_matches_the_palette_catalog() {
                 &with_unapproved
             }
             "A change waits for you to settle it" => &with_conflict,
+            "This machine has several Homes" => &with_homes,
             "A save has failed" => &recovery,
             "A task-page step is selected" => &with_step,
             "The Projects view has focus" => &on_projects,
@@ -363,6 +385,10 @@ fn board_md_palette_table_matches_the_palette_catalog() {
             "A task with an open block or review is selected or marked" => assert!(
                 !with_selection.contains(label),
                 "{label:?} is documented for an open block or review but a plain selection offers it"
+            ),
+            "This machine has several Homes" => assert!(
+                !with_selection.contains(label),
+                "{label:?} is documented for several Homes but a board of one offers it"
             ),
             "A task is selected and other machines have joined" => assert!(
                 !with_selection.contains(label),
@@ -688,6 +714,27 @@ fn keys_md_sync_card_row_matches_the_card() {
     assert_eq!(press(KeyCode::Esc), Some(BoardIntent::CloseSyncCard));
 }
 
+/// The card of a text that was typed on a board that closed has the keys that its row names, and none
+/// that discards the text by chance.
+#[test]
+fn keys_md_not_saved_row_matches_the_card() {
+    let doc = read_doc("keys.md");
+    let rows = table_after(&doc, "### Decision cards");
+    let row = rows.iter().find(|row| row[0].starts_with("Not saved:"));
+    let options = &row.expect("a row for the card")[1];
+    assert_eq!(options, "`c` copy all of it · `Esc` discard it");
+    let press = |code| {
+        let key = KeyEvent::new(code, KeyModifiers::NONE);
+        map_key(BoardInputMode::TypedCard, key)
+    };
+    assert_eq!(press(KeyCode::Char('c')), Some(BoardIntent::CopyTyped));
+    assert_eq!(press(KeyCode::Esc), Some(BoardIntent::DiscardTyped));
+    for letter in ('a'..='z').filter(|letter| *letter != 'c') {
+        assert_eq!(press(KeyCode::Char(letter)), None, "`{letter}`");
+    }
+    assert_eq!(press(KeyCode::Enter), None);
+}
+
 /// The part of `doc` under `heading`, up to the next heading of the same or a higher level.
 fn section<'a>(doc: &'a str, heading: &str) -> &'a str {
     let start = doc
@@ -717,7 +764,9 @@ fn usage_of(verb: &str) -> Vec<String> {
 }
 
 /// The commands for several machines, and `project`, which says where a project is on each.
-const MACHINE_COMMANDS: [&str; 6] = ["serve", "join", "sync", "runner", "approve", "project"];
+const MACHINE_COMMANDS: [&str; 7] = [
+    "serve", "join", "home", "sync", "runner", "approve", "project",
+];
 
 /// The lines of the usage block under `## <verb>` in cli.md.
 fn documented_usage<'a>(doc: &'a str, verb: &str) -> Vec<&'a str> {
@@ -750,7 +799,7 @@ fn cli_md_usage_of_the_machine_commands_matches_help() {
 #[test]
 fn cli_md_action_tables_match_the_usage() {
     let doc = read_doc("cli.md");
-    for verb in ["serve", "sync", "runner"] {
+    for verb in ["serve", "home", "sync", "runner"] {
         let first = |words: &str| words.split_whitespace().next().map(str::to_string);
         let usage: BTreeSet<String> = documented_usage(&doc, verb)
             .iter()
@@ -774,7 +823,8 @@ fn sample(name: &str) -> &'static str {
         "<task>" => "T12",
         "<number>" => "1",
         "<n>" => "18443",
-        "<name>" => "laptop",
+        "<name>" | "<old>" => "laptop",
+        "<new>" => "work",
         "<project>" => "app",
         "<title>" => "Tools",
         "<path>" => "/tmp/app",
@@ -790,13 +840,19 @@ fn sample(name: &str) -> &'static str {
 }
 
 /// Every command that a usage line stands for: with and without each `[…]`, and with each side of
-/// each `|`.
+/// each `|`. A value belongs to the flag before it.
 fn invocations(usage: &str) -> Vec<Vec<String>> {
     /// Up to the `]` that ends this part, one list of alternatives for each place in it.
     fn part<'a>(words: &mut impl Iterator<Item = &'a str>) -> Vec<Vec<String>> {
         let mut places: Vec<Vec<Vec<String>>> = Vec::new();
         let mut is_or = false;
         while let Some(word) = words.next() {
+            let flag = places.last_mut().and_then(|place| place.last_mut());
+            let flag = flag.filter(|flag| flag.last().is_some_and(|it| it.starts_with("--")));
+            if let Some(flag) = flag.filter(|_| word.starts_with('<') && !is_or) {
+                flag.push(sample(word).to_string());
+                continue;
+            }
             let either = match word {
                 "]" => break,
                 "|" => {
@@ -835,6 +891,7 @@ fn parse(args: &[String]) -> Result<(), String> {
     match args[1].as_str() {
         "serve" => serve::parse(args).map(drop),
         "join" => join::parse(args).map(drop),
+        "home" => home::names::parse(args).map(drop),
         "sync" => home::sync::parse(args).map(drop),
         "runner" => runner::parse(args).map(drop),
         "approve" => approve::parse(args).map(drop),
@@ -1150,6 +1207,7 @@ fn cli_md_codes_about_other_machines_exist_in_the_source() {
     let source = shipped_source();
     let is_in = |text: &str, code: &str| text.contains(&format!("\"{code}\""));
     for (heading, at_least) in [
+        ("## Which Home", 7),
         ("## approve", 10),
         ("### Title", 3),
         ("### On this machine", 5),

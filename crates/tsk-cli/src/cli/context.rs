@@ -1,12 +1,15 @@
 //! Who gives a command, where, and on which board: everything a verb would otherwise read from
 //! its process. On a machine that was joined to a Home the same verbs work on the board there.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::agents::{AgentLoadError, AgentProfiles};
 use crate::cli::common;
+use crate::cli::home::words::split_home;
 use crate::cli::home::HomeSession;
+use crate::cli::parser::parse_after;
 use crate::context::{snapshot_from_env, InvocationSnapshot};
 use crate::dispatch::exec::{home_router, BaseChecks};
 use crate::dispatch::HostKind;
@@ -15,6 +18,7 @@ use crate::domain::{
 };
 use crate::repository::{adopt_project, project_of_directory};
 use crate::scope::{resolve_flag_scope, resolve_permissive_project_path, ProjectResolveError};
+use crate::signing::OwnerKey;
 use crate::store::{TaskStore, TrashLine};
 
 pub struct InvocationContext {
@@ -71,6 +75,15 @@ impl InvocationContext {
         self.home.clone()
     }
 
+    /// `word` without the name of the Home it works on, where it is a task of that: `T12` of
+    /// `work:T12`. Any other word is as it was.
+    pub(crate) fn own_task<'a>(&self, word: &'a str) -> &'a str {
+        let own = self.home().and_then(HomeSession::called);
+        let named =
+            split_home(word).filter(|(home, rest)| Some(home) == own && parse_after(rest).is_ok());
+        named.map_or(word, |(_, rest)| rest)
+    }
+
     /// The agent profiles a task can be assigned to: the ones where the board is.
     pub(crate) fn profiles(&self, state_dir: &Path) -> Result<AgentProfiles, AgentLoadError> {
         match self.home() {
@@ -101,6 +114,23 @@ impl InvocationContext {
     /// The state directory to use where the command line asks for `asked`.
     pub(crate) fn state_dir(&self, asked: Option<PathBuf>) -> PathBuf {
         common::state_dir_or_default(asked)
+    }
+
+    /// The owner's key for the board. With a Home it is that Home's own, and no other one ever stands
+    /// in for it.
+    pub(crate) fn owner_key(&self, asked: Option<PathBuf>) -> io::Result<Option<OwnerKey>> {
+        match self.home() {
+            Some(home) => OwnerKey::read_of(home.home_dir(), home.home_id()),
+            None => OwnerKey::read(&self.state_dir(asked)),
+        }
+    }
+
+    /// [`Self::owner_key`], made now when there is none.
+    pub(crate) fn make_owner_key(&self, asked: Option<PathBuf>) -> io::Result<OwnerKey> {
+        match self.home() {
+            Some(home) => OwnerKey::read_or_make_of(home.home_dir(), home.home_id()),
+            None => OwnerKey::read_or_make(&self.state_dir(asked)),
+        }
     }
 
     pub(crate) fn store(&self, asked: Option<PathBuf>) -> TaskStore {
@@ -178,7 +208,7 @@ impl InvocationContext {
         if let Some(home) = self.home() {
             return match project {
                 Some(token) => home
-                    .project(token, domain)
+                    .project_of_new(token, domain)
                     .map(|path| TaskScope::Project { path }),
                 None if global => Ok(TaskScope::Global),
                 None => Ok(home.scope(domain)),

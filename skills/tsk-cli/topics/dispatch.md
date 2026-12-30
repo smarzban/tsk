@@ -11,7 +11,8 @@ Only when asked. `tsk dispatch T12 --json` launches the assignee's agent in a wo
   project is. `ambiguous-environment`: ask the user which machine. `active-dispatch`: clean it
   up before moving it. `home-only`: only the board's own machine dispatches and cleans.
 - `not-approved`, `approval-stale`, `approval-used`, `base-moved`: the user has to sign it with
-  `tsk approve T12`. Never run that yourself. Changing what the agent launches with ends an approval.
+  `tsk approve T12`, or `tsk approve work:T12` with several Homes. Never run that yourself.
+  Changing what the agent launches with ends an approval.
 - `unreachable`: its agent may run, so tell the user; dispatching again later finds it.
   `not-confirmed`: someone at that machine said no. `other-environment`, `runner-off`,
   `not-allowed`, `unknown-project`: the user sets up that machine.

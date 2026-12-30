@@ -34,6 +34,7 @@ fn clear_host_env(command: &mut Command, root: &Path) {
     command.env("HOME", root.join("home"));
     for key in [
         "TSK_AGENT",
+        "TSK_HOME",
         "PI_CODING_AGENT_DIR",
         "PI_CONFIG_DIR",
         "PI_PROFILE",
@@ -128,6 +129,8 @@ struct Screen {
     was_at: Places,
     /// A frame put it where it was not one frame before.
     appeared: bool,
+    /// Nothing was painted since the last frame ended.
+    is_whole: bool,
 }
 
 /// The second cell of a wide character.
@@ -143,18 +146,19 @@ impl Screen {
             looked_for: String::new(),
             was_at: Vec::new(),
             appeared: false,
+            is_whole: false,
         }
     }
 
     /// Have `appeared` say whether `text` comes from now on. What is there already does not count.
     fn look_for(&mut self, text: &str) {
         self.looked_for = text.to_string();
-        self.was_at = self.places();
+        self.was_at = self.places(text);
         self.appeared = false;
     }
 
-    fn places(&self) -> Places {
-        let wanted: Vec<char> = self.looked_for.chars().collect();
+    fn places(&self, text: &str) -> Places {
+        let wanted: Vec<char> = text.chars().collect();
         if wanted.is_empty() {
             return Vec::new();
         }
@@ -202,6 +206,7 @@ impl Screen {
     }
 
     fn print(&mut self, letter: char) {
+        self.is_whole = false;
         match letter {
             '\r' => self.column = 0,
             '\n' => {
@@ -266,7 +271,8 @@ impl Screen {
             }
             // ratatui shows or hides the cursor once a frame is painted.
             (b'h' | b'l', "?25") => {
-                let places = self.places();
+                let places = self.places(&self.looked_for);
+                self.is_whole = true;
                 self.appeared |= places.iter().any(|place| !self.was_at.contains(place));
                 self.was_at = places;
             }
@@ -495,6 +501,53 @@ impl Session {
             }
         }
         panic!("missing {needle}: {out}");
+    }
+
+    /// Take what the child prints until `done`: one whose terminal is full waits, and does nothing else.
+    #[allow(dead_code)]
+    pub fn read_until(&mut self, what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !done() {
+            assert!(Instant::now() < deadline, "never: {what}");
+            if self.read_tty(&mut [0; 8192]) == 0 {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
+    /// Read until one whole frame shows all of `texts` together, whenever each of them came.
+    #[allow(dead_code)]
+    pub fn read_until_shown(&mut self, texts: &[&str]) {
+        let shows = |rows: &[String]| {
+            let mut texts = texts.iter();
+            texts.all(|text| rows.iter().any(|row| row.contains(text)))
+        };
+        self.read_until_screen(&format!("{texts:?}"), shows);
+    }
+
+    /// Read until the rows of one whole frame are as `is_it` says.
+    #[allow(dead_code)]
+    pub fn read_until_screen(&mut self, what: &str, is_it: impl Fn(&[String]) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let rows = self.screen.rows.iter();
+            let rows = rows.map(|row| row.iter().filter(|cell| **cell != COVERED).collect());
+            let rows: Vec<String> = rows.collect();
+            if self.screen.is_whole && is_it(&rows) {
+                return;
+            }
+            let late = Instant::now() >= deadline;
+            assert!(!late, "never: {what} on\n{}", rows.join("\n"));
+            if self.read_tty(&mut [0; 8192]) == 0 {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
+    /// Whether the terminal shows `text` as it was last read.
+    #[allow(dead_code)]
+    pub fn shows(&self, text: &str) -> bool {
+        !self.screen.places(text).is_empty()
     }
 
     pub fn send(&mut self, bytes: &[u8]) {

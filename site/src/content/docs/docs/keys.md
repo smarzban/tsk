@@ -45,6 +45,7 @@ Status, edit, delete, and archive keys take `ctrl`. Bare letters move, open, and
 | Pick a project | `p` |
 | Filter by thread, project, or assignee | `t` |
 | Choose a view on the Projects view | `v` |
+| Switch to [another Home](/docs/board/#switch-home) or to [all of them](/docs/board/#all-homes), when this machine has several. Also on a task page | `shift+H` |
 | Search the board | `/` |
 | Command palette | `:` |
 | All keys | `?` |
@@ -104,6 +105,7 @@ A decision card asks before a start or a cleanup. [What each card does](/docs/di
 | Start a marked set | `y` start and launch every listed task |
 | Cleanup: done with a live dispatch | `m` merge and tidy up · `y` tidy up · `n` complete only |
 | Archived project at launch | `y` restore · `n` keep archived |
+| Not saved: new text, not yet saved, from a board that [closed](/docs/board/#switch-home) | `c` copy all of it · `Esc` discard it |
 | Sync: a change Home did not take, from the palette | `m` keep mine or try again · `h` drop the change · `c` decide later |
 
 | Action | Key |
@@ -212,7 +214,7 @@ Some terminals send a plain line feed for `shift+Enter`, such as Ghostty with `k
 
 `!e devbox` in the line chooses where the task runs. All tokens: [Title tokens](/docs/capture/#title-tokens).
 
-In the Herdr, Rex, or `tsk capture` popup, the full draft opens with Title focused: `Enter` moves from Title to Notes, and `shift+Enter` saves and closes the popup. `Esc` or `ctrl+c` discards the popup, after first closing an open step editor or picker. [Capture](/docs/capture/).
+In the Herdr, Rex, or `tsk capture` popup, the full draft opens with Title focused: `Enter` moves from Title to Notes, and `shift+Enter` saves and closes the popup. `Esc` or `ctrl+c` discards the popup, after first closing an open step editor or picker. On a machine with several Homes it may first ask [which Home](/docs/capture/#in-the-terminal): `↑` / `↓`, then `Enter`. [Capture](/docs/capture/).
 
 ## Pickers, search, palette, help
 

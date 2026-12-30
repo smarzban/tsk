@@ -84,6 +84,24 @@ pub enum MarkDirection {
     Down,
 }
 
+/// What a click on a row of the list of all Homes asks for. The row is named with its Home, as another
+/// one may have a task with the same number and id, and rows move while others work on them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HomePress {
+    /// Select it, or open it with a second click.
+    Select,
+    /// The same, beside the list.
+    Focus,
+    /// Mark it.
+    Mark,
+    /// Copy its number.
+    CopyNumber,
+    /// Select it, with a new task open in the line below: that goes first.
+    LeaveQuickAdd,
+    /// It is the header of a group.
+    Header,
+}
+
 /// Intents produced by the board key map and mouse map.
 ///
 /// Not `Copy`: [`BoardIntent::EditInsertText`] carries a pasted run, so one typed intent
@@ -479,6 +497,10 @@ pub enum BoardIntent {
     SyncKeepHome,
     /// Sync card: decide later.
     CloseSyncCard,
+    /// Copy what was typed on a board that closed.
+    CopyTyped,
+    /// Discard what was typed on a board that closed.
+    DiscardTyped,
     /// Launch card: unarchive the archived project the default pointed at.
     LaunchUnarchive,
     /// Launch card: keep the project archived; quick-add goes to the desk this session.
@@ -500,6 +522,21 @@ pub enum BoardIntent {
     OpenGroupPicker,
     /// `s` — open the sort-by picker (recent · project · thread · title).
     OpenSortPicker,
+    /// `H` — choose the Home whose board shows, where there are several.
+    OpenHomePicker,
+    /// A click on a row of the list of all Homes.
+    PressHomeRow(crate::ui::queue::HomeRow, HomePress),
+    /// A click on a project of a Home on that list, by its row id there.
+    PressHomeProject(crate::ui::queue::HomeRow),
+    /// A click on the undo of a delete notice on one board. It is `ctrl+u`, but on the board of another machine
+    /// it is for that delete alone.
+    UndoDelete,
+    /// A click on the undo of a delete notice on that list, which is about this Home and no other.
+    UndoDeleteIn(uuid::Uuid),
+    /// Put the cursor on this row of the board, if it is there.
+    GoToRow(uuid::Uuid),
+    /// Palette on the list of all Homes: open the sync card of this one.
+    OpenSyncCardOf(uuid::Uuid),
     /// `f` — fold / unfold the group the cursor is in (a sub-group, the inbox, or archived).
     FoldGroup,
     /// `F` — fold every group in view, or unfold them all when all are folded.

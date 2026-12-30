@@ -18,6 +18,8 @@ pub(in crate::ui::board) struct DeleteNotice {
     pub(in crate::ui::board) text: String,
     pub(in crate::ui::board) count: Option<usize>,
     pub(in crate::ui::board) label: Option<String>,
+    /// The Home whose tasks these are, on the board of another one. `None` for this board's own.
+    pub(in crate::ui::board) of: Option<Uuid>,
 }
 
 /// First `ctrl+x` arms this exact target set; a second press on the same set deletes it.
@@ -32,10 +34,14 @@ pub(in crate::ui::board) struct PendingDelete {
 pub(in crate::ui::board) struct StatusChrome {
     /// Last board action feedback or empty-selection chrome message.
     pub(in crate::ui::board) message: Option<String>,
+    /// The Home that `message` is about, on the board of another one. `None` for this board's own.
+    pub(in crate::ui::board) message_of: Option<Uuid>,
     /// When set, `message` clears itself after this instant. Sticky messages leave `None`.
     pub(in crate::ui::board) expires_at: Option<Instant>,
     /// Sticky status restored when an ephemeral toast expires.
     pub(in crate::ui::board) restore: Option<String>,
+    /// The Home that `restore` is about, like [`Self::message_of`].
+    pub(in crate::ui::board) restore_of: Option<Uuid>,
     /// Dim status-row notice when a cached release tag is newer than this binary.
     pub(in crate::ui::board) update_notice: Option<String>,
     /// Status row while a hidden cleanup runs (`cleaning 2 of 5…`, `finishing cleanup…`).
@@ -66,6 +72,20 @@ impl StatusChrome {
     pub(in crate::ui::board) fn clear_delete_notice(&mut self) {
         self.delete = None;
         self.delete_expires_at = None;
+    }
+
+    /// Take down what was said of the Home in `slot`, on a board of the one in `own`.
+    fn forget_home(&mut self, slot: Uuid, own: Uuid) {
+        let is_it = |of: Option<Uuid>| of.unwrap_or(own) == slot;
+        if is_it(self.restore_of) {
+            self.restore = None;
+        }
+        if is_it(self.message_of) {
+            // What was there before it may be of somebody else.
+            self.message = self.restore.take();
+            self.message_of = self.restore_of.take();
+            self.expires_at = None;
+        }
     }
 
     pub(in crate::ui::board) fn clear_pending_delete(&mut self) {
@@ -103,7 +123,12 @@ impl BoardModel {
             .as_deref()
             .or(self.chrome.store_trouble.as_deref())
             .or(self.chrome.cleanup_status.as_deref())
-            .or(self.chrome.home_standing.as_deref())
+            // The status row of the list says it of each Home.
+            .or(self
+                .chrome
+                .home_standing
+                .as_deref()
+                .filter(|_| !self.is_on_all()))
     }
 
     /// Why the task store cannot be read, when the last read of it failed.
@@ -223,8 +248,47 @@ impl BoardModel {
             return;
         }
         self.chrome.message = Some(terminal_text(&msg.into()));
+        self.chrome.message_of = None;
         self.chrome.expires_at = None;
         self.chrome.restore = None;
+    }
+
+    /// Say `msg`, which is about the Home in `slot`, until the next action or for `ttl`. It goes when
+    /// that Home's board closes ([`Self::forget_home`]).
+    pub fn say_of(&mut self, slot: Uuid, msg: impl Into<String>, ttl: Option<std::time::Duration>) {
+        match ttl {
+            Some(ttl) => self.set_ephemeral_message(msg, ttl),
+            None => self.set_message(msg),
+        }
+        self.input_target_mut().chrome.message_of = Some(slot);
+    }
+
+    /// The board of the Home in `slot` closed: nothing that was said of it stays on this one, nor comes
+    /// back here later.
+    pub fn forget_home(&mut self, slot: Uuid) {
+        if let Some(right) = self.right_seat.as_deref_mut() {
+            right.forget_home(slot);
+        }
+        self.chrome.forget_home(slot, self.homes.shown);
+        self.clear_delete_notice_for(slot);
+        self.request_repaint();
+    }
+
+    /// Something else is the last change of the Home in `slot` by now: a notice of a delete there is taken
+    /// down, also beside the list and behind a save that failed. What else was said stays.
+    pub fn clear_delete_notice_for(&mut self, slot: Uuid) {
+        if let Some(right) = self.right_seat.as_deref_mut() {
+            right.clear_delete_notice_for(slot);
+        }
+        let own = self.homes.shown;
+        let is_it = |notice: &DeleteNotice| notice.of.unwrap_or(own) == slot;
+        if let Some(recovery) = self.ui.recovery.as_mut() {
+            recovery.suspended.take_if(|notice| is_it(notice));
+        }
+        if self.chrome.delete.as_ref().is_some_and(is_it) {
+            self.clear_delete_notice();
+            self.request_repaint();
+        }
     }
 
     /// Status feedback that clears itself after `ttl` (copy confirmation, brief notices).
@@ -238,8 +302,10 @@ impl BoardModel {
         }
         if self.chrome.expires_at.is_none() {
             self.chrome.restore = self.chrome.message.clone();
+            self.chrome.restore_of = self.chrome.message_of;
         }
         self.chrome.message = Some(terminal_text(&msg.into()));
+        self.chrome.message_of = None;
         self.chrome.expires_at = Some(Instant::now() + ttl);
     }
 
@@ -259,6 +325,7 @@ impl BoardModel {
             return;
         }
         self.chrome.message = None;
+        self.chrome.message_of = None;
         self.chrome.expires_at = None;
         self.chrome.restore = None;
     }
@@ -275,11 +342,19 @@ impl BoardModel {
             .is_some_and(|deadline| Instant::now() >= deadline)
         {
             self.chrome.message = self.chrome.restore.take();
+            self.chrome.message_of = self.chrome.restore_of.take();
             self.chrome.expires_at = None;
             self.request_repaint();
             return true;
         }
         false
+    }
+
+    /// Test hook: the time of a message that goes by itself is up.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn end_message_ttl(&mut self) {
+        let now = Instant::now();
+        self.chrome.expires_at = self.chrome.expires_at.map(|_| now);
     }
 
     /// Title carried by the visible delete recovery notice, if one is armed.
@@ -292,13 +367,22 @@ impl BoardModel {
         self.chrome.delete.as_ref().and_then(|d| d.label.as_deref())
     }
 
+    /// The Home whose task a notice is about, on the list of all of them.
+    fn home_of_notice(&self) -> Option<String> {
+        self.home_name().filter(|_| self.is_on_all())
+    }
+
     /// Arm the notice for a task that has just been soft-deleted. `label` is its `T` number;
     /// a notice task (`N…`) passes `None` and keeps the title alone.
     pub(in crate::ui::board) fn arm_delete_notice(&mut self, label: Option<&str>, title: &str) {
         self.chrome.delete = Some(DeleteNotice {
             text: terminal_text(title),
             count: None,
-            label: label.map(terminal_text),
+            of: None,
+            label: label.map(|label| match self.home_of_notice() {
+                Some(home) => format!("{home}:{}", terminal_text(label)),
+                None => terminal_text(label),
+            }),
         });
         self.chrome.delete_expires_at = Some(Instant::now() + DELETE_NOTICE_TTL);
     }
@@ -308,9 +392,16 @@ impl BoardModel {
         self.chrome.delete = Some(DeleteNotice {
             text: format!("{count} tasks"),
             count: Some(count),
-            label: None,
+            label: self.home_of_notice(),
+            of: None,
         });
         self.chrome.delete_expires_at = Some(Instant::now() + DELETE_NOTICE_TTL);
+    }
+
+    /// The Home that the delete notice is about, on the list of all of them.
+    pub(crate) fn home_of_delete(&self) -> Option<Uuid> {
+        let notice = self.chrome.delete.as_ref().filter(|_| self.is_on_all())?;
+        Some(notice.of.unwrap_or(self.homes.shown))
     }
 
     /// Take a delete recovery notice down once its few seconds have passed. The footer's

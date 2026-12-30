@@ -2314,3 +2314,149 @@ fn the_desk_filter_groups_the_spellings_of_a_project_without_comparing_every_pai
     assert_eq!(model.viewed, EnvFilter::Env(vps));
     std::fs::remove_dir_all(&root).expect("clean up");
 }
+
+fn board_of(slot: Uuid) -> BoardModel {
+    let mut model = BoardModel::from_domain(&DomainState::new(), None);
+    model.homes.shown = slot;
+    model
+}
+
+/// What a board says of itself is still of its own Home once another board says it, also in the project beside
+/// the list.
+#[test]
+fn a_message_that_went_on_is_forgotten_with_the_home_it_is_of() {
+    let (own, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    for closed in [own, other] {
+        let (mut here, mut there) = (board_of(own), board_of(other));
+        here.right_seat = Some(Box::new(board_of(own)));
+        there.set_message("canary");
+        let said = there.take_said();
+        here.say_too(said.clone());
+        let right = here.right_seat.as_deref_mut().expect("the project");
+        right.say_too(said);
+        here.forget_home(closed);
+        let left = (closed == own).then_some("canary");
+        assert_eq!(here.message(), left);
+        assert_eq!(here.right_seat().and_then(BoardModel::message), left);
+    }
+}
+
+/// What waits under a shorter message is of its own Home too: as that goes on to another board, as the shorter
+/// one's time is up, and as the shorter one is forgotten.
+#[test]
+fn what_a_message_covers_is_forgotten_with_the_home_it_is_of() {
+    let [own, other, third] = [1, 2, 3].map(Uuid::from_u128);
+    let hour = Some(std::time::Duration::from_secs(3600));
+    let carried = || {
+        let (mut here, mut there) = (board_of(own), board_of(other));
+        there.set_message("canary");
+        there.say_of(other, "short", hour);
+        here.say_too(there.take_said());
+        here
+    };
+    let covered = |by: Uuid| {
+        let mut here = board_of(own);
+        here.say_of(other, "canary", None);
+        here.say_of(by, "short", hour);
+        here
+    };
+    for (closed, left) in [(own, Some("canary")), (other, None)] {
+        for (at, mut here) in [carried(), covered(own)].into_iter().enumerate() {
+            if at == 1 && closed == own {
+                continue;
+            }
+            here.forget_home(closed);
+            here.end_message_ttl();
+            here.expire_ephemeral_message();
+            assert_eq!(here.message(), left, "{at}");
+        }
+        // The other way round: it is up by itself first.
+        let mut here = carried();
+        here.end_message_ttl();
+        here.expire_ephemeral_message();
+        assert_eq!(here.message(), Some("canary"));
+        here.forget_home(closed);
+        assert_eq!(here.message(), left);
+        // What covered it went with its own Home before.
+        let mut here = covered(third);
+        here.forget_home(third);
+        assert_eq!(here.message(), Some("canary"));
+        here.forget_home(closed);
+        assert_eq!(here.message(), left);
+    }
+}
+
+/// A notice of another Home waits behind a save that failed here. That Home closes meanwhile: the save goes
+/// through, and nothing brings the notice back.
+#[test]
+fn a_notice_that_waits_is_forgotten_with_its_home() {
+    let (own, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    for closed in [own, other] {
+        let (mut here, mut there) = (board_of(own), board_of(other));
+        there.arm_delete_notice(Some("T1"), "canary");
+        here.say_too(there.take_said());
+        here.begin_save_recovery("no room");
+        assert_eq!(here.delete_notice(), None);
+        here.forget_home(closed);
+        here.end_save_recovery(SaveResolution::Retried);
+        let is_gone = here.delete_notice().is_none();
+        assert_eq!(is_gone, closed == other);
+    }
+}
+
+/// Only the notice of that Home goes, wherever it is on the board. What else was said stays.
+#[test]
+fn a_notice_goes_alone_wherever_it_is() {
+    let (own, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    for of in [own, other] {
+        for gone in [own, other] {
+            let notice = || {
+                let mut there = board_of(of);
+                there.arm_delete_notice(Some("T1"), "canary");
+                there.take_said()
+            };
+            let mut here = board_of(own);
+            here.say_too(notice());
+            here.set_message("undone");
+            let mut right = board_of(own);
+            right.say_too(notice());
+            here.right_seat = Some(Box::new(right));
+            here.clear_delete_notice_for(gone);
+            assert_eq!(here.delete_notice().is_none(), of == gone);
+            let right = here.right_seat().expect("the project");
+            assert_eq!(right.delete_notice().is_none(), of == gone);
+            assert_eq!(here.message(), Some("undone"));
+
+            // It waits behind a save that failed.
+            let mut here = board_of(own);
+            here.say_too(notice());
+            here.begin_save_recovery("no room");
+            here.clear_delete_notice_for(gone);
+            assert!(here.message().is_some_and(|said| said.contains("no room")));
+            here.end_save_recovery(SaveResolution::Retried);
+            assert_eq!(here.delete_notice().is_none(), of == gone);
+        }
+    }
+}
+
+/// The list of all Homes never goes back to one project, which is of one Home.
+#[test]
+fn how_the_list_is_looked_at_is_never_one_project() {
+    let project = || "/w/app".into();
+    for (at, is) in [
+        (BoardLocation::Project(project()), BoardLocation::Desk),
+        (
+            BoardLocation::ArchivedProject(project()),
+            BoardLocation::Desk,
+        ),
+        (BoardLocation::Projects, BoardLocation::Projects),
+        (BoardLocation::Desk, BoardLocation::Desk),
+    ] {
+        let mut on_all = board_of(Uuid::from_u128(1)).on_all();
+        on_all.board_location = at;
+        let lens = on_all.lens().on_the_list();
+        on_all.look_through(&lens);
+        assert!(!on_all.is_past_all());
+        assert_eq!(on_all.board_location, is);
+    }
+}

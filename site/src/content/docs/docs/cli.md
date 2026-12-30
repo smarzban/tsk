@@ -21,8 +21,8 @@ tsk list
 
 | Command | Does |
 | --- | --- |
-| `tsk` | Open the board |
-| `tsk capture [--state-dir <dir>]` | Open [quick capture](/docs/capture/); saving or discarding exits. Any other argument is a usage error, exit 2 |
+| [`tsk [--home <name>]`](#the-board) | Open the board. Any other argument before a command is a usage error, exit 2 |
+| `tsk capture [--home <name>] [--state-dir <dir>]` | Open [quick capture](/docs/capture/#in-the-terminal); saving or discarding exits. Any other argument is a usage error, exit 2 |
 | [`tsk add`](#add) | Add a task, or every task in a JSON plan |
 | [`tsk list`](#list) | Read tasks |
 | [`tsk watch`](#watch) | Wait until matching tasks change |
@@ -39,6 +39,7 @@ tsk list
 | [`tsk project`](#project) | Archive, unarchive, or title a project, or say which directory is one |
 | [`tsk serve`](#serve) | Serve the board to the devices you paired with it |
 | [`tsk join`](#join) | Pair this machine with a board served elsewhere |
+| [`tsk home`](#home) | Name, list, or forget the Homes this machine is paired with |
 | [`tsk sync`](#sync) | Send what a device changed offline, and settle conflicts |
 | [`tsk runner`](#runner) | Run agents on this machine for the board it joined |
 | [`tsk trash`](#trash) | Restore a deleted task |
@@ -55,6 +56,7 @@ tsk list
 - On a [paired device](/docs/environments/#work-on-a-device), commands about tasks work on Home's board. The ones that belong to Home refuse with `home-only`.
 - `tsk --version` (or `-V`) prints `tsk <version>`. It takes no command.
 - Every command that reads or writes tasks or pairs machines takes `--state-dir <dir>` to use another [state directory](/docs/storage/#location). `setup`, `update`, and `guide` do not.
+- Commands about tasks, `approve`, `sync`, and `capture` take `--home <name>` on a machine with [several Homes](#which-home).
 - A flag value starting with `-` needs the `=` form (`--title="-fix parser"`, `--notes="-5 degrees"`). [`tsk reply`](#reply) and [`tsk steps`](#steps) take `--` before such text instead.
 - Human output escapes terminal control characters stored in tasks. JSON keeps the text as stored.
 
@@ -77,6 +79,8 @@ New tasks start `open`. Nothing sets `done` automatically.
 
 A task added on a device [without Home](/docs/environments/#while-home-is-out-of-reach) has a name such as `L-a3f2` until Home numbers it. Every command on that device takes it, also afterwards.
 
+On a machine with several Homes, `work:T12` and `work:L-a3f2` name a task of the Home called `work` ([which Home](#which-home)).
+
 Rows the board paints as `N1`, `N2`… are notices: starter tasks and release notes. No command addresses them and `tsk list` leaves them out.
 
 ## Scope
@@ -91,17 +95,68 @@ Rows the board paints as `N1`, `N2`… are notices: starter tasks and release no
 | `--all` (`list` and `watch` only) | Every project and the desk |
 
 - A bare name for `add` must match exactly one project the board knows: one with tasks, an archived one, or the repository you are in. Otherwise it refuses with `unknown-project`.
-- Only an absolute path to an existing directory creates a new project. Relative and missing paths refuse.
+- Only an absolute path to an existing directory creates a new project. Relative and missing paths refuse. On a [paired device](/docs/environments/#work-on-a-device), a path that starts with `./` or `../` works too.
 - `tsk list -p <name>` lists nothing for an unknown name. When two or more projects share a name, it refuses with `unknown-project` and prints their paths (`Title (path)` when titled); pass a path instead.
 - A title matches before a basename, so `-p atlas` names the project titled `atlas` even when another project's folder is `atlas`.
+
+## Which Home
+
+A machine with [several Homes](/docs/environments/#several-homes) finds the Home of a command before it asks any of them. The first of these that applies decides:
+
+| Order | The command goes to |
+| --- | --- |
+| 1 | The Home you name: `--home work`, or a task such as `work:T12` |
+| 2 | The Home in `TSK_HOME` |
+| 3 | The only Home there is |
+| 4 | The one Home that has this repository as a checkout. A worktree counts as its main checkout |
+| 5 | The one Home that has a project with the same Git `origin` |
+| 6 | Outside of Git repositories, the one Home that has the project you name with `-p atlas` |
+| 7 | Outside of Git repositories, the default Home: [`tsk home default work`](#home) |
+
+**`TSK_HOME` is a fence.** While it is set, a command that names another Home refuses with `home-pinned`: by `--home`, by `work:T12`, or by `--all-homes` on a machine with several.
+
+- It goes by the copies of the boards on this machine, so it works offline too. While it looks, no Home hears of your directory.
+- `-p <path>` stands in for the directory you are in, also a path such as `../atlas`. In a JSON plan each `project` does, and all of them have to lead to one Home. An item that fails by itself, such as one without a title, does not count.
+- A repository that no Home has refuses with `unknown-home`, also when there is a default. Add one task with `--home work`, and `work` has it from then on.
+- A Home is not told of a directory that is another Home's. `tsk add --home work` there adds to the desk of `work`, and a line on stderr says so. The same `origin` does not change that.
+- To have two Homes share a directory, say it to the second one: `tsk project link atlas ~/code/atlas --home work`.
+- A file in a directory that is another Home's refuses as an artifact with `other-home`. So does one in a repository inside of that directory.
+- One command changes tasks of one Home. `--after work:T12` on a task of another Home refuses with `other-home`, and so does a plan with tasks of two. Nothing is saved then.
+- `approve` and `sync resolve` never go by the directory. Name the Home, or set `TSK_HOME`.
+- `tsk list --all-homes` and [`tsk sync --all-homes`](#sync) ask every Home.
+
+```sh
+tsk status work:T12 done
+```
+
+| Code | Cause |
+| --- | --- |
+| `home-required` | Nothing says which Home it is |
+| `unknown-home` | No Home here has that name, this repository, or the project you named |
+| `ambiguous-home` | More than one Home has this checkout, its `origin`, or a project of that name |
+| `home-mismatch` | `--home` and the task name different Homes |
+| `home-pinned` | `TSK_HOME` is another Home than the one the command names, or the command has `--all-homes` or `--home all` |
+| `other-home` | The command is about tasks of two Homes, or tells one Home of another one's directory |
+| `home-unreadable` | The copy of a Home's board is missing or damaged, so nobody can tell. `tsk list --home <name>` gets it again |
+
+### The board
+
+With several Homes, `tsk` opens the board of each one in one window. `shift+H` [switches between them](/docs/board/#switch-home). The first of these that applies shows first:
+
+1. The Home in `tsk --home work`, or the list of [all Homes](/docs/board/#all-homes) with `tsk --home all`.
+2. The Home that this directory leads to, as in steps 4 and 5 above.
+3. The list of all Homes.
+
+- With `TSK_HOME` set, the board opens for that Home alone. `--home` with another name, or with `all`, refuses with `home-pinned`.
+- On a machine with one Home or none, `tsk --home all` opens the one board there is.
 
 ## add
 
 Creates one task from flags, or every task in a JSON plan.
 
 ```text
-tsk add -t <title> [-n <notes>] [-p <project> | --desk] [--thread <name>] [--assignee <name> | --unassign] [--base <branch> | --clear-base] [--env <name> | --clear-env] [--due <date>] [--step <text>]... [--after <task>]... [--status open|ready] [--json] [--compact] [--state-dir <dir>]
-tsk add [--file <path|->] [--state-dir <dir>]
+tsk add -t <title> [-n <notes>] [-p <project> | --desk] [--thread <name>] [--assignee <name> | --unassign] [--base <branch> | --clear-base] [--env <name> | --clear-env] [--due <date>] [--step <text>]... [--after <task>]... [--status open|ready] [--json] [--compact] [--home <name>] [--state-dir <dir>]
+tsk add [--file <path|->] [--home <name>] [--state-dir <dir>]
 ```
 
 | Flag | Meaning |
@@ -202,8 +257,8 @@ cat plan.json | tsk add
 Reads the tasks in a scope, or tasks in full.
 
 ```text
-tsk list [-p <project> | --desk | --all] [--thread <name> | --no-thread] [--assignee <name>] [--env <name>] [--open | --ready | --on-deck | --done | --deleted | --archived] [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--since <when>] [--group <by>] [--sort <by>] [--limit <n>] [--offset <n>] [--json] [--compact] [--fields <keys>] [--format tsv] [--count | --summary] [--state-dir <dir>]
-tsk list <task>... [--json] [--compact] [--include <parts>] [--fields <keys>] [--format tsv] [--state-dir <dir>]
+tsk list [-p <project> | --desk | --all] [--thread <name> | --no-thread] [--assignee <name>] [--env <name>] [--open | --ready | --on-deck | --done | --deleted | --archived] [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--since <when>] [--group <by>] [--sort <by>] [--limit <n>] [--offset <n>] [--json] [--compact] [--fields <keys>] [--format tsv] [--count | --summary] [--home <name> | --all-homes] [--state-dir <dir>]
+tsk list <task>... [--json] [--compact] [--include <parts>] [--fields <keys>] [--format tsv] [--home <name>] [--state-dir <dir>]
 ```
 
 | Flag | Lists |
@@ -213,6 +268,7 @@ tsk list <task>... [--json] [--compact] [--include <parts>] [--fields <keys>] [-
 | `--thread <name>` | Tasks on that thread. With `--all`, across every project and the desk |
 | `--no-thread` | Tasks without a thread |
 | `--assignee <name>` | Tasks assigned to that name. `me`, `you`, or your [`[board] me`](/docs/storage/#board-defaults) name lists yours |
+| `--all-homes` | The tasks of every [Home](#which-home) of this machine: all of each, or its desk or project with `--desk` or `-p`. Takes no task and no `--home` |
 | `--env <name>` | Tasks that run on that [other machine](/docs/environments/), by its name or id. After you revoke it, only the id works, while a task still names it |
 | `--open`, `--ready` | Only that status. `--on-deck` is the same as `--ready` |
 | `--done` | Done tasks |
@@ -245,6 +301,18 @@ These are usage errors (exit 2):
 ```sh
 tsk list --all --thread release --json
 ```
+
+### Every Home
+
+`tsk list --all-homes` lists one Home after the other, by name, and writes each task with its Home: `work:T12`. With `--json` it prints one object per Home:
+
+```json
+[{"home":"personal","result":[]},{"home":"work","error":{"code":"revoked","message":"…"}}]
+```
+
+`--on work:T12` finds what waits on T12 of `work`, and nothing in any other Home.
+
+A `result` is what `tsk list --json` prints for that Home. When a Home cannot answer, the others are still listed, and the exit is 1.
 
 ### Short output
 
@@ -389,8 +457,8 @@ Times such as `at` are `[seconds, nanoseconds]` since the Unix epoch.
 Waits until a task that a `tsk list` filter matches changes, then prints what changed and exits. An agent waits on it instead of running `tsk list` again and again.
 
 ```text
-tsk watch --once [-p <project> | --desk | --all] [--thread <name> | --no-thread] [--assignee <name>] [--env <name>] [--open | --ready | --done | --archived] [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--immediate] [--timeout <secs>] [--interval-ms <ms>] [--json] [--compact] [--fields <keys>] [--state-dir <dir>]
-tsk watch --once <task>... [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--immediate] [--timeout <secs>] [--interval-ms <ms>] [--json] [--compact] [--fields <keys>] [--state-dir <dir>]
+tsk watch --once [-p <project> | --desk | --all] [--thread <name> | --no-thread] [--assignee <name>] [--env <name>] [--open | --ready | --done | --archived] [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--immediate] [--timeout <secs>] [--interval-ms <ms>] [--json] [--compact] [--fields <keys>] [--home <name>] [--state-dir <dir>]
+tsk watch --once <task>... [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--immediate] [--timeout <secs>] [--interval-ms <ms>] [--json] [--compact] [--fields <keys>] [--home <name>] [--state-dir <dir>]
 ```
 
 The [scope](#scope) and filter flags pick tasks exactly as in [list](#list). With task addresses it watches only those tasks, and `--status`, `--needs-you`, `--in-motion`, `--on`, or `-q` narrow them.
@@ -456,7 +524,7 @@ These are usage errors (exit 2), printed before any wait:
 Sets a task's status. Starting an assigned task launches its agent, and done starts the ready tasks that wait on it.
 
 ```text
-tsk status <task>... <status> [--json] [--compact] [--state-dir <dir>]
+tsk status <task>... <status> [--json] [--compact] [--home <name>] [--state-dir <dir>]
 tsk status <task>... started [--no-dispatch | --again] [--force]
 tsk status <task> started --reply <text> [--send]
 tsk status <task> done [--clean | --merge]
@@ -606,7 +674,7 @@ tsk status T12 review --done "Opened PR #42" --check "tests pass" --artifact htt
 Changes a task's title, notes, assignee, thread, dispatch base, environment, due date, or the tasks it runs after. It also changes who an open block or review waits on. Scope stays as it is: to move a task, add it again in the right scope and archive the old one.
 
 ```text
-tsk edit <task>... [--title <title>] [--notes <notes> | --append-notes <text>] [--assignee <name> | --unassign] [--thread <name> | --clear-thread] [--base <branch> | --clear-base] [--env <name> | --clear-env] [--due <date> | --clear-due] [--after <task>]... [--clear-after] [--on <who>] [--json] [--compact] [--state-dir <dir>]
+tsk edit <task>... [--title <title>] [--notes <notes> | --append-notes <text>] [--assignee <name> | --unassign] [--thread <name> | --clear-thread] [--base <branch> | --clear-base] [--env <name> | --clear-env] [--due <date> | --clear-due] [--after <task>]... [--clear-after] [--on <who>] [--json] [--compact] [--home <name>] [--state-dir <dir>]
 ```
 
 | Flag | Meaning |
@@ -647,12 +715,12 @@ tsk edit T205 --after T202 --after T12
 Adds, toggles, renames, moves, or removes one step, or checks or unchecks several. [Steps on the board](/docs/steps/).
 
 ```text
-tsk steps <task> add <text> [<place>] [--json] [--compact] [--state-dir <dir>]
-tsk steps <task> toggle <step-short-id> [--json] [--compact] [--state-dir <dir>]
-tsk steps <task> check|uncheck <step-short-id>... [--json] [--compact] [--state-dir <dir>]
-tsk steps <task> rename <step-short-id> <text> [--json] [--compact] [--state-dir <dir>]
-tsk steps <task> move <step-short-id> <place> [--json] [--compact] [--state-dir <dir>]
-tsk steps <task> remove <step-short-id> [--json] [--compact] [--state-dir <dir>]
+tsk steps <task> add <text> [<place>] [--json] [--compact] [--home <name>] [--state-dir <dir>]
+tsk steps <task> toggle <step-short-id> [--json] [--compact] [--home <name>] [--state-dir <dir>]
+tsk steps <task> check|uncheck <step-short-id>... [--json] [--compact] [--home <name>] [--state-dir <dir>]
+tsk steps <task> rename <step-short-id> <text> [--json] [--compact] [--home <name>] [--state-dir <dir>]
+tsk steps <task> move <step-short-id> <place> [--json] [--compact] [--home <name>] [--state-dir <dir>]
+tsk steps <task> remove <step-short-id> [--json] [--compact] [--home <name>] [--state-dir <dir>]
 ```
 
 `<place>` is `--before <step-short-id>`, `--after <step-short-id>`, `--first`, or `--last`. `add` appends without one and `move` needs one. A step's `short_id` comes from `tsk list T12 --json`; any prefix of its id that only it has works too.
@@ -683,8 +751,8 @@ tsk steps T12 add "Write the failing test" --first
 Marks checks of a task's open review round. [Reviewing on the board](/docs/task-page/#review).
 
 ```text
-tsk checks <task> set <n> open|passed|failed [--json] [--compact] [--state-dir <dir>]
-tsk checks <task> set <n>=<state>... [--json] [--compact] [--state-dir <dir>]
+tsk checks <task> set <n> open|passed|failed [--json] [--compact] [--home <name>] [--state-dir <dir>]
+tsk checks <task> set <n>=<state>... [--json] [--compact] [--home <name>] [--state-dir <dir>]
 ```
 
 `<n>` is the check's position in the round, from 1, in the order `tsk list T12 --json` prints `checks`. Several `<n>=<state>` pairs, such as `1=passed 3=failed`, set together in one save; one unknown position refuses them all.
@@ -707,9 +775,9 @@ tsk checks T12 set 2 passed
 Lists, attaches, or removes a task's artifacts: URLs and file paths kept with the task. [Artifacts on the task page](/docs/task-page/#artifacts).
 
 ```text
-tsk artifacts <task> [--json] [--compact] [--state-dir <dir>]
-tsk artifacts <task> add <url|path> [--label <text>] [--json] [--compact] [--state-dir <dir>]
-tsk artifacts <task> remove <n> [--json] [--compact] [--state-dir <dir>]
+tsk artifacts <task> [--json] [--compact] [--home <name>] [--state-dir <dir>]
+tsk artifacts <task> add <url|path> [--label <text>] [--json] [--compact] [--home <name>] [--state-dir <dir>]
+tsk artifacts <task> remove <n> [--json] [--compact] [--home <name>] [--state-dir <dir>]
 ```
 
 | Action | Output | Safe to repeat |
@@ -735,7 +803,7 @@ tsk artifacts T12 add https://example.com/pull/42 --label "PR #42"
 Adds a reply to a task's open block, or feedback to its open review round.
 
 ```text
-tsk reply <task> <text> [--send] [--json] [--compact] [--state-dir <dir>]
+tsk reply <task> <text> [--send] [--json] [--compact] [--home <name>] [--state-dir <dir>]
 ```
 
 | Flag | Meaning |
@@ -815,10 +883,10 @@ You were dispatched to T12 (Fix the parser) in worktree …
 Signs what an agent on another machine may do for a task, as the task is now. [Approve a launch](/docs/dispatch/#approve-a-launch) explains when you need it. An agent cannot approve anything.
 
 ```text
-tsk approve <task> [--again | --clean] [--confirm <digest>] [--state-dir <dir>]
-tsk approve <task> --merge --pr <number> --head <commit> [--method merge|squash|rebase] [--confirm <digest>] [--state-dir <dir>]
-tsk approve <task> --withdraw [--state-dir <dir>]
-tsk approve --key [--state-dir <dir>]
+tsk approve <task> [--again | --clean] [--confirm <digest>] [--home <name>] [--state-dir <dir>]
+tsk approve <task> --merge --pr <number> --head <commit> [--method merge|squash|rebase] [--confirm <digest>] [--home <name>] [--state-dir <dir>]
+tsk approve <task> --withdraw [--home <name>] [--state-dir <dir>]
+tsk approve --key [--home <name>] [--state-dir <dir>]
 ```
 
 | Flag | Approves |
@@ -834,7 +902,9 @@ tsk approve --key [--state-dir <dir>]
 | `--key` | Print your public key for [`tsk runner trust`](#runner). Makes a key when there is none |
 | `--confirm <digest>` | Sign without a question, and only what has this digest |
 
-On Home it signs at once. On a device it first shows, on stderr, all that you sign, then a `Digest:` line and `Sign it? [y/N]`. Where nobody can answer, it refuses with `needs-terminal`. Read the text, then sign exactly that:
+On a machine with [several Homes](#which-home) each Home has a key of its own. Name the Home, also for `--key`: `tsk approve work:T12`. `TSK_HOME` names one too. Otherwise it refuses with `home-required`. `--key` prints the key alone on stdout, and on stderr which Home it is for.
+
+On Home it signs at once. On a device it first shows, on stderr, all that you sign and the Home it is for, then a `Digest:` line and `Sign it? [y/N]`. Where nobody can answer, it refuses with `needs-terminal`. Read the text, then sign exactly that:
 
 ```sh
 tsk approve T12 --confirm <digest>
@@ -847,7 +917,7 @@ Output is `approved T12 for devbox: launch, once, as it is now`, or `T12 is not 
 | Code | Cause |
 | --- | --- |
 | `owner-only` | An agent asked |
-| `no-key` | Your key is not on this machine |
+| `no-key` | Your key for this Home is not on this machine |
 | `nothing-to-approve` | The task runs on no paired machine, or no agent is assigned |
 | `unknown-task`, `already-dispatched`, `not-dispatched` | The task is not on the board, needs `--again`, or has no dispatch there |
 | `task-changed` | The task is not what you looked at any more. Nothing was signed |
@@ -902,7 +972,7 @@ tsk clean T12 --json
 Hides a task from the working views. It keeps its status and number, and `tsk list --archived` still shows it.
 
 ```text
-tsk archive <task>... [--json] [--compact] [--state-dir <dir>]
+tsk archive <task>... [--json] [--compact] [--home <name>] [--state-dir <dir>]
 ```
 
 Output is `archived T12 <title>`. Repeating it is safe. Several tasks archive in one save, as one undo on the board, with one line each.
@@ -918,7 +988,7 @@ tsk archive T12
 Puts an archived task back in the working views, in its status.
 
 ```text
-tsk unarchive <task>... [--json] [--compact] [--state-dir <dir>]
+tsk unarchive <task>... [--json] [--compact] [--home <name>] [--state-dir <dir>]
 ```
 
 Output is `unarchived T12 <title>`. Repeating it is safe. Several tasks unarchive in one save, with one line each.
@@ -934,12 +1004,12 @@ tsk unarchive T12
 Archives, unarchives, or titles a whole project, by title, basename, or path, or says which directory of this machine is one. Its tasks keep their statuses, and tasks archived on their own stay archived.
 
 ```text
-tsk project archive <name> [--state-dir <dir>]
-tsk project unarchive <name> [--state-dir <dir>]
-tsk project title <name> <title> [--state-dir <dir>]
-tsk project title <name> --clear [--state-dir <dir>]
-tsk project link <name> [<path>] [--state-dir <dir>]
-tsk project add <title> [<path>] [--state-dir <dir>]
+tsk project archive <name> [--home <name>] [--state-dir <dir>]
+tsk project unarchive <name> [--home <name>] [--state-dir <dir>]
+tsk project title <name> <title> [--home <name>] [--state-dir <dir>]
+tsk project title <name> --clear [--home <name>] [--state-dir <dir>]
+tsk project link <name> [<path>] [--home <name>] [--state-dir <dir>]
+tsk project add <title> [<path>] [--home <name>] [--state-dir <dir>]
 ```
 
 Output is `archived project <name>` or `unarchived project <name>`. Repeating it is safe. A name with no tasks refuses: `no project named <name> has tasks`. A name that two or more projects share refuses with `project <name> is ambiguous: <paths>`: pass one of the paths.
@@ -1031,20 +1101,27 @@ tsk serve pair --name laptop --role editor
 
 ## join
 
-Pairs this machine with the board another one serves. It asks for the code, or reads it from stdin. On a paired machine it checks the address and keeps it as [one more way](/docs/environments/#more-than-one-way) to the same Home.
+Pairs this machine with the board another one serves. It asks for the code, or reads it from stdin. On a paired machine it checks the address and keeps it as [one more way](/docs/environments/#more-than-one-way) to the same Home. With `--home` it pairs with [another Home](/docs/environments/#several-homes) beside that one.
 
 ```text
-tsk join <https-url> [--replace] [--state-dir <dir>]
-tsk join --ssh <target> [--tsk <path>] [--replace] [--state-dir <dir>]
+tsk join <https-url> [--home <name>] [--replace] [--state-dir <dir>]
+tsk join --ssh <target> [--tsk <path>] [--home <name>] [--replace] [--state-dir <dir>]
 ```
 
 | Flag | Meaning |
 | --- | --- |
 | `--ssh <target>` | Go over ssh: `studio`, `sam@studio`, or a `Host` of your ssh config |
 | `--tsk <path>` | With `--ssh`: `tsk` on that machine, when ssh does not find it on the `PATH` |
-| `--replace` | Pair again with a new code, and forget the Home this machine had |
+| `--home <name>` | What this machine calls that Home, by the [name rules](#home). A name that is here already adds a way to that Home. It wins over `TSK_HOME` |
+| `--replace` | Pair again with a new code, and forget the Home this machine had. With `--home`, only that one |
 
-Output is `joined <home> as laptop (editor) over <address>`.
+`tsk join` also gets a first copy of the board, so this machine can work offline at once. When that fails the pairing still holds, and stderr says so.
+
+Without `--home`, `TSK_HOME` says which Home the address is for. It has to be here already: only `--home` pairs a new one.
+
+With `--home` and `--replace`, pairing with the same Home keeps your [approval key](/docs/dispatch/#approve-a-launch). Another Home by that name gets nothing of the first one. The same holds when tsk cannot read which Home it was.
+
+Output is `joined <home> as laptop (editor) over <address>`. With `--home`, more lines say what this machine calls it, and the name that a Home without one got.
 
 | Code | Cause |
 | --- | --- |
@@ -1057,6 +1134,12 @@ Output is `joined <home> as laptop (editor) over <address>`.
 | `not-secure`, `redirected` | The address does not prove to be Home, or sends you elsewhere |
 | `revoked` | That Home lets this machine in no more |
 | `wrong-home` | Another Home answers than the one this machine is paired with |
+| `home-exists` | `--home`: this machine has that Home already, or another one by that name |
+| `home-required` | This machine has several Homes. Say which with `--home` |
+| `unknown-home` | `TSK_HOME` names no Home of this machine |
+| `changes-waiting` | `--replace`: this machine has changes for the old Home that no board has. Send them, or move the file it names away |
+| `inside-a-home` | `--state-dir` is where this machine keeps a named Home. Use the state directory of the machine |
+| `runner-enrolled` | `--home`: this machine [runs agents](#runner) for its Home |
 | `board-restored` | The board there was restored since. Pair again |
 | `protocol-mismatch` | One of the two tsk needs an update |
 | `not-let-in`, `busy`, `unsupported` | Home could not let it in, another `tsk join` runs here, or the processor lacks instructions |
@@ -1065,14 +1148,54 @@ Output is `joined <home> as laptop (editor) over <address>`.
 tsk join https://studio.example.ts.net:18443
 ```
 
+## home
+
+Names the [Homes](/docs/environments/#several-homes) this machine is paired with, and lists or forgets them. No Home is asked anything.
+
+```text
+tsk home list [--json] [--compact] [--state-dir <dir>]
+tsk home name <name> [--state-dir <dir>]
+tsk home default <name> | --clear [--state-dir <dir>]
+tsk home rename <old> <new> [--state-dir <dir>]
+tsk home forget <name> [--state-dir <dir>]
+```
+
+| Action | Does |
+| --- | --- |
+| `list` | Shows each Home, what it calls this machine, and how many changes wait |
+| `name <name>` | Names the one Home that has no name yet |
+| `default <name>` | Makes one Home the one for commands [outside of Git repositories](#which-home) that name none. `--clear` leaves none |
+| `rename <old> <new>` | Calls a Home something else |
+| `forget <name>` | Removes all this machine keeps of a Home: its secret, its copy of the board, and your key for its approvals |
+
+A name has 1 to 16 lowercase letters, digits, and hyphens, and begins with a letter. These are taken: `all`, `local`, `task`, `agent`, `other`, `you`, and the device names of Windows, such as `con` and `com1`.
+
+`list --json` prints one object per Home: `name` (`null` without one), `home`, `default`, `device`, `waiting`, and `error`.
+
+| Code | Cause |
+| --- | --- |
+| `not-joined` | This machine is paired with no Home |
+| `unknown-home` | No Home here has that name |
+| `home-exists` | Another Home here has that name |
+| `has-a-name` | `name`: every Home has one. Use `rename` |
+| `changes-waiting` | `forget`: this machine has changes that no board has. Send them, or move the file it names away |
+| `runner-enrolled` | This machine [runs agents](#runner), and keeps one Home without a name |
+| `has-a-board` | This machine has a board of its own beside that Home |
+| `busy` | Another tsk works on the same files. Try again |
+| `inside-a-home` | As for [`tsk join`](#join) |
+
+```sh
+tsk home rename work acme
+```
+
 ## sync
 
 Sends what this device changed while its Home was out of reach, and settles what Home did not take. [While Home is out of reach](/docs/environments/#while-home-is-out-of-reach) explains what waits and why.
 
 ```text
-tsk sync [--json] [--state-dir <dir>]
-tsk sync status [--json] [--state-dir <dir>]
-tsk sync resolve <number> --keep-mine | --keep-home | --drop [--json] [--state-dir <dir>]
+tsk sync [--json] [--home <name> | --all-homes] [--state-dir <dir>]
+tsk sync status [--json] [--home <name> | --all-homes] [--state-dir <dir>]
+tsk sync resolve <number> --keep-mine | --keep-home | --drop [--json] [--home <name>] [--state-dir <dir>]
 ```
 
 | Action | Does |
@@ -1085,6 +1208,8 @@ tsk sync resolve <number> --keep-mine | --keep-home | --drop [--json] [--state-d
 | --- | --- |
 | `--keep-mine` | Make your change on what Home has now |
 | `--keep-home`, `--drop` | Drop your change, and print its text once more |
+| `--home <name>` | The Home it is for. `resolve` needs it on a machine with [several Homes](#which-home): each numbers its own changes |
+| `--all-homes` | Every Home, one after the other. Not with `resolve` |
 
 | Exit | Means |
 | --- | --- |
@@ -1093,7 +1218,7 @@ tsk sync resolve <number> --keep-mine | --keep-home | --drop [--json] [--state-d
 | `2` | Invalid arguments |
 | `3` | A file could not be read or written |
 
-`--json` prints one object:
+`--json` prints one object. With `--all-homes` it prints a list of `{"home": "work", "result": …}`, one per Home, with `error` in place of a `result` that there is not.
 
 | Field | Value |
 | --- | --- |
@@ -1154,10 +1279,12 @@ tsk runner status [--json] [--compact] [--state-dir <dir>]
 | Code | Cause |
 | --- | --- |
 | `not-joined` | This machine has not [joined](#join) a board |
+| `named-homes` | The Homes of this machine have [names](#home). Pair another state directory to run agents |
 | `not-enrolled`, `no-runner` | It runs no agents for that board yet, or no more. Run `enroll` with a new code |
 | `runner-off` | [`[runner]` `enabled`](/docs/storage/#runner-settings) is not `true` |
 | `needs-terminal` | It asks before each launch, and nobody can answer here |
-| `busy` | A runner runs here already |
+| `busy` | A runner or a `tsk join` runs here already |
+| `inside-a-home` | As for [`tsk join`](#join) |
 | `invalid-code`, `wrong-code`, `no-pairing` | As for [`tsk join`](#join) |
 | `other-code` | The code was for something else, and is used up now |
 | `unknown-project` | No one project has that name. A `worker` knows only the projects of tasks [sent to it](/docs/environments/#choose-where-a-task-runs) |
@@ -1440,6 +1567,7 @@ Any command about tasks can end with one of these on a [paired device](/docs/env
 | Code | Exit | Cause |
 | --- | --- | --- |
 | `home-only` | 1 | Only Home does this. Run it there |
+| `home-required`, `unknown-home`, `ambiguous-home`, `home-mismatch`, `home-pinned`, `other-home`, `home-unreadable` | 1 | As for [which Home](#which-home) |
 | `role-refused` | 1 | The device's [role](/docs/environments/#roles) may not do this |
 | `owners-words` | 1 | The change would alter your words, or what you answered |
 | `armed-task` | 1 | The change is about a ready task whose agent starts by itself. Only an `owner` device sets one up |

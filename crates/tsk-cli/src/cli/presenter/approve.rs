@@ -1,7 +1,9 @@
 //! Output and help for `tsk approve`.
 
 use super::error::{human_reason, usage_error};
-use super::help::{exit_line, group, help, lines, HelpDoc, APPROVE_USAGE};
+use super::help::{
+    exit_line, group, help, home_refusals, lines, HelpDoc, APPROVE_USAGE, HOME_OPTION,
+};
 use super::quiet;
 use super::serve::printed;
 use crate::cli::approve::{ApproveError, Approved};
@@ -58,7 +60,7 @@ pub fn approved(approved: &Approved) -> CliOutput {
 pub fn approve_help() -> CliOutput {
     help(HelpDoc {
         usage: lines(APPROVE_USAGE),
-        purpose: "Sign what an agent on another machine may do for a task as it is now. It holds once, for one machine, and changing what the agent launches with takes it back. Only you approve, never an agent. A ready task that waited for this alone starts. On a joined device it shows all that is signed and asks first.".into(),
+        purpose: "Sign what an agent on another machine may do for a task as it is now. It holds once, for one machine, and changing what the agent launches with takes it back. Only you approve, never an agent. A ready task that waited for this alone starts. On a joined device it shows all that is signed and asks first. With several Homes, you name the one it is for: each has a key of its own.".into(),
         groups: vec![
             group("Arguments", &[("<task>", "a task number, L- name or UUID")]),
             group(
@@ -84,19 +86,19 @@ pub fn approve_help() -> CliOutput {
                         "--confirm <digest>",
                         "in place of the question on a joined device: sign only what this is the digest of, as approve showed it",
                     ),
+                    HOME_OPTION,
                     ("--state-dir <dir>", "use another board store"),
                 ],
             ),
         ],
-        examples: vec!["tsk approve --key".into(), "tsk approve T12".into()],
+        examples: vec!["tsk approve --key".into(), "tsk approve T12".into(), "tsk approve work:T12".into()],
         refusals: vec![
             "owner-only: an agent asked".into(),
             "no-key: tsk approve --key makes one on this machine".into(),
             "nothing-to-approve: it runs on no paired machine, or has no agent".into(),
             "unknown-task, already-dispatched, not-dispatched".into(),
             "task-changed: it is not what was looked at any more; look at it again".into(),
-            "not-confirmed, needs-terminal: nobody said yes; --confirm takes the digest of what you read".into(),
-        ],
+            "not-confirmed, needs-terminal: nobody said yes; --confirm takes the digest of what you read".into(), home_refusals()],
         exit: exit_line("approved", Some("refused"), true),
     })
 }

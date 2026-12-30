@@ -57,8 +57,8 @@ fn selector_tabs_width(model: &QueueFrameModel<'_>, width: u16) -> usize {
         + 6
 }
 
-/// The header's controls, left to right: group, sort, and the destination chip (filter or
-/// View). `compact` spells the layout pair by key (`g:thread ▾ s:recent ▾`). `idle` keeps
+/// The header's controls, left to right: group, sort, the destination chip (filter or
+/// View), and the Home where there are several. `compact` spells the layout pair by key (`g:thread ▾ s:recent ▾`). `idle` keeps
 /// each control sitting at its own default (`group: none`, `sort: recent`, the unfiltered
 /// desk's `all`); without it only the controls that say something remain.
 fn header_controls(
@@ -93,6 +93,13 @@ fn header_controls(
                 format!(" {} \u{25be} ", chip.label),
             ));
         }
+    }
+    // Last, so it is the last to go: whose board this is has to be seen.
+    if let Some(home) = model.nav.home.as_ref() {
+        controls.push((
+            QueueHitTarget::NavHome,
+            format!(" {} \u{25be} ", home.label),
+        ));
     }
     controls
 }
@@ -267,6 +274,27 @@ pub(super) fn selector_chip_rows(
 ) -> Vec<Vec<(QueueHitTarget, String)>> {
     let width_cells = width as usize;
     let mut controls = selector_controls(model, width);
+    // Too narrow for both, neither the filter nor the Home is left out: each has its row.
+    let home = controls.pop_if(|(target, _)| *target == QueueHitTarget::NavHome);
+    if let Some(home) = home {
+        let with_home = controls_width(&controls) + 1 + display_width(&home.1);
+        if controls.is_empty() || with_home <= width_cells {
+            controls.push(home);
+            return vec![controls];
+        }
+        let mut rows = vec![vec![home]];
+        rows.extend(control_rows(model, controls, width_cells));
+        return rows;
+    }
+    control_rows(model, controls, width_cells)
+}
+
+/// The rows of `controls`, which have no Home among them.
+fn control_rows(
+    model: &QueueFrameModel<'_>,
+    mut controls: Vec<(QueueHitTarget, String)>,
+    width_cells: usize,
+) -> Vec<Vec<(QueueHitTarget, String)>> {
     while controls.len() > 1 && controls_width(&controls) > width_cells {
         controls.remove(0);
     }

@@ -12,6 +12,7 @@ pub mod fsperm;
 #[cfg(test)]
 #[path = "../../../tests/support/git_fixture.rs"]
 pub(crate) mod git_fixture;
+pub mod homes;
 pub mod net;
 pub mod process;
 pub mod repository;

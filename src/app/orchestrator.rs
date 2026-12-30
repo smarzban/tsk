@@ -42,7 +42,7 @@ use crate::app::persistence::{
     refresh_before_mutation, BoardSaveContext,
 };
 use crate::app::runtime::load_baseline;
-use crate::app::selection_drag::copy_task_number;
+use crate::app::selection_drag::{copy_task_number_with, copy_typed_text};
 use crate::app::session;
 
 /// The real dispatch host for a board: launchers live beside the board's own store.
@@ -50,6 +50,11 @@ use crate::app::session;
 pub(in crate::app) fn board_dispatch_host(store: &TaskStore) -> dispatch::SystemDispatchHost {
     dispatch::SystemDispatchHost::detected(store.path())
 }
+
+/// Said when a task went away under the hands of whoever wanted something done to it.
+pub(in crate::app) const NO_LONGER_HERE: &str = "that task is no longer here";
+/// Said when somebody else took an archived task back first.
+const ALREADY_RESTORED: &str = "that task was restored already · nothing undone";
 
 /// Apply a board intent. Returns `true` when the board loop should quit.
 ///
@@ -97,6 +102,10 @@ pub(in crate::app) fn handle_board_intent_in(
             let _ = apply_intent(domain, model, intent.clone(), None);
             open_artifact(model, &intent, &env.opener, store);
         }
+        return Ok(false);
+    }
+    if let BoardIntent::CopyTaskNumber(id) = intent {
+        copy_task_number_with(domain, model, id, |text| env.clipboard.copy(text));
         return Ok(false);
     }
     let host_kind = env.host_kind;
@@ -189,10 +198,6 @@ pub(in crate::app) fn handle_board_intent_with_host(
     let Some(intent) = resolve_cleanup_choice(model, intent) else {
         return Ok(false);
     };
-    if let BoardIntent::CopyTaskNumber(id) = intent {
-        copy_task_number(domain, model, id);
-        return Ok(false);
-    }
     match intent {
         BoardIntent::OpenSyncCard => {
             if !save_recovery.is_pending() && !model.open_sync_card() {
@@ -210,6 +215,14 @@ pub(in crate::app) fn handle_board_intent_with_host(
         }
         BoardIntent::CloseSyncCard => {
             model.take_sync_card();
+            return Ok(false);
+        }
+        BoardIntent::CopyTyped => {
+            copy_typed_text(model);
+            return Ok(false);
+        }
+        BoardIntent::DiscardTyped => {
+            model.discard_typed_text();
             return Ok(false);
         }
         _ => {}
@@ -314,7 +327,25 @@ pub(in crate::app) fn handle_board_intent_with_host(
         return Ok(false);
     }
 
-    let baseline = if save_recovery.is_pending() || !board_intent_may_persist(model, &intent) {
+    // The one task that a verb is for, on the list of all Homes. The row that comes after it there may be
+    // of anyone, so the verb is for this one or for none.
+    let may_persist = !save_recovery.is_pending() && board_intent_may_persist(model, &intent);
+    let on_page = model.input_mode() == BoardInputMode::TaskPage;
+    let of_page = model.edit_target().filter(|_| on_page);
+    let bound = of_page.or_else(|| model.selected_id()).filter(|id| {
+        let is_row = on_page || model.input_mode() == BoardInputMode::Normal;
+        // An undo is for a task only where that is archived, which it takes back then.
+        let is_archived = || domain.get(*id).is_some_and(|task| task.archived);
+        model.is_on_all()
+            && may_persist
+            && is_row
+            && match intent {
+                // Marks are nothing to it.
+                BoardIntent::Undo => is_archived(),
+                _ => !model.bulk_verb_active(),
+            }
+    });
+    let baseline = if !may_persist {
         DomainState::new()
     } else {
         match load_baseline(store, domain, model) {
@@ -327,6 +358,25 @@ pub(in crate::app) fn handle_board_intent_with_host(
     // are allowed there; otherwise, bring the durable record in before the intent is decided.
     if !save_recovery.is_pending() {
         refresh_before_mutation(&intent, &baseline, domain, model);
+    }
+    if let Some(id) = bound {
+        // Somebody else may have restored it: this undo is then of nothing else.
+        let is_there = baseline.get(id).is_some_and(|task| {
+            !task.soft_deleted && (intent != BoardIntent::Undo || task.archived)
+        });
+        // A page stays on its task, also when the list has it no more.
+        let is_moved = !on_page && model.selected_id() != Some(id);
+        if !is_there || is_moved {
+            domain.merge_tasks_from_disk(&baseline);
+            model.sync_from_domain(domain);
+            let is_restored =
+                intent == BoardIntent::Undo && domain.get(id).is_some_and(|task| !task.archived);
+            model.set_message(match is_restored {
+                true => ALREADY_RESTORED,
+                false => NO_LONGER_HERE,
+            });
+            return Ok(false);
+        }
     }
 
     // `ctrl+d` in the feedback box approves the review: the feedback is stored first, then the
@@ -849,20 +899,34 @@ pub(in crate::app) fn handle_board_intent_with_host(
             );
         }
     }
-    if outcome == IntentOutcome::UndoElsewhere {
-        match store.undo(domain) {
-            Ok(note) => {
-                model.sync_from_domain(domain);
-                model.set_message(note);
-            }
-            Err(refusal) => model.set_message(refusal.to_string()),
+    if outcome == IntentOutcome::UndoElsewhere && model.is_on_all() {
+        // What was done last there may be anybody's. On the list only an archived task is taken back this
+        // way, and this one is not archived any more.
+        model.sync_from_domain(domain);
+        model.set_message(ALREADY_RESTORED);
+    } else if matches!(
+        outcome,
+        IntentOutcome::UndoElsewhere | IntentOutcome::UndoDeleteElsewhere
+    ) {
+        let undone = match outcome == IntentOutcome::UndoDeleteElsewhere {
+            true => store.undo_delete(domain),
+            false => store.undo(domain),
+        };
+        if undone.is_ok() {
+            model.sync_from_domain(domain);
         }
+        if !store.has_delete_to_undo() {
+            // A notice that stays while the network is away is still about that one delete.
+            model.clear_delete_notice_for(model.own_slot());
+        }
+        model.set_message(undone.unwrap_or_else(|refusal| refusal.to_string()));
     }
     match outcome {
         IntentOutcome::Quit => Ok(true),
         IntentOutcome::Persist
         | IntentOutcome::Persisted
         | IntentOutcome::UndoElsewhere
+        | IntentOutcome::UndoDeleteElsewhere
         | IntentOutcome::None => Ok(quick_capture && quick_capture_finished(model)),
     }
 }
