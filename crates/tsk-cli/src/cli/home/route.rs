@@ -517,13 +517,16 @@ pub fn boards(
             let claim = claim.and_then(Result::ok).unwrap_or(Claim::No);
             let objection = others.objection(launch, claim);
             let may_hear = claim == Claim::Here || is_first && for_place;
-            let nobodys = || format!("no Home here has {}", launch.place.path);
-            objection.or_else(|| (!may_hear).then(nobodys))
+            let not_told = || format!("{} is not told of {}", home.name, launch.place.path);
+            objection.or_else(|| (!may_hear).then(not_told))
         });
         let (told, doubted) = match withheld {
             None => (launch.cloned(), None),
             Some(_) => (None, launch.cloned()),
         };
+        // Outside of repositories nobody expects a project.
+        let is_plain = launch.is_some_and(|launch| !launch.in_git && !launch.is_unclear);
+        let withheld = withheld.filter(|_| !is_plain);
         Ok(Routed {
             home: root.at(home)?,
             by: match (is_first, named, for_place) {

@@ -526,7 +526,7 @@ fn a_home_hears_of_no_directory_that_is_not_its_own() {
     // One that nobody has is told to nobody, also not to the one that shows.
     for flag in [None, Some(ALL)] {
         let mut here = both.open(flag, Some(&nobodys));
-        here.shows("no Home here has this directory");
+        here.shows("is not told of this directory; this is the desk");
         for name in ["work", "personal"] {
             here.go_to_if_elsewhere(name);
             add(&mut here, "somewhere");
@@ -583,4 +583,108 @@ fn a_pinned_board_opens_alone_and_a_named_one_shows_first() {
     };
     refused(Some(ALL), Some("work"), "TSK_HOME is work");
     refused(Some("wrok"), None, "no Home here is called wrok");
+}
+
+/// Outside of repositories there is nothing to say of the directory, and still nobody is told of it.
+#[test]
+fn a_plain_directory_opens_every_desk_without_a_word() {
+    let both = Both::new(&["at work"], &["at home"]);
+    let plain = temp_dir("canary");
+    let mut here = both.open(None, Some(&plain));
+    for (name, title) in [("work", "at work"), ("personal", "at home")] {
+        here.go_to_if_elsewhere(name);
+        here.shows(title);
+        let screen = here.screen();
+        assert!(!screen.contains("told of"), "{screen}");
+        here.press(KeyCode::Char('+'));
+        here.write("more");
+        here.press(KeyCode::Enter);
+        assert!(!both.home(name).way.heard().contains("canary"));
+    }
+    let _ = std::fs::remove_dir_all(&plain);
+}
+
+impl Shell {
+    fn resize(&mut self, width: u16) {
+        self.terminal.backend_mut().0.resize(width, 30);
+        self.events.0.push_back(Event::Resize(width, 30));
+        self.step();
+        self.step();
+    }
+
+    /// Click the place where `text` begins, which shows once.
+    fn click(&mut self, text: &str) {
+        let screen = self.screen();
+        assert_eq!(screen.matches(text).count(), 1, "{text}: {screen}");
+        let (row, line) = screen
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.contains(text))
+            .expect("shown");
+        let before = line.split(text).next().expect("the start");
+        let (column, row) = (before.chars().count() as u16 + 1, row as u16);
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            let modifiers = KeyModifiers::NONE;
+            self.events.0.push_back(Event::Mouse(MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers,
+            }));
+            self.step();
+            self.step();
+        }
+    }
+}
+
+/// The name shows once at each width, and leads to the others also from a project's preview.
+#[test]
+fn the_home_in_the_header_is_clicked_and_shows_once_at_every_width() {
+    let mut state = DomainState::new();
+    for title in ["water", "dig"] {
+        let origin = ProvenanceOrigin::Manual;
+        let made = state.create(title, None, project("/w/garden"), origin, None);
+        made.expect("task");
+    }
+    let both = Both::with(&state, &DomainState::new());
+    let mut here = both.open(Some("work"), None);
+    for width in [40, 80, 100, 140] {
+        here.resize(width);
+        for tab in ['3', '1'] {
+            here.press(KeyCode::Char(tab));
+            assert_eq!(here.shell.shown(), "work");
+            let screen = here.screen();
+            assert_eq!(
+                screen.matches("work ▾").count(),
+                1,
+                "{width} {tab}: {screen}"
+            );
+        }
+        here.click("work ▾");
+        here.write("personal");
+        here.press(KeyCode::Enter);
+        assert_eq!(here.shell.shown(), "personal", "{width}: {}", here.screen());
+        here.go_to("work");
+    }
+
+    // The preview of a project beside the list, and then with the keys.
+    here.press(KeyCode::Char('3'));
+    here.press(KeyCode::Down);
+    here.press(KeyCode::Right);
+    here.press(KeyCode::Right);
+    let model = &here.shell.session("work").model;
+    assert!(model.project_right_seat_focused(), "{}", here.screen());
+    here.go_to("personal");
+    here.go_to("work");
+    let model = &here.shell.session("work").model;
+    assert!(model.project_right_seat_focused(), "{}", here.screen());
+    here.press(KeyCode::Char(':'));
+    here.write("switch home");
+    here.press(KeyCode::Enter);
+    here.write("personal");
+    here.press(KeyCode::Enter);
+    assert_eq!(here.shell.shown(), "personal", "{}", here.screen());
 }

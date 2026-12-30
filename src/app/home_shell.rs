@@ -7,7 +7,7 @@
 
 use std::io::{self, Write};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ratatui_core::backend::Backend;
 use ratatui_core::layout::Rect;
@@ -52,6 +52,9 @@ pub(in crate::app) fn begin(root: &ClientRoot, boards: Boards) -> Vec<Opening> {
     boards.homes.into_iter().map(begin).collect()
 }
 
+/// How often a Home without a board is looked at while nothing changed: a file may have been in use.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+
 /// What an entry of the switcher was made from. While that is the same, so is the entry.
 type Seen = (BoardStamp, bool, bool);
 
@@ -62,6 +65,8 @@ struct Seat {
     /// Its board shows. Else there is only why not.
     is_open: bool,
     seen: Option<(Seen, HomeEntry)>,
+    /// What there was when no board was found, and when: looking reads files.
+    looked: Option<(BoardStamp, bool, Instant)>,
 }
 
 impl Seat {
@@ -79,6 +84,7 @@ impl Seat {
             session,
             is_open: false,
             seen: None,
+            looked: None,
         };
         seat.open();
         seat
@@ -86,7 +92,16 @@ impl Seat {
 
     /// Open the board, once there is one.
     fn open(&mut self) {
-        let Ok(domain) = self.session.store.latest() else {
+        let store = &self.session.store;
+        let (stamp, is_opening) = (store.stamp(), store.is_opening());
+        let is_new = self.looked.is_none_or(|(before, was_opening, at)| {
+            (before, was_opening) != (stamp, is_opening) || at.elapsed() >= LOOK_AGAIN
+        });
+        if !is_new {
+            return;
+        }
+        self.looked = Some((stamp, is_opening, Instant::now()));
+        let Ok(domain) = store.latest() else {
             let why = why_closed(&self.home, &self.session.store);
             self.session.model.set_home_closed(&why);
             return;
@@ -94,6 +109,7 @@ impl Seat {
         // A card over an empty board has nothing that would be lost, but it is not taken away under
         // the hands of whoever reads it.
         if self.session.model.input_mode() != BoardInputMode::Normal {
+            self.looked = None;
             return;
         }
         let backend = &mut self.session.store;
