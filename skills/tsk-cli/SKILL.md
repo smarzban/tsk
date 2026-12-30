@@ -22,7 +22,7 @@ Tasks have a status (`open` · `ready` · `started` · `blocked` · `review` · 
    `--done` sentence, one `--check` per thing to verify, `--artifact <url|/abs/path>` per link
    or file. Never `done`: that is the user's. **Or block:**
    `tsk status T12 blocked --why "<question>" [--needs "…"] [--option "…"]... --json`.
-   `--on T202` or `--on <agent>` waits elsewhere; `tsk edit T12 --on <who>` changes that.
+   `--on T202` or `--on <agent>` waits elsewhere; `tsk edit T12 --on <who>` changes only that.
 5. **Stop** and wait. `[tsk T12 unblocked] …` answers the block, `[tsk T12 reply] …` replies,
    `[tsk T12 sent back] …` means `started`: fix it, then review again.
 

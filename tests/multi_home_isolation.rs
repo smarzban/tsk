@@ -830,8 +830,23 @@ fn case_06_the_list_of_all_homes_has_both_and_changes_one() {
     all.send(b"\x0e");
     all.read_until("ready at home", || status() == [ready, ready]);
 
-    // Nothing says whose a new task is, so a person does, before a word of it is typed.
+    // The same on the page of one, which covers the list.
+    let status = || SIDES.map(|side| isles.status(side, 9));
+    let (open, mut there) = (HumanStatus::Open, [HumanStatus::Open; 2]);
+    assert_eq!(status(), [open, open]);
     ends_the_search(&mut all);
+    for side in [WORK, PERSONAL] {
+        all.send(format!("/T9 {}\r\r", side.canary).as_bytes());
+        all.read_until_shown(&["+ step"]);
+        all.send(b"\x13");
+        there[side.at()] = started;
+        all.read_until("started on its page", || status() == there);
+        // One for the search below the page, and one for the page.
+        all.send(b"\x1b[27u\x1b[27u");
+        all.read_until_shown(&BOTH_DESKS);
+    }
+
+    // Nothing says whose a new task is, so a person does, before a word of it is typed.
     all.send(b"+");
     all.output_until("add to");
     all.send(b"work\r");
@@ -1213,7 +1228,9 @@ fn case_14_a_forgotten_home_leaves_nothing_behind() {
     let title = PERSONAL.says("in the clone that was Work's");
     isles.ok_at(&isles.checkout(WORK), &["add", "-t", &title]);
     assert_eq!(isles.scope(PERSONAL, &title), isles.scope(PERSONAL, TWIN));
-    assert!(!isles.leaks().is_empty());
+    let told = ["wire", "disk", "slot"];
+    let told = told.map(|place| format!("the {place} of personal has {}", WORK.canary));
+    assert_eq!(isles.leaks(), told);
 }
 
 /// Case 15. A machine with named Homes runs no agents, and one that runs agents gets no second Home.
