@@ -486,6 +486,7 @@ fn draw_board_hits(frame: &mut Frame, model: &BoardModel) -> render::QueueHitMap
         },
     };
     let frame_model = QueueFrameModel {
+        all: None,
         tasks: model.snapshot.tasks(),
         project_titles: model.snapshot.project_titles(),
         project_title_edit: model

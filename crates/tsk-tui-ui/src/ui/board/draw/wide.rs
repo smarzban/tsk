@@ -58,6 +58,7 @@ pub(super) fn draw_wide_board(
                 BoardInputMode::EditThread | BoardInputMode::EditDue
             ));
     let board_frame = QueueFrameModel {
+        all: None,
         tasks: model.snapshot.tasks(),
         project_titles: model.snapshot.project_titles(),
         project_title_edit: model
@@ -333,6 +334,7 @@ pub(super) fn draw_projects_wide_board(
     };
     let outer_verbs = board_verb_items(model);
     let outer_frame = QueueFrameModel {
+        all: None,
         tasks: model.snapshot.tasks(),
         project_titles: model.snapshot.project_titles(),
         project_title_edit: model
@@ -475,6 +477,7 @@ pub(super) fn draw_projects_wide_board(
         let status = right_status.as_ref()?;
         let verbs = right_verbs.as_ref()?;
         Some(QueueFrameModel {
+            all: None,
             tasks: right.snapshot.tasks(),
             project_titles: right.snapshot.project_titles(),
             project_title_edit: None,

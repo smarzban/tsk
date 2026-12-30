@@ -8,6 +8,9 @@ use std::time::SystemTime;
 
 use uuid::Uuid;
 
+mod all;
+pub use all::{merge_boards, nearest_row, AllQueue, AllSection, HomeGroup, HomeQueue, HomeRow};
+
 use crate::domain::{BlockOn, EnvId, HumanStatus, Task, TaskScope};
 use crate::placement::Placement;
 use crate::scope::{
@@ -1735,38 +1738,40 @@ fn group_key(task: &Task, group: GroupBy, names: &ProjectNames<'_>) -> (String, 
 /// tasks after threads, and unassigned tasks after assigned ones, with yours first; notice
 /// rows lead regardless.
 fn sort_rows(rows: &mut [&Task], sort: SortBy, names: &ProjectNames<'_>) {
-    let key = |task: &Task| -> (bool, String) {
-        match sort {
-            SortBy::Recent => (false, String::new()),
-            SortBy::Project => match &task.scope {
-                TaskScope::Project { path } => (false, names.name(path).to_lowercase()),
-                TaskScope::Global => (true, String::new()),
-            },
-            SortBy::Thread => match task.thread.as_deref() {
-                Some(thread) => (false, thread.to_lowercase()),
-                None => (true, String::new()),
-            },
-            SortBy::Title => (false, task.title.to_lowercase()),
-            SortBy::Assignee => match task.assignee.as_deref() {
-                // Yours sort first: the empty key precedes every name.
-                Some(crate::domain::OWNER) => (false, String::new()),
-                Some(assignee) => (false, assignee.to_lowercase()),
-                None => (true, String::new()),
-            },
-            SortBy::Due => match task.due.as_deref() {
-                Some(due) => (false, due.to_string()),
-                None => (true, String::new()),
-            },
-        }
-    };
     if sort == SortBy::Recent {
         return;
     }
     rows.sort_by(|a, b| {
         b.is_notice()
             .cmp(&a.is_notice())
-            .then_with(|| key(a).cmp(&key(b)))
+            .then_with(|| sort_key(a, sort, names).cmp(&sort_key(b, sort, names)))
     });
+}
+
+/// What `sort` compares of a task. Those without it come last.
+fn sort_key(task: &Task, sort: SortBy, names: &ProjectNames<'_>) -> (bool, String) {
+    match sort {
+        SortBy::Recent => (false, String::new()),
+        SortBy::Project => match &task.scope {
+            TaskScope::Project { path } => (false, names.name(path).to_lowercase()),
+            TaskScope::Global => (true, String::new()),
+        },
+        SortBy::Thread => match task.thread.as_deref() {
+            Some(thread) => (false, thread.to_lowercase()),
+            None => (true, String::new()),
+        },
+        SortBy::Title => (false, task.title.to_lowercase()),
+        SortBy::Assignee => match task.assignee.as_deref() {
+            // Yours sort first: the empty key precedes every name.
+            Some(crate::domain::OWNER) => (false, String::new()),
+            Some(assignee) => (false, assignee.to_lowercase()),
+            None => (true, String::new()),
+        },
+        SortBy::Due => match task.due.as_deref() {
+            Some(due) => (false, due.to_string()),
+            None => (true, String::new()),
+        },
+    }
 }
 
 /// Basename of a project path, for labels and search.

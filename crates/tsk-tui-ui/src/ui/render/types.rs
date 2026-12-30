@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::domain::Task;
 use crate::ui::capture::CaptureField;
 use crate::ui::envs::EnvPaint;
-use crate::ui::queue::{NavTab, ProjectRow, QueueView};
+use crate::ui::queue::{AllQueue, HomeRow, NavTab, ProjectRow, QueueView};
 
 use super::overlays::{AfterPickerPaint, CleanupCardLine, CleanupLayout, CleanupTitle};
 
@@ -415,6 +415,35 @@ pub struct QueueFrameModel<'a> {
     pub folded_groups: BTreeSet<Uuid>,
     /// What the frame says about other machines. The default says nothing.
     pub env: EnvPaint<'a>,
+    /// The list is that of all Homes. Everything else in the frame is of the one that has the cursor.
+    pub all: Option<&'a AllFrame<'a>>,
+}
+
+/// The list of all Homes. Its rows are built one by one, each from the frame of its own Home: a number,
+/// a name or a link means something else in every other one.
+#[derive(Debug, Clone)]
+pub struct AllFrame<'a> {
+    pub homes: Vec<HomeFrame<'a>>,
+    pub queue: &'a AllQueue,
+}
+
+/// One Home of [`AllFrame`].
+#[derive(Debug, Clone)]
+pub struct HomeFrame<'a> {
+    pub home: Uuid,
+    /// What it is called, fit to be painted.
+    pub name: &'a str,
+    /// What the owner goes by there.
+    pub owner: Option<String>,
+    /// Its own board. No `all` in it.
+    pub frame: QueueFrameModel<'a>,
+}
+
+impl HomeFrame<'_> {
+    /// Do `work` with the owner's name as it is there.
+    pub(super) fn scoped<T>(&self, work: impl FnOnce() -> T) -> T {
+        crate::domain::with_owner_name(self.owner.clone(), work)
+    }
 }
 
 /// Persistent navigation row paint: three fixed tabs plus the destination control.
@@ -528,6 +557,17 @@ pub enum QueueHitTarget {
     Task(Uuid),
     /// Dim presentation-only identifier on a persisted task.
     TaskNumber(Uuid),
+    /// A task in the list of all Homes. Never [`Self::Task`]: another Home may have that very id.
+    HomeTask(HomeRow),
+    /// Its number, there.
+    HomeTaskNumber(HomeRow),
+    /// The header of a sub-group of one Home, there.
+    HomeGroupHeader(HomeRow),
+    /// A project in the list of all Homes, by its place among those of its own.
+    HomeProject {
+        home: Uuid,
+        index: usize,
+    },
     Verb(usize),
     /// The DONE section header (painted only while the drawer is open): toggles it shut,
     /// the mouse path onto the same [`BoardIntent::ToggleDoneDrawer`] `z` dispatches

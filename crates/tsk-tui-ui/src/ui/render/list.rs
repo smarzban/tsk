@@ -11,13 +11,14 @@ use uuid::Uuid;
 
 use crate::domain::{HumanStatus, Task};
 use crate::ui::display_width;
-use crate::ui::queue::SectionKind;
+use crate::ui::queue::{HomeRow, SectionKind};
 use crate::ui::tier::TierGeometry;
 
+use super::all_rows::build_all_rows;
 use super::list_build::{build_list_rows_inner, push_task_rows};
 use super::primitives::{paint_bounded_line, put_line};
 use super::row::{after_peek_lines, live_line, one_line, FrameLinks, TaskRowLine};
-use super::types::{QueueFrameModel, QueueHitMap, QueueHitTarget, RowReplyPaint};
+use super::types::{HomeFrame, QueueFrameModel, QueueHitMap, QueueHitTarget, RowReplyPaint};
 use super::{check_glyph, style_bold, style_dim, style_plain};
 
 pub(super) enum ListRow {
@@ -36,19 +37,25 @@ pub(super) enum ListRow {
     /// A group sub-header inside a status section (always selectable; a click selects it, a
     /// double-click opens its board or folds it).
     GroupHeader {
+        home: Option<Uuid>,
         id: Uuid,
         line: Line<'static>,
     },
     /// One selectable projects index row (navigation, never a task). The selected
     /// marker is baked into the line.
     ProjectRow {
+        home: Option<Uuid>,
         index: usize,
         line: Line<'static>,
     },
     /// Dim header row of the projects index's count columns.
     IndexHeader(Line<'static>),
+    /// Whose the projects under it are, in the index of all Homes.
+    HomeHeading(Line<'static>),
     Hint(Line<'static>),
     Task {
+        /// Whose it is, in the list of all Homes.
+        home: Option<Uuid>,
         id: Uuid,
         line: Line<'static>,
         /// Exact first-line identifier cells, if this persisted task has one.
@@ -60,6 +67,7 @@ pub(super) enum ListRow {
     },
     /// A task row counted but not yet built; the painter builds it before showing it.
     Unbuilt {
+        home: Option<Uuid>,
         id: Uuid,
     },
     /// Read-only accordion content under a task, full-width and un-hit-tested.
@@ -72,10 +80,10 @@ pub(super) enum ListRow {
 }
 
 impl ListRow {
-    /// The task a task row (built or not) belongs to.
-    fn task_id(&self) -> Option<Uuid> {
+    /// The task a task row (built or not) belongs to, and its Home in the list of all of them.
+    fn task_id(&self) -> Option<(Option<Uuid>, Uuid)> {
         match self {
-            ListRow::Task { id, .. } | ListRow::Unbuilt { id } => Some(*id),
+            ListRow::Task { home, id, .. } | ListRow::Unbuilt { home, id } => Some((*home, *id)),
             _ => None,
         }
     }
@@ -148,16 +156,17 @@ pub(super) fn paint_list_row(
                 hits.push(QueueHitTarget::Drawer, Rect::new(0, y, content_width, 1));
             }
         }
-        ListRow::IndexHeader(line) => {
+        ListRow::IndexHeader(line) | ListRow::HomeHeading(line) => {
             put_line(frame, surface, y, content_width, line);
         }
-        ListRow::ProjectRow { index, line } => {
+        ListRow::ProjectRow { home, index, line } => {
             put_line(frame, surface, y, content_width, line);
             if base_list_interactive {
-                hits.push(
-                    QueueHitTarget::ProjectRow(*index),
-                    Rect::new(0, y, content_width, 1),
-                );
+                let index = *index;
+                let target = home.map_or(QueueHitTarget::ProjectRow(index), |home| {
+                    QueueHitTarget::HomeProject { home, index }
+                });
+                hits.push(target, Rect::new(0, y, content_width, 1));
                 hits.push_copyable(Rect::new(0, y, content_width, 1));
             }
         }
@@ -179,17 +188,19 @@ pub(super) fn paint_list_row(
                 );
             }
         }
-        ListRow::GroupHeader { id, line } => {
+        ListRow::GroupHeader { home, id, line } => {
             put_line(frame, surface, y, content_width, line);
             if base_list_interactive {
-                hits.push(
-                    QueueHitTarget::GroupHeader(*id),
-                    Rect::new(0, y, content_width, 1),
-                );
+                let id = *id;
+                let target = home.map_or(QueueHitTarget::GroupHeader(id), |home| {
+                    QueueHitTarget::HomeGroupHeader(HomeRow { home, id })
+                });
+                hits.push(target, Rect::new(0, y, content_width, 1));
             }
         }
         ListRow::Hint(line) => put_line(frame, surface, y, content_width, line),
         ListRow::Task {
+            home,
             id,
             line,
             identifier,
@@ -198,9 +209,20 @@ pub(super) fn paint_list_row(
         } => {
             put_line(frame, surface, y, content_width, line);
             if base_list_interactive {
-                hits.push(QueueHitTarget::Task(*id), Rect::new(0, y, content_width, 1));
+                let id = *id;
+                let (task, number) = match *home {
+                    None => (QueueHitTarget::Task(id), QueueHitTarget::TaskNumber(id)),
+                    Some(home) => {
+                        let row = HomeRow { home, id };
+                        (
+                            QueueHitTarget::HomeTask(row),
+                            QueueHitTarget::HomeTaskNumber(row),
+                        )
+                    }
+                };
+                hits.push(task, Rect::new(0, y, content_width, 1));
                 if let Some((x, width)) = identifier {
-                    hits.push(QueueHitTarget::TaskNumber(*id), Rect::new(*x, y, *width, 1));
+                    hits.push(number, Rect::new(*x, y, *width, 1));
                 }
             }
             hits.push_copyable(Rect::new(*content_x, y, *copy_w, 1));
@@ -477,11 +499,19 @@ pub(super) type BuiltListRows = (
     Option<(usize, u16)>,
 );
 
+/// The project names of each Home on the list of all of them.
+fn home_names<'a>(model: &QueueFrameModel<'a>) -> Vec<crate::scope::ProjectNames<'a>> {
+    let homes = model.all.into_iter().flat_map(|all| &all.homes);
+    homes
+        .map(|home| crate::scope::ProjectNames::new(home.frame.project_titles))
+        .collect()
+}
+
 /// Build the deferred task rows that overlap `range`, in place of their placeholders.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_deferred_rows(
     model: &QueueFrameModel<'_>,
-    links: &FrameLinks,
+    links: &ListLinks,
     geo: &TierGeometry,
     rail: bool,
     rows: &mut [ListRow],
@@ -491,28 +521,40 @@ pub(super) fn build_deferred_rows(
     if deferred.is_empty() || range.is_empty() {
         return;
     }
-    let names = crate::scope::ProjectNames::new(model.project_titles);
+    let own = crate::scope::ProjectNames::new(model.project_titles);
+    let homes = home_names(model);
     let reply_caret = std::cell::Cell::new(None);
-    let build = RowBuild {
-        model,
-        geo,
-        rail,
-        names: &names,
-        // Deferred rows are never peeked and never host the reply box.
-        detail_target: None,
-        reply_caret: &reply_caret,
-        deferred: None,
-        links,
-    };
     let first = deferred.partition_point(|task| task.start + task.count <= range.start);
     for task in deferred[first..]
         .iter()
         .take_while(|task| task.start < range.end)
     {
         let mut built = Vec::with_capacity(task.count);
-        push_task_rows(
-            &build, task.id, &mut built, &mut None, &mut None, task.flags,
-        );
+        let mut push = |home: Option<HomeAt<'_>>, model, names, links| {
+            let build = RowBuild {
+                model,
+                geo,
+                rail,
+                names,
+                // Deferred rows are never peeked and never host the reply box.
+                detail_target: None,
+                reply_caret: &reply_caret,
+                deferred: None,
+                links,
+                home,
+            };
+            push_task_rows(
+                &build, task.id, &mut built, &mut None, &mut None, task.flags,
+            );
+        };
+        match (task.home, model.all) {
+            (Some(at), Some(all)) => {
+                let home = &all.homes[at];
+                let tag = HomeAt::of(home, at);
+                home.scoped(|| push(Some(tag), &home.frame, &homes[at], &links.homes[at]));
+            }
+            _ => push(None, model, &own, &links.own),
+        }
         debug_assert_eq!(
             built.len(),
             task.count,
@@ -557,20 +599,28 @@ pub(crate) fn with_full_list_build<T>(paint: impl FnOnce() -> T) -> T {
 /// must stay fully visible in the viewport.
 pub(super) fn build_list_rows(
     model: &QueueFrameModel<'_>,
-    links: &FrameLinks,
+    links: &ListLinks,
     geo: &TierGeometry,
     rail: bool,
     deferred: Option<&std::cell::RefCell<Vec<DeferredTask>>>,
 ) -> BuiltListRows {
-    let (mut out, mut anchor, selected, mut caret) =
-        build_list_rows_inner(model, links, geo, rail, deferred);
+    let (mut out, mut anchor, selected, mut caret) = match model.all {
+        Some(all) => build_all_rows(model, all, &links.homes, geo, rail, deferred),
+        None => build_list_rows_inner(model, &links.own, geo, rail, deferred),
+    };
     // A refresh can take the reply box's row off this list (unblocked or finished
     // elsewhere) while the box still owns input: keep the draft painted below the list,
     // under the task's own line, so it never edits out of sight.
     if let Some(reply) = model.row_reply.filter(|_| !rail) {
+        // The Home whose board the reply is on, where the list has several.
+        let on = model.all.and_then(|all| {
+            let mut homes = all.homes.iter();
+            homes.find(|home| home.frame.row_reply.is_some())
+        });
+        let of = (on.map(|home| home.home), reply.task);
         let painted = out
             .iter()
-            .any(|row| matches!(row, ListRow::Task { id, .. } if *id == reply.task));
+            .any(|row| matches!(row, ListRow::Task { .. }) && row.task_id() == Some(of));
         if !painted {
             out.push(ListRow::Blank);
             if let Some(task) = model.tasks.iter().find(|task| task.id == reply.task) {
@@ -615,6 +665,8 @@ pub(super) struct DeferredTask {
     pub(super) count: usize,
     pub(super) id: Uuid,
     pub(super) flags: RowFlags,
+    /// Whose it is, by the place of that Home in the list of all of them.
+    pub(super) home: Option<usize>,
 }
 
 /// What every task row of one list build shares.
@@ -628,4 +680,52 @@ pub(super) struct RowBuild<'m, 'a> {
     /// When set, rows that are not peeked or replying are counted and deferred here.
     pub(super) deferred: Option<&'m std::cell::RefCell<Vec<DeferredTask>>>,
     pub(super) links: &'m FrameLinks,
+    /// The Home whose rows these are, in the list of all of them.
+    pub(super) home: Option<HomeAt<'m>>,
+}
+
+/// A Home of the list of all of them.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct HomeAt<'m> {
+    pub(super) home: Uuid,
+    pub(super) name: &'m str,
+    /// Its place among them.
+    pub(super) at: usize,
+}
+
+impl<'m> HomeAt<'m> {
+    pub(super) fn of(home: &'m HomeFrame<'_>, at: usize) -> Self {
+        Self {
+            home: home.home,
+            name: home.name,
+            at,
+        }
+    }
+
+    /// `label` with that Home at its end, where a narrow row has the title before it.
+    pub(super) fn label(&self, label: String) -> String {
+        match label.is_empty() {
+            // Else it would read as the last word of the title.
+            true => format!("· {}", self.name),
+            false => format!("{label} · {}", self.name),
+        }
+    }
+}
+
+/// [`FrameLinks`] of the board, or of each Home in the list of all of them.
+pub(super) struct ListLinks {
+    own: FrameLinks,
+    homes: Vec<FrameLinks>,
+}
+
+impl ListLinks {
+    pub(super) fn build(model: &QueueFrameModel<'_>) -> Self {
+        let homes = model.all.into_iter().flat_map(|all| &all.homes);
+        Self {
+            own: FrameLinks::build(model.tasks),
+            homes: homes
+                .map(|home| FrameLinks::build(home.frame.tasks))
+                .collect(),
+        }
+    }
 }
