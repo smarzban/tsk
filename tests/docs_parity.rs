@@ -1,6 +1,7 @@
 //! The product docs under `site/` describe what ships. These checks read the shipped
 //! Markdown and compare it with the code, so a table row can no longer promise an action
-//! the board does not offer (the palette listed a `Set done` that never existed).
+//! the board does not offer (the palette listed a `Set done` that never existed). What's new
+//! and the starter tasks are read the same way.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -829,13 +830,20 @@ fn sample(name: &str) -> &'static str {
         "<title>" => "Tools",
         "<path>" => "/tmp/app",
         "<dir>" => "/tmp/state",
-        "<https-url>" => "https://studio.example.ts.net:18443",
+        "<https-url>" | "<address>" => "https://studio.example.ts.net:18443",
+        "<url>" => "https://example.test/log",
+        "<git-url>" => "git@example.test:me/tsk-backup.git",
+        "<when>" => "daily",
+        "<version>" => "1",
+        "<agent>" => "claude",
+        "<skills>" => "--cli",
+        "<key>" => "alt+t",
         "<target>" => "sam@studio",
         "<commit>" => "0123456789abcdef0123456789abcdef01234567",
         "<digest>" => "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         // From RFC 8032, as not every 32 bytes are a key.
         "<owner-key>" => "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
-        other => panic!("cli.md has a placeholder {other} that this test does not know"),
+        other => panic!("a command has a placeholder {other} that this test does not know"),
     }
 }
 
@@ -962,6 +970,167 @@ fn the_parsers_refuse_what_no_usage_has() {
         of("x --a | --b"),
         BTreeSet::from(["x --a", "x --b"].map(str::to_string))
     );
+}
+
+/// The arguments of `command` as a shell takes them, with a value for each `<name>`.
+fn typed(command: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    for (at, part) in command.split('"').enumerate() {
+        if at % 2 == 1 {
+            args.push(part.to_string());
+            continue;
+        }
+        args.extend(part.split_whitespace().map(|word| {
+            let Some((before, rest)) = word.split_once('<') else {
+                return word.to_string();
+            };
+            let (name, after) = rest.split_once('>').expect("the end of a placeholder");
+            format!("{before}{}{after}", sample(&format!("<{name}>")))
+        }));
+    }
+    args
+}
+
+/// Whether tsk takes `command` as it stands: its parser does, and nothing that it needs is
+/// missing. Nothing is run. A verb whose parser is its own is held to what `tsk help` says of it.
+fn takes(command: &str) -> Result<(), String> {
+    use tsk_tui::cli::{list, parser, router};
+    let args = typed(command);
+    let needs = |has_all: bool| {
+        has_all
+            .then_some(())
+            .ok_or("something is missing".to_string())
+    };
+    if router::route(&args, None) == router::Surface::Usage {
+        return Err("no such command".into());
+    }
+    match args.get(1).map_or("", String::as_str) {
+        "" | "--help" => Ok(()),
+        "help" => {
+            let output = tsk_tui::cli::run_with(&args, std::io::empty(), true);
+            needs(output.code == 0)
+        }
+        "add" => parser::parse_flag_add(&args).and_then(|it| needs(it.title.is_some())),
+        "edit" => {
+            parser::parse_flag_edit(&args).and_then(|it| needs(it.task.is_some() && args.len() > 3))
+        }
+        "status" => parser::parse_flag_status(&args)
+            .and_then(|it| needs(it.task.is_some() && it.status.is_some())),
+        "steps" => parser::parse_flag_steps(&args)
+            .and_then(|it| needs(it.task.is_some() && it.action.is_some())),
+        "artifacts" => parser::parse_flag_artifacts(&args).map(drop),
+        "list" => list::parse(&args).map(drop),
+        verb @ ("backup" | "restore" | "setup" | "update" | "guide") => {
+            let usage = usage_of(verb);
+            // Under the usage of `setup` stands what `<skills>` is.
+            let lines = usage
+                .iter()
+                .filter_map(|line| line.split(" <skills>:").next());
+            needs(lines.flat_map(invocations).any(|known| known == args))
+        }
+        _ => parse(&args),
+    }
+}
+
+/// The `tsk` commands in `text`: between backticks, and the lines of its code blocks.
+fn cited(text: &str) -> Vec<&str> {
+    let blocks = text.split("```").skip(1).step_by(2);
+    let lines = blocks.flat_map(str::lines).map(str::trim);
+    let all = backticked(text).chain(lines);
+    all.filter(|it| *it == "tsk" || it.starts_with("tsk "))
+        .collect()
+}
+
+/// The notice of the release with several machines and Homes.
+const MACHINES_NOTICE: u64 = 9;
+
+/// Whoever types a command of a notice or a starter task gets no usage error for it.
+#[test]
+fn whats_new_and_the_starter_tasks_cite_commands_that_tsk_takes() {
+    let entries = tsk_tui::announcements::catalog().expect("the catalog");
+    // The notices before this one are out already, and name some verbs alone.
+    let entries = entries.iter().filter(|entry| entry.id >= MACHINES_NOTICE);
+    let mut commands: Vec<&str> = entries.flat_map(|entry| cited(&entry.notes)).collect();
+    assert!(commands.len() > 10, "What's new: {commands:?}");
+    for guide in &tsk_tui::guides::CATALOG {
+        commands.extend(cited(guide.notes));
+        // A step is one line without backticks: the command, then where to type it.
+        for (step, _) in guide.steps {
+            let Some(command) = step.strip_prefix("Run ") else {
+                assert!(!step.contains("tsk "), "{step}");
+                continue;
+            };
+            let ends = [" in another terminal", " on it"];
+            let command = ends.iter().find_map(|end| command.strip_suffix(end));
+            commands.push(command.unwrap_or_else(|| panic!("where does it end: {step}")));
+        }
+    }
+    for command in commands {
+        assert_eq!(takes(command), Ok(()), "{command}");
+    }
+}
+
+/// The test above would see a command that is not one.
+#[test]
+fn a_cited_command_that_tsk_does_not_take_is_seen() {
+    for command in [
+        "tsk sync resolve",
+        "tsk sync resolve 5",
+        "tsk sync resolve --keep-mine",
+        "tsk home",
+        "tsk runner",
+        "tsk serve",
+        "tsk serve pair --name laptop --role boss",
+        "tsk join",
+        "tsk join <address> --house work",
+        "tsk approve",
+        "tsk list --all-houses",
+        "tsk add",
+        "tsk edit",
+        "tsk edit T12",
+        "tsk edit T12 --environment devbox",
+        "tsk status T12",
+        "tsk status T12 begun",
+        "tsk steps T12",
+        "tsk artifacts",
+        "tsk backup set-up",
+        "tsk backup add",
+        "tsk restore --bogus",
+        "tsk setup nobody",
+        "tsk update now",
+        "tsk guide everything",
+        "tsk help everything",
+        "tsk --halp",
+        "tsk begin",
+    ] {
+        assert!(takes(command).is_err(), "{command}");
+    }
+    assert_eq!(
+        cited("`tsk home`, `tsk-backup`\n```\ntsk list\n```\n`e`"),
+        ["tsk home", "tsk list"]
+    );
+    assert_eq!(
+        typed("tsk add -t \"Try it\" T<n>"),
+        ["tsk", "add", "-t", "Try it", "T18443"]
+    );
+}
+
+/// The notice names what the palette has, by the names it has there.
+#[test]
+fn whats_new_about_several_machines_names_real_palette_commands() {
+    let entries = tsk_tui::announcements::catalog().expect("the catalog");
+    let entry = entries.iter().find(|entry| entry.id == MACHINES_NOTICE);
+    let notes = &entry.expect("its entry").notes;
+    let named: Vec<&str> = notes.split("**").skip(1).step_by(2).collect();
+    assert_eq!(named.len(), 2, "{named:?}");
+    let offered = [conflict_model(), unapproved_model(false)];
+    let offered: BTreeSet<String> = offered.iter().flat_map(labels).collect();
+    for label in named {
+        assert!(offered.contains(label), "{label} is not in {offered:?}");
+    }
+    assert!(notes.contains("`all` lists their tasks together"));
+    let link = "Changelog: https://github.com/smarzban/tsk/blob/main/CHANGELOG.md";
+    assert!(notes.ends_with(link));
 }
 
 /// What stands between single backticks in `text`, outside its code blocks.

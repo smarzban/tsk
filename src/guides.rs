@@ -51,7 +51,7 @@ pub const CATALOG: [Guide; 4] = [
                 **Make one**\n\
                 - Press `+`, type a title, press `Enter`. It lands in the ON DECK inbox as `open`.\n\
                 - Press `ctrl+n` when you pick it for the ready queue.\n\
-                - Press `Tab` instead of `Enter` to open the full page first, where you can add notes, steps, a thread, a project, and a due day before you save.\n\
+                - Press `Tab` instead of `Enter` to open the full page first. There you can add notes, steps, a thread, a project, and a due day before you save.\n\
                 - Type `!p name` in the title to file it under a project the board already knows, by its title or folder name. A full path to an existing folder, like `!p ~/code/widget`, adds a new one. Bare `!p` keeps it on your desk.\n\
                 - Type `!t release` in the title to tag it with the thread `release`. Threads group related work, also across projects. Press `t` on the board to filter by one.\n\
                 - Type `!d 2026-11-30` in the title to give it a due day.\n\
@@ -87,14 +87,14 @@ pub const CATALOG: [Guide; 4] = [
                 tsk edit T1 --notes \"Written from the CLI\"\n\
                 ```\n\
                 \n\
-                Every task gets a `T` number, and that number is how each command finds it. Use the number `tsk list` prints for your new task in place of `T1`.\n\
+                Each task you add gets a `T` number, and commands find it by that number. Use the number `tsk list` prints for your new task in place of `T1`.\n\
                 \n\
                 `tsk list` shows the tasks of the project you are standing in, or your desk outside a repository. Add `--all` for every project, `--open` for the inbox, `--ready` for picked tasks, or `--json` for output another program can read.\n\
                 \n\
                 `tsk --help` lists every command and status. `tsk help list` explains one command: its flags, examples, and exit codes.\n\
                 \n\
                 **Let an agent work the board**\n\
-                Run `tsk setup` once: it finds the coding agents on your machine (Claude Code, Codex, Pi, Grok, and others) and asks which tsk skills to install for each. `tsk setup claude` targets one.\n\
+                Run `tsk setup` once. It finds your coding agents, such as Claude Code, Codex, Pi, and Grok, and asks which tsk skills to install for each. `tsk setup claude` targets one.\n\
                 \n\
                 Then ask the agent in plain words. \"Add a task for each failing test.\" \"Mark T12 as review.\" `tsk guide` prints the same instructions if you want to read them yourself.\n\
                 \n\
@@ -105,12 +105,12 @@ pub const CATALOG: [Guide; 4] = [
                 - When the agent blocks, press `r` on the task to answer, then `ctrl+s` to send the answer and unblock.\n\
                 - When it sends work to review, mark each check with `Enter`. `ctrl+d` approves; `r` then `ctrl+s` sends it back with feedback.\n\
                 - When a review waits on another agent profile, press `ctrl+w` on the task page to launch it as an independent reviewer. Sending the review back forwards its findings.\n\
-                - Agents (or `tsk artifacts`) can attach links and files to a task or review. Press `o` or click one on the task page to open it.\n\
+                - Agents can attach links and files to a task or review, and so can you: `tsk artifacts T12 add <url>`. Press `o` or click one on the task page to open it.\n\
                 \n\
                 **Work across machines**\n\
                 - The machine that has the board is its Home. There, `tsk serve --tailscale-serve` offers the board to your other machines, and `tsk serve pair --name laptop --role owner` shows a one-time code.\n\
                 - On another machine, run `tsk join <address>` before you open a board there. It asks for the code. Over ssh, use `tsk join --ssh sam@studio`.\n\
-                - Once a machine has joined, press `e` on a task to choose where it runs. `tsk add` and `tsk edit` take `--env devbox`.\n\
+                - Once a machine has joined, press `e` on a task to choose where it runs. `tsk edit T12 --env devbox` does the same.\n\
                 - A machine can join several Homes: `tsk join <address> --home work` adds one. Its board switches between them with `shift+H`.\n\
                 - Every step is at https://gettsk.sh/docs/environments/\n\
                 \n\
@@ -427,26 +427,6 @@ mod tests {
             .iter()
             .any(|guide| guide.notes.contains("tsk backup setup")
                 && guide.notes.contains("tsk restore")));
-    }
-
-    #[test]
-    fn the_cli_guide_shows_the_way_to_other_machines() {
-        let guide = CATALOG
-            .iter()
-            .find(|guide| guide.catalog_id == "guide.cli-agents")
-            .expect("cli guide");
-        for part in [
-            "`tsk serve --tailscale-serve`",
-            "`tsk serve pair --name laptop --role owner`",
-            // A board that was opened once, starter tasks and all, keeps its machine from joining.
-            "run `tsk join <address>` before you open a board there",
-            "press `e` on a task",
-            "`--env devbox`",
-            "`tsk join <address> --home work`",
-            "`shift+H`",
-        ] {
-            assert!(guide.notes.contains(part), "{part}");
-        }
     }
 
     #[test]

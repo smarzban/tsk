@@ -418,8 +418,16 @@ fn an_upgraded_real_board_shows_whats_new_once_with_only_the_unseen_entries() {
     let state_dir = root.join("state");
     let store = TaskStore::new(&state_dir);
     store.save(&DomainState::new()).expect("write store");
+    // As that release wrote them, and not as they are called here: another name for one of them
+    // would bring a starter task back that was dismissed long ago.
+    let shipped = [
+        "guide.welcome",
+        "guide.tasks",
+        "guide.cli-agents",
+        "guide.wrap-up",
+    ];
     let record = delivery::DeliveryDocument {
-        guides: catalog_ids(),
+        guides: shipped.map(str::to_string).into(),
         announcement_watermark: seen.id,
     };
     delivery::save(&state_dir, &record).expect("write record");
