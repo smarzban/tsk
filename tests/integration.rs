@@ -68,6 +68,8 @@ mod git_base;
 mod host_scripts;
 mod host_scripts_windows;
 mod manifest;
+#[cfg(unix)]
+mod multi_home_isolation;
 mod no_lib_test_path_swap;
 mod queue_board_edit;
 mod queue_board_groups;

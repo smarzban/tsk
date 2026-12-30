@@ -524,12 +524,26 @@ impl Session {
             screen.is_whole && texts.all(|text| !screen.places(text).is_empty())
         };
         while !shows(&self.screen) {
-            let rows = &self.screen.rows;
-            assert!(Instant::now() < deadline, "never: {texts:?} on {rows:?}");
+            let screen = || {
+                let rows = self.screen.rows.iter();
+                let rows = rows.map(|row| row.iter().filter(|cell| **cell != COVERED).collect());
+                rows.collect::<Vec<String>>().join("\n")
+            };
+            assert!(
+                Instant::now() < deadline,
+                "never: {texts:?} on\n{}",
+                screen()
+            );
             if self.read_tty(&mut [0; 8192]) == 0 {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
+    }
+
+    /// Whether the terminal shows `text` as it was last read.
+    #[allow(dead_code)]
+    pub fn shows(&self, text: &str) -> bool {
+        !self.screen.places(text).is_empty()
     }
 
     pub fn send(&mut self, bytes: &[u8]) {

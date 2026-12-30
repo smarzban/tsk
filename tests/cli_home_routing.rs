@@ -111,7 +111,12 @@ impl Routes {
 }
 
 /// `tsk` with `args` on a terminal of the laptop in `world`, in `directory`.
-fn on_a_terminal(world: &World, directory: &str, args: &[&str], more: &[(&str, &str)]) -> Session {
+pub(crate) fn on_a_terminal(
+    world: &World,
+    directory: &str,
+    args: &[&str],
+    more: &[(&str, &str)],
+) -> Session {
     let there = world.0.join("laptop");
     let (home, state) = (there.join("home"), there.join("state"));
     std::fs::create_dir_all(&home).expect("home");
@@ -126,7 +131,7 @@ fn on_a_terminal(world: &World, directory: &str, args: &[&str], more: &[(&str, &
     Session::spawn(root, directory.as_ref(), args, &envs, 30, 100)
 }
 
-fn quit(mut board: Session) {
+pub(crate) fn quit(mut board: Session) {
     board.send(b"\x11");
     assert!(board.wait_exit(WAIT).success());
 }
