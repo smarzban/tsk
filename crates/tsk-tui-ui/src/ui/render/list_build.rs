@@ -41,6 +41,7 @@ pub(super) fn push_task_rows(
         names,
         detail_target,
         reply_caret,
+        home,
         ..
     } = *build;
     let RowFlags {
@@ -76,7 +77,11 @@ pub(super) fn push_task_rows(
             row_artifact_label(task),
             Some(meta.clone()),
         );
-        model.env.on_row(task.id, peek)
+        let peek = model.env.on_row(task.id, peek);
+        match home {
+            Some(home) => home.label(peek),
+            None => peek,
+        }
     } else {
         String::new()
     };
@@ -120,6 +125,11 @@ pub(super) fn push_task_rows(
     } else {
         row_meta
     };
+    let row_meta = match home {
+        Some(home) => home.label(row_meta),
+        None => row_meta,
+    };
+    let of = home.map(|home| home.home);
     let label =
         (detail_target != Some(task.id) && !row_meta.is_empty()).then_some(row_meta.as_str());
     // Out of the viewport for now: count the rows the task takes and leave placeholders;
@@ -155,7 +165,10 @@ pub(super) fn push_task_rows(
         });
         let count = title_rows + live_rows;
         let start = out.len();
-        out.extend((0..count).map(|_| ListRow::Unbuilt { id: task.id }));
+        out.extend((0..count).map(|_| ListRow::Unbuilt {
+            home: of,
+            id: task.id,
+        }));
         if selected {
             *selected_idx = Some(out.len() - 1);
         }
@@ -164,6 +177,7 @@ pub(super) fn push_task_rows(
             count,
             id: task.id,
             flags,
+            home: home.map(|home| home.at),
         });
         return;
     }
@@ -206,6 +220,7 @@ pub(super) fn push_task_rows(
     }
     for painted in lines.into_iter().chain(live) {
         out.push(ListRow::Task {
+            home: of,
             id: task.id,
             line: painted.line,
             identifier: painted.identifier,
@@ -296,6 +311,7 @@ pub(super) fn build_list_rows_inner(
         reply_caret: &reply_caret,
         deferred,
         links,
+        home: None,
     };
     let push_task = |id: Uuid,
                      out: &mut Vec<ListRow>,
@@ -331,6 +347,7 @@ pub(super) fn build_list_rows_inner(
             let folded = model.folded_groups.contains(&group.header_id);
             let header_selected = model.selection_id == Some(group.header_id);
             out.push(ListRow::GroupHeader {
+                home: None,
                 id: group.header_id,
                 line: paint_group_header(
                     &group.label,
@@ -380,8 +397,14 @@ pub(super) fn build_list_rows_inner(
         }
         for (index, _row) in model.projects.iter().enumerate() {
             let selected = index == model.projects_cursor;
-            let (line, caret) = paint_project_row(model, &names, index, selected, geo.row_width);
-            out.push(ListRow::ProjectRow { index, line });
+            let envs = model.env.any();
+            let (line, caret) =
+                paint_project_row(model, &names, index, selected, geo.row_width, envs);
+            out.push(ListRow::ProjectRow {
+                home: None,
+                index,
+                line,
+            });
             if selected {
                 selected_idx = Some(out.len() - 1);
                 if let Some(column) = caret {

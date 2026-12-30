@@ -4,6 +4,7 @@ use std::env;
 use std::error::Error;
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 pub mod backend;
 mod bootstrap;
@@ -136,7 +137,9 @@ pub fn run(args: impl IntoIterator<Item = impl AsRef<str>>) -> Result<(), Box<dy
     match board_of(&state_dir, flags.home, quick_capture)? {
         Whose::Own => {}
         Whose::Home(routed) => return run_elsewhere(*routed, quick_capture),
-        Whose::Homes(boards) => return run_homes(&ClientRoot::new(&state_dir), boards),
+        Whose::Homes(boards, launch) => {
+            return run_homes(&ClientRoot::new(&state_dir), boards, launch);
+        }
         Whose::Nobodys => return Ok(()),
     }
     match quick_capture {
@@ -150,8 +153,8 @@ enum Whose {
     /// The one of this machine.
     Own,
     Home(Box<Routed>),
-    /// Those of all Homes here, one at a time.
-    Homes(Boards),
+    /// Those of all Homes here, and the directory they are opened in.
+    Homes(Boards, Option<Launch>),
     /// They were asked which, and discarded it.
     Nobodys,
 }
@@ -172,7 +175,7 @@ fn board_of(
     if !quick_capture {
         let all = boards(&root, home.as_deref(), pin.as_deref(), launch.as_ref()).map_err(told)?;
         if let Some(all) = all {
-            return Ok(Whose::Homes(all));
+            return Ok(Whose::Homes(all, launch));
         }
     }
     // Each of the one there is, or of the board of this machine.
@@ -246,15 +249,28 @@ fn run_elsewhere(mut routed: Routed, quick_capture: bool) -> Result<(), Box<dyn 
 }
 
 /// The boards of several Homes, in one terminal.
-fn run_homes(root: &ClientRoot, boards: Boards) -> Result<(), Box<dyn Error>> {
-    let first = boards.first;
+fn run_homes(
+    root: &ClientRoot,
+    boards: Boards,
+    launch: Option<Launch>,
+) -> Result<(), Box<dyn Error>> {
+    let (first, is_all) = (boards.first, boards.is_all);
     let opening = home_shell::begin(root, boards);
-    if let Some(shown) = opening.iter().find(|opening| opening.home.slot == first) {
-        // Most often it is there by then. Any other opens behind it.
-        shown.backend.opened_within(backend::QUIET);
+    // Most often they are there by then. Any other opens behind those that are.
+    let until = Instant::now() + backend::QUIET;
+    let shown = opening.iter();
+    for shown in shown.filter(|opening| is_all || opening.home.slot == first) {
+        let left = until.saturating_duration_since(Instant::now());
+        shown.backend.opened_within(left);
     }
     let env = session::SessionEnv::detect();
-    run_loop(|area| home_shell::HomeShell::new(opening, first, &env, area))
+    let from = home_shell::AddsFrom {
+        root: root.clone(),
+        launch,
+    };
+    run_loop(|area| {
+        home_shell::HomeShell::new(opening, first, is_all, &env, area).adding_from(from)
+    })
 }
 
 fn run_board() -> Result<(), Box<dyn Error>> {

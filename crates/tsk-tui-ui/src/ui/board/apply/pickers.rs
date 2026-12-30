@@ -238,6 +238,12 @@ pub(super) fn apply_list_pickers(
             model.choose_home();
             Ok(ArmResult::Handled(IntentOutcome::None))
         }
+        BoardIntent::ConfirmListPicker
+            if model.list_picker_kind() == Some(crate::ui::board::ListPickerKind::AddTo) =>
+        {
+            model.choose_where_to_add();
+            Ok(ArmResult::Handled(IntentOutcome::None))
+        }
         BoardIntent::OpenProjectsViewPicker => {
             if model.ui.project_picker().is_some() || model.ui.recovery.is_some() {
                 return Ok(ArmResult::Handled(IntentOutcome::None));

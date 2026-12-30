@@ -41,6 +41,8 @@ pub enum ListPickerKind {
     SortBy,
     /// The Home whose board shows (`shift+H`), where there are several.
     Home,
+    /// The Home that a new task is for, asked on the list of all Homes.
+    AddTo,
 }
 
 /// One choice inside a searchable list picker.
@@ -91,7 +93,9 @@ pub enum ListPickerValue {
     Group(GroupBy),
     Sort(SortBy),
     ProjectSort(ProjectSort),
-    /// Show the board of this Home.
+    /// Show the list of all Homes.
+    AllHomes,
+    /// Show the board of this Home, or add to it.
     Home(Uuid),
 }
 

@@ -17,7 +17,9 @@ pub use crate::store::TaskStore as LocalBoardBackend;
 #[cfg(test)]
 pub(in crate::app) use remote::open_over;
 pub use remote::RemoteBoardBackend;
-pub(in crate::app) use remote::{open_elsewhere, BoardElsewhere, OPEN_PATIENCE, QUIET};
+pub(in crate::app) use remote::{
+    open_elsewhere, BoardElsewhere, Past, NOT_THAT_DELETE, OPEN_PATIENCE, QUIET,
+};
 
 /// Names one state of a board, cheap to read: while it stays the same there is nothing to load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +89,17 @@ pub trait BoardBackend {
     /// the history of a local one is in its state.
     fn undo(&self, _state: &mut DomainState) -> Result<String, StoreError> {
         Err(StoreError::NotTaken("nothing to undo".into()))
+    }
+
+    /// Take back the delete that a notice names, and nothing else. On a local board the notice goes by the
+    /// history in its state, like `ctrl+u`.
+    fn undo_delete(&self, state: &mut DomainState) -> Result<String, StoreError> {
+        self.undo(state)
+    }
+
+    /// Whether [`Self::undo_delete`] may still take one back. Without it, a notice offers nothing.
+    fn has_delete_to_undo(&self) -> bool {
+        false
     }
 
     /// Have the change that Home did not take go by a person's choice, as `trouble` showed it: made

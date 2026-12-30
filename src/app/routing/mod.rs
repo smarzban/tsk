@@ -380,7 +380,7 @@ fn opens_projects_preview(intent: &BoardIntent) -> bool {
     )
 }
 
-fn open_projects_preview_if_wide(area: Rect, model: &mut BoardModel) {
+pub(in crate::app) fn open_projects_preview_if_wide(area: Rect, model: &mut BoardModel) {
     if model.projects_overview()
         && model.wide_stage() == crate::ui::tier::WideStage::FullBoard
         && model.responsive_geometry(area).presentation

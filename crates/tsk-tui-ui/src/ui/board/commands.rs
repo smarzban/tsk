@@ -76,8 +76,15 @@ impl BoardModel {
             ]);
             return commands;
         }
-        // Only while there is something to settle.
-        if self.chrome.sync_trouble.is_some() {
+        // Only while there is something to settle, and for each Home that has it.
+        if let Some(all) = self.all_view() {
+            commands.extend(all.in_trouble().map(|(slot, home)| {
+                command(
+                    format!("settle sync conflict in {home}…"),
+                    BoardIntent::OpenSyncCardOf(slot),
+                )
+            }));
+        } else if self.chrome.sync_trouble.is_some() {
             commands.push(command("settle sync conflict…", BoardIntent::OpenSyncCard));
         }
         if self.selected_id().is_some() {
@@ -187,8 +194,10 @@ impl BoardModel {
         if self.selected_id().is_some() {
             commands.push(command("delete task", BoardIntent::SoftDelete));
         }
+        // Several Homes have a history each, so it says whose it is.
+        let undo = self.undo_told().unwrap_or("undo").to_string();
         commands.extend_from_slice(&[
-            command("undo", BoardIntent::Undo),
+            command(undo, BoardIntent::Undo),
             command("show / hide done drawer", BoardIntent::ToggleDoneDrawer),
         ]);
         // Layout commands act on the task list, never over an open task page.

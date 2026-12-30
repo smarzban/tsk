@@ -9,19 +9,21 @@ use std::time::Duration;
 
 use super::{BoardBackend, BoardStamp, LocalBoardBackend, OwnerName};
 use crate::app::bootstrap::launch_snapshot;
-use crate::cli::home::link::{Dial, Dialed, HomeLink, News};
+use crate::cli::home::link::{ends_an_undo, is_overtaken, Dial, Dialed, HomeLink, News, Undoable};
 use crate::cli::home::place::{Known, Launch};
 use crate::cli::home::route::{Guard, Routed};
 use crate::cli::home::sync::{About, Choice, Standing, Waiting};
 use crate::cli::home::{name_of, Failure, HomeBoard};
 use crate::context::InvocationSnapshot;
-use crate::domain::{DomainState, EnvId, Present, ProvenanceOrigin, TaskScope};
+use crate::domain::{DomainState, EnvId, Present, ProvenanceOrigin, TaskScope, UndoEntry};
 use crate::homes::{ClientRoot, HomeName, HomeSlot, ResolvedHome};
 use crate::scope::remote_project_key;
+use crate::spool::Link;
 use crate::store::StoreError;
 use crate::text::terminal_text;
 use crate::ui::board::{BoardModel, HomeStatus, SyncPart, SyncTask, SyncTrouble};
 use crate::worker_hub::WorkerWaker;
+use uuid::Uuid;
 
 /// How long an opening board waits for Home.
 pub(in crate::app) const OPEN_PATIENCE: Duration = Duration::from_secs(20);
@@ -43,8 +45,33 @@ pub struct RemoteBoardBackend {
     owner: RefCell<OwnerName>,
     /// What it is called here, where somebody named it.
     named: Option<String>,
+    /// Which of the Homes here it is. Nil for the only one, without a name.
+    slot: Uuid,
+    /// What was done here that `ctrl+u` takes back, and what it did take back, until somebody asks.
+    history: RefCell<Vec<Past>>,
+    /// The entry at Home of the delete that was the last thing done here, which is what a notice of it takes
+    /// back. `None` once anything else was done, and where nobody can say which entry it is.
+    delete_entry: RefCell<Option<String>>,
     /// The pane it was opened from may be about another Home, as long as this one has no place there.
     of_several: bool,
+}
+
+/// Said for the undo of a delete that is not the last thing that was done any more.
+pub(in crate::app) const NOT_THAT_DELETE: &str = "that delete is not undone from here any more";
+
+/// Something that was done here, or was taken back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::app) enum Past {
+    Done {
+        /// The entry it is there. `None` where nobody can say which: it is never taken back from the
+        /// list of all Homes, and nothing else is in its place.
+        entry: Option<String>,
+        is_delete: bool,
+    },
+    Undone(String),
+    /// Something else was done that has no entry there that anybody here takes back: it waits for its Home,
+    /// it is of a device that is no owner, or a conflict was settled.
+    Changed,
 }
 
 /// A Home whose files here cannot be read, and why. Nobody is called.
@@ -199,6 +226,9 @@ impl RemoteBoardBackend {
         place: Option<Launch>,
     ) -> Self {
         let state_dir = state_dir.into();
+        let slot = state_dir.file_name().and_then(|name| name.to_str());
+        let slot = slot.and_then(|name| Uuid::parse_str(name).ok());
+        let slot = slot.unwrap_or_default();
         Self {
             link,
             machine_dir: state_dir.clone(),
@@ -208,6 +238,9 @@ impl RemoteBoardBackend {
             guard: None,
             owner: RefCell::default(),
             named: None,
+            slot,
+            history: RefCell::default(),
+            delete_entry: RefCell::default(),
             of_several: false,
         }
     }
@@ -238,6 +271,39 @@ impl RemoteBoardBackend {
         }
     }
 
+    /// What was done here and taken back since this was asked last.
+    pub(in crate::app) fn take_history(&self) -> Vec<Past> {
+        self.history.take()
+    }
+
+    /// Take back the `entry` of the history at Home, if it is still the last one there. `state` holds the
+    /// board as it is then.
+    pub(in crate::app) fn undo_only(
+        &self,
+        state: &mut DomainState,
+        entry: &str,
+    ) -> Result<String, Failure> {
+        let (copy, note) = self.link.undo_only(entry)?;
+        *state = self.read(&copy);
+        self.note(Past::Undone(entry.into()));
+        Ok(note)
+    }
+
+    /// Note what was done. A delete is what its notice takes back only until then.
+    fn note(&self, past: Past) {
+        *self.delete_entry.borrow_mut() = match &past {
+            Past::Done { entry, is_delete } if *is_delete => entry.clone(),
+            Past::Done { .. } | Past::Undone(_) | Past::Changed => None,
+        };
+        self.history.borrow_mut().push(past);
+    }
+
+    /// `first`, which this Home did not take, for the card.
+    fn trouble_of(&self, first: &Waiting, behind: usize) -> Option<SyncTrouble> {
+        let link = self.link.kept_for()?;
+        Some(trouble_of(first, self.slot, link, self.link.name(), behind))
+    }
+
     fn read_only(&self, failure: Failure) -> StoreError {
         StoreError::Away(match failure {
             Failure::Refused { message, .. } => match self.link.waiting() {
@@ -248,6 +314,11 @@ impl RemoteBoardBackend {
             Failure::Away(_) => format!("read-only · Home {} offline", self.link.name()),
             Failure::Unanswered(_) => format!("read-only · Home {} is slow", self.link.name()),
         })
+    }
+
+    /// What to say of a `failure` to change something at Home.
+    pub(in crate::app) fn why_not(&self, failure: Failure) -> String {
+        self.not_taken(failure).to_string()
     }
 
     fn not_taken(&self, failure: Failure) -> StoreError {
@@ -306,6 +377,7 @@ impl BoardBackend for RemoteBoardBackend {
     }
 
     fn merge_save(&self, state: &mut DomainState) -> Result<Option<String>, StoreError> {
+        let entry = state.last_undo().cloned();
         let mut made = state.made();
         let settled = match &self.place {
             Some(launch) => self.link.settle(&launch.place, &mut made, |own| {
@@ -314,17 +386,53 @@ impl BoardBackend for RemoteBoardBackend {
             }),
             None => Ok(()),
         };
-        let saved = settled.and_then(|()| self.link.save(&made));
-        let (copy, note) = saved.map_err(|failure| self.not_taken(failure))?;
+        let saved = settled.and_then(|()| self.link.save_to_undo(&made, entry.as_ref()));
+        let (copy, note, undoable) = saved.map_err(|failure| self.not_taken(failure))?;
         *state = self.read(&copy);
+        let named = match undoable {
+            Undoable::Nothing => {
+                self.note(Past::Changed);
+                return Ok(note);
+            }
+            Undoable::Entry(name) => Some(name),
+            Undoable::Unknown => None,
+        };
+        let is_delete = |leaf: &&UndoEntry| matches!(leaf, UndoEntry::SoftDelete { .. });
+        let leaves = entry.as_ref().map(UndoEntry::leaf_entries);
+        self.note(Past::Done {
+            entry: named,
+            is_delete: leaves.unwrap_or_default().iter().any(is_delete),
+        });
         Ok(note)
     }
 
     fn undo(&self, state: &mut DomainState) -> Result<String, StoreError> {
         let undone = self.link.undo();
-        let (copy, note) = undone.map_err(|failure| self.not_taken(failure))?;
+        let (copy, note, entry) = undone.map_err(|failure| self.not_taken(failure))?;
         *state = self.read(&copy);
+        self.note(entry.map_or(Past::Changed, Past::Undone));
         Ok(note)
+    }
+
+    fn undo_delete(&self, state: &mut DomainState) -> Result<String, StoreError> {
+        let Some(entry) = self.delete_entry.borrow().clone() else {
+            return Err(StoreError::NotTaken(NOT_THAT_DELETE.into()));
+        };
+        self.undo_only(state, &entry).map_err(|why| {
+            if ends_an_undo(&why) {
+                *self.delete_entry.borrow_mut() = None;
+            }
+            match is_overtaken(&why) {
+                true => StoreError::NotTaken(
+                    "something else was done since; press ctrl+u to undo it".into(),
+                ),
+                false => self.not_taken(why),
+            }
+        })
+    }
+
+    fn has_delete_to_undo(&self) -> bool {
+        self.delete_entry.borrow().is_some()
     }
 
     fn present(&self) -> Option<Present> {
@@ -336,8 +444,8 @@ impl BoardBackend for RemoteBoardBackend {
         let Some((shown, _)) = self.link.to_settle() else {
             return;
         };
-        let now = trouble_of(&shown, self.link.name(), trouble.behind);
-        if now != trouble {
+        let now = self.trouble_of(&shown, trouble.behind);
+        if now.as_ref() != Some(&trouble) {
             self.link
                 .say("it changed meanwhile; look at the conflict again");
             return;
@@ -347,6 +455,7 @@ impl BoardBackend for RemoteBoardBackend {
             false => Choice::KeepHome,
         };
         self.link.settle_change(shown, choice);
+        self.note(Past::Changed);
     }
 
     fn snapshot(&self, state: &DomainState) -> InvocationSnapshot {
@@ -373,7 +482,7 @@ impl BoardBackend for RemoteBoardBackend {
         model.set_home(self.link.name());
         model.set_home_standing(self.link.standing());
         let trouble = self.link.to_settle();
-        let trouble = trouble.map(|(first, behind)| trouble_of(&first, self.link.name(), behind));
+        let trouble = trouble.and_then(|(first, behind)| self.trouble_of(&first, behind));
         model.set_sync_trouble(trouble);
         if let Some(settled) = self.link.take_settled() {
             model.set_message(terminal_text(&settled));
@@ -402,7 +511,7 @@ fn still_here(waiting: usize) -> String {
 }
 
 /// `first`, which Home did not take, for the card. `behind` it more changes wait.
-fn trouble_of(first: &Waiting, home: &str, behind: usize) -> SyncTrouble {
+fn trouble_of(first: &Waiting, slot: Uuid, link: Link, home: &str, behind: usize) -> SyncTrouble {
     let (is_conflict, why) = match &first.standing {
         Standing::Conflict(why) => (true, why.clone()),
         Standing::Refused(_, why) => (false, why.clone()),
@@ -426,6 +535,8 @@ fn trouble_of(first: &Waiting, home: &str, behind: usize) -> SyncTrouble {
         }
     };
     SyncTrouble {
+        slot,
+        link,
         seq: first.seq,
         home: home.to_string(),
         is_conflict,

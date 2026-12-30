@@ -8,6 +8,11 @@ use std::time::SystemTime;
 
 use uuid::Uuid;
 
+mod all;
+pub use all::{
+    first_row, merge_boards, nearest_row, AllQueue, AllSection, HomeGroup, HomeQueue, HomeRow,
+};
+
 use crate::domain::{BlockOn, EnvId, HumanStatus, Task, TaskScope};
 use crate::placement::Placement;
 use crate::scope::{
@@ -554,6 +559,7 @@ impl GroupTarget {
 
 /// High 64 bits shared by every group sub-header row id (chrome, never a task).
 const GROUP_HEADER_ID_PREFIX: u128 = 0xFFFF_FFFF_FFFF_FFFE << 64;
+const PROJECT_ROW_ID_PREFIX: u128 = 0xFFFF_FFFF_FFFF_FFFD << 64;
 
 /// Whether `id` is a group sub-header's chrome row id.
 pub fn is_group_header_id(id: Uuid) -> bool {
@@ -569,14 +575,20 @@ pub fn is_fold_header_id(id: Uuid) -> bool {
 /// Deterministic sub-header id for one group key inside one section kind, so fold state
 /// survives repaints and snapshot merges while the group exists.
 fn group_header_id(kind: SectionKind, key: &str) -> Uuid {
-    // FNV-1a over the section tag and key: stable across runs and platforms.
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let tag = format!("{kind:?}\u{0}{key}");
-    for byte in tag.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
+    let hash = fnv1a(&format!("{kind:?}\u{0}{key}"));
     Uuid::from_u128(GROUP_HEADER_ID_PREFIX | u128::from(hash))
+}
+
+/// Names the row of the project at `path`, wherever it is on a list. It is no task's and no header's.
+pub fn project_row_id(path: &str) -> Uuid {
+    Uuid::from_u128(PROJECT_ROW_ID_PREFIX | u128::from(fnv1a(path)))
+}
+
+/// FNV-1a: stable across runs and platforms.
+fn fnv1a(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// Normalized content-search terms. Every term must match, but each may match a
@@ -1735,38 +1747,40 @@ fn group_key(task: &Task, group: GroupBy, names: &ProjectNames<'_>) -> (String, 
 /// tasks after threads, and unassigned tasks after assigned ones, with yours first; notice
 /// rows lead regardless.
 fn sort_rows(rows: &mut [&Task], sort: SortBy, names: &ProjectNames<'_>) {
-    let key = |task: &Task| -> (bool, String) {
-        match sort {
-            SortBy::Recent => (false, String::new()),
-            SortBy::Project => match &task.scope {
-                TaskScope::Project { path } => (false, names.name(path).to_lowercase()),
-                TaskScope::Global => (true, String::new()),
-            },
-            SortBy::Thread => match task.thread.as_deref() {
-                Some(thread) => (false, thread.to_lowercase()),
-                None => (true, String::new()),
-            },
-            SortBy::Title => (false, task.title.to_lowercase()),
-            SortBy::Assignee => match task.assignee.as_deref() {
-                // Yours sort first: the empty key precedes every name.
-                Some(crate::domain::OWNER) => (false, String::new()),
-                Some(assignee) => (false, assignee.to_lowercase()),
-                None => (true, String::new()),
-            },
-            SortBy::Due => match task.due.as_deref() {
-                Some(due) => (false, due.to_string()),
-                None => (true, String::new()),
-            },
-        }
-    };
     if sort == SortBy::Recent {
         return;
     }
     rows.sort_by(|a, b| {
         b.is_notice()
             .cmp(&a.is_notice())
-            .then_with(|| key(a).cmp(&key(b)))
+            .then_with(|| sort_key(a, sort, names).cmp(&sort_key(b, sort, names)))
     });
+}
+
+/// What `sort` compares of a task. Those without it come last.
+fn sort_key(task: &Task, sort: SortBy, names: &ProjectNames<'_>) -> (bool, String) {
+    match sort {
+        SortBy::Recent => (false, String::new()),
+        SortBy::Project => match &task.scope {
+            TaskScope::Project { path } => (false, names.name(path).to_lowercase()),
+            TaskScope::Global => (true, String::new()),
+        },
+        SortBy::Thread => match task.thread.as_deref() {
+            Some(thread) => (false, thread.to_lowercase()),
+            None => (true, String::new()),
+        },
+        SortBy::Title => (false, task.title.to_lowercase()),
+        SortBy::Assignee => match task.assignee.as_deref() {
+            // Yours sort first: the empty key precedes every name.
+            Some(crate::domain::OWNER) => (false, String::new()),
+            Some(assignee) => (false, assignee.to_lowercase()),
+            None => (true, String::new()),
+        },
+        SortBy::Due => match task.due.as_deref() {
+            Some(due) => (false, due.to_string()),
+            None => (true, String::new()),
+        },
+    }
 }
 
 /// Basename of a project path, for labels and search.

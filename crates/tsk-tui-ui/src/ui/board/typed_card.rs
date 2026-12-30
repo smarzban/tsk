@@ -21,6 +21,12 @@ pub struct TypedText {
 }
 
 impl TypedText {
+    /// This and what was typed on `other`, another view of the same board.
+    pub fn and(mut self, other: Self) -> Self {
+        self.parts.extend(other.parts);
+        self
+    }
+
     pub fn is_empty(&self) -> bool {
         self.parts.is_empty()
     }

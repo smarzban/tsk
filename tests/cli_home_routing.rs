@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::process::{Output, Stdio};
 
 use serde_json::{json, Value};
-use tsk_tui::domain::TaskScope;
+use tsk_tui::domain::{HumanStatus, TaskScope};
 
 use crate::cli_home_names::{tree, Two};
 use crate::machines::{add, eventually, project, refused, said, text, World, WAIT};
@@ -814,6 +814,30 @@ fn a_selection_is_offered_only_where_the_pane_belongs() {
     quit(board);
     assert!(!routes.world().words_to("board").contains("canary"));
 
+    // On the list of all it is for the Home that has the directory too, and in a repository of nobody
+    // for none, also not for the one that a person then says.
+    let mut all = routes.on_a_terminal(ledger, &["--home", "all"], &[pane]);
+    all.read_until_shown(&["all \u{25be}", "all desks"]);
+    all.send(b"+");
+    all.output_until("canary audit");
+    all.send(b"\x1b");
+    all.output_until(": commands");
+    quit(all);
+    let canary = routes.canary.as_str();
+    let there = json!({ "focused_pane_cwd": canary, "selected_text": "canary audit" }).to_string();
+    let there = [("HERDR_PLUGIN_CONTEXT_JSON", &*there)];
+    let mut all = routes.on_a_terminal(canary, &[], &there);
+    all.read_until_shown(&["all \u{25be}", "all desks"]);
+    all.send(b"+");
+    all.output_until("add to");
+    all.send(b"personal\r");
+    let line = all.output_until("personal \u{b7} desk");
+    assert!(!line.contains("canary"), "{line}");
+    all.send(b"water it\r");
+    all.read_until("saved", || saved("water it"));
+    quit(all);
+    assert!(!routes.world().words_to("board").contains("canary"));
+
     let capture = ["capture", "--home", "personal"];
     let mut capture = routes.on_a_terminal(ledger, &capture, &[pane]);
     capture.output_until("canary audit");
@@ -898,4 +922,65 @@ fn all_homes_of_a_machine_with_one_or_none_are_that_board() {
         assert!(said.contains(told) && !said.contains('\u{1b}'), "{said:?}");
     }
     one.no_store_here();
+}
+
+/// The boards of both Homes in one list, on a terminal. Both have a `T1`: what is done to one is done to
+/// that one, and is taken back there. A Home that lets this machine in no more is off the list at once.
+#[test]
+fn the_list_of_all_homes_works_on_a_terminal() {
+    let routes = Routes::new();
+    let outside = routes.outside();
+    let status = |machine: &str| {
+        let board = routes.world().load(machine);
+        board.task_by_number(1).expect("T1").status
+    };
+    let (open, started) = (HumanStatus::Open, HumanStatus::Started);
+    assert_eq!([status("board"), status("office")], [open, open]);
+
+    let mut all = routes.on_a_terminal(&outside, &[], &[]);
+    // It counts the Homes until all are there.
+    all.read_until_shown(&["all ▾", "all desks", "at home", "at work"]);
+    let find = |all: &mut Session, title: &str| all.send(format!("/{title}\r").as_bytes());
+    find(&mut all, "at work");
+    all.send(b"\x13");
+    all.read_until("started at work", || status("office") == started);
+    all.send(b"\x1b");
+    all.output_until("at home");
+    find(&mut all, "at home");
+    all.send(b"\x13");
+    all.read_until("started at home", || status("board") == started);
+    all.send(b"\x1b");
+    all.output_until("at work");
+    // The last one goes first, wherever the cursor is.
+    find(&mut all, "at work");
+    all.send(b"\x15");
+    all.output_until("personal · undone");
+    all.read_until("taken back", || status("board") == open);
+    assert_eq!(status("office"), started);
+    all.send(b"\x15");
+    all.output_until("work · undone");
+    all.read_until("taken back", || status("office") == open);
+    all.send(b"\x1b");
+    all.output_until("at home");
+
+    routes.world().ok(&["serve", "revoke", "laptop"]);
+    all.read_until_shown(&["all (1/2) ▾", "personal closed", "at work"]);
+    quit(all);
+
+    // In a directory of one Home it is that one's board, and the list where it is asked for.
+    let mut one = routes.on_a_terminal(&routes.ledger, &[], &[]);
+    let shown = one.output_until(": commands");
+    assert!(shown.contains("work ▾"), "{shown}");
+    assert!(!shown.contains("all desks"), "{shown}");
+    quit(one);
+    let mut all = routes.on_a_terminal(&routes.ledger, &["--home", "all"], &[]);
+    all.output_until("all (1/2) ▾");
+    quit(all);
+    // A machine that is kept to one Home has no list of all.
+    let mut command = routes.world().ready("laptop", &["--home", "all"]);
+    command.current_dir(&outside).env("TSK_HOME", "work");
+    let pinned = command.stdin(Stdio::null()).output().expect("run tsk");
+    assert!(!pinned.status.success());
+    assert!(text(&pinned.stderr).contains("TSK_HOME is work"));
+    routes.two.no_store_here();
 }

@@ -45,7 +45,7 @@ Status, edit, delete, and archive keys take `ctrl`. Bare letters move, open, and
 | Pick a project | `p` |
 | Filter by thread, project, or assignee | `t` |
 | Choose a view on the Projects view | `v` |
-| Switch to the board of [another Home](/docs/board/#switch-home), when this machine has several. Also on a task page | `shift+H` |
+| Switch to [another Home](/docs/board/#switch-home) or to [all of them](/docs/board/#all-homes), when this machine has several. Also on a task page | `shift+H` |
 | Search the board | `/` |
 | Command palette | `:` |
 | All keys | `?` |

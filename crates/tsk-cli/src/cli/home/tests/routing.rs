@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use super::super::place::Launch;
+use super::super::route::{add_to, boards, ALL};
 use super::super::run::{run_by, Given};
 use super::*;
 use crate::cli::home::session::Bell;
@@ -1312,4 +1313,63 @@ fn every_home_is_listed_and_one_that_is_gone_says_so() {
         gone.stdout.contains("personal:T1") && !gone.stdout.contains("work"),
         "{gone:?}"
     );
+}
+
+/// What an open board begins with: the list of all Homes, but for a Home that is named and for a directory
+/// that one of them has. And whose a new task on that list is, which has nothing to do with what shows.
+#[test]
+fn the_list_of_all_shows_where_no_home_is_meant() {
+    let two = Two::new();
+    let ours = two.repository("ours", None);
+    two.give("work", &ours);
+    let shared = two.repository("shared", Some("app"));
+    two.give_origin("personal", "App", "app");
+    two.give_origin("work", "Tools", "app");
+    let unknown = two.repository("unknown", Some("unknown"));
+    let plain = two.root.join("notes");
+    std::fs::create_dir_all(&plain).expect("directory");
+    let root = ClientRoot::new(&two.device);
+    let name = |slot| {
+        let home = |name: &&str| two.slot(name).ends_with(format!("homes/{slot}"));
+        ["personal", "work"].into_iter().find(home)
+    };
+    let shown = |flag: Option<&str>, from: Option<&Path>| {
+        let launch = from.and_then(Launch::of);
+        let found = boards(&root, flag, None, launch.as_ref());
+        let found = found.expect("routed").expect("several");
+        (!found.is_all).then(|| name(found.first).expect("a Home"))
+    };
+    let adds = |from: Option<&Path>| {
+        let launch = from.and_then(Launch::of);
+        add_to(&root, launch.as_ref()).map(|slot| name(slot).expect("a Home"))
+    };
+    let (ours, shared, unknown) = (Some(&*ours), Some(&*shared), Some(&*unknown));
+    let plain = Some(&*plain);
+    for default in [None, Some("personal")] {
+        if let Some(default) = default {
+            set_default(&two, default);
+        }
+        assert_eq!(shown(None, ours), Some("work"));
+        assert_eq!(adds(ours), Some("work"));
+        for (from, is_repository) in [
+            (None, false),
+            (plain, false),
+            (shared, true),
+            (unknown, true),
+        ] {
+            assert_eq!(shown(None, from), None, "{from:?} {default:?}");
+            let expected = default.filter(|_| !is_repository);
+            assert_eq!(adds(from), expected, "{from:?} {default:?}");
+        }
+        for from in [None, ours, plain, shared, unknown] {
+            assert_eq!(shown(Some(ALL), from), None);
+            assert_eq!(shown(Some("personal"), from), Some("personal"));
+        }
+    }
+    let pinned = boards(&root, Some(ALL), Some("work"), None);
+    let refused = format!("{:?}", pinned.map(|_| ()));
+    assert!(refused.contains("home-pinned"), "{refused}");
+    assert!(boards(&root, None, Some("work"), None)
+        .expect("read")
+        .is_none());
 }

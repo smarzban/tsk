@@ -19,14 +19,13 @@ use super::header_verbs::{
 };
 use super::list::{
     build_deferred_rows, build_list_rows, full_list_build, header_chrome_rows, paint_list_row,
-    pinned_head, sticky_header_at, ListRow,
+    pinned_head, sticky_header_at, ListLinks, ListRow,
 };
 use super::overlays::paint_overlay;
 use super::primitives::{
     bound_line, clear_area, paint_bounded_line, paint_paragraph, put_line, put_line_at,
 };
 use super::projects_index::paint_rule_row;
-use super::row::FrameLinks;
 use super::task_page::{
     paint_page_form_dropdown, paint_task_page, task_column_layout, TaskPagePaint,
 };
@@ -568,7 +567,7 @@ fn draw_queue_frame_impl(
         // Rows are counted for the whole list but built only where the viewport lands.
         let deferred = std::cell::RefCell::new(Vec::new());
         let deferring = (!full_list_build()).then_some(&deferred);
-        let links = FrameLinks::build(model.tasks);
+        let links = ListLinks::build(model);
         let (mut list_rows, mut anchor_last_idx, mut selected_idx, mut reply_caret) =
             build_list_rows(model, &links, geo, rail, deferring);
         let top = geo.viewport_top;

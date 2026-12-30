@@ -142,8 +142,8 @@ One machine can be a device of more than one Home, such as your own board and th
 - A Home never hears of a repository that is another one's. `tsk add --home personal` in a repository of `work` adds to the personal desk.
 - `tsk list --all-homes` lists them all, and `tsk sync --all-homes` sends what waits for each.
 - [Quick capture](/docs/capture/#in-the-terminal) goes by the same order, and asks when it cannot tell.
-- `tsk` opens the board of every Home in one window, and `shift+H` [switches between them](/docs/board/#switch-home). `tsk --home work` shows `work` first.
-- The board tells a Home of the directory you open it in only when that Home has it. In a repository that no Home has, every board opens on its desk. Open it with `--home work` to add the first task to `work`.
+- `tsk` opens the board of every Home in one window: in a repository of one Home its board, elsewhere the list of [all Homes](/docs/board/#all-homes). `shift+H` [switches between them](/docs/board/#switch-home).
+- The board tells a Home of the directory you open it in only when that Home has it. In a repository that no Home has, open it with `--home work` to add the first task to `work`.
 - An approval is for one Home: `tsk approve work:T12`.
 - `TSK_HOME=work` holds for every command it is set for, and the board then opens for `work` alone. Naming another Home, or `--all-homes`, then refuses with `home-pinned`. A name that is not here refuses with `unknown-home`, also on a machine with a board of its own.
 - `tsk join` goes by `TSK_HOME` too, for a Home that is here already. Only `--home` pairs a new one.

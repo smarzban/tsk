@@ -396,6 +396,7 @@ fn fixture_model_on_tab<'a>(
     let tasks: &'a [std::sync::Arc<Task>] =
         Box::leak(queue::shared_tasks(tasks).into_boxed_slice());
     QueueFrameModel {
+        all: None,
         tasks,
         project_titles: &NO_TITLES,
         project_title_edit: None,

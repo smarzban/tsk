@@ -294,6 +294,7 @@ fn narrow_selector_reserves_desk_and_projects_tabs() {
         group: GroupBy::None,
     };
     let model = QueueFrameModel {
+        all: None,
         tasks: &[],
         project_titles: &NO_TITLES,
         project_title_edit: None,
@@ -367,6 +368,7 @@ fn selector_model(active: NavTab) -> QueueFrameModel<'static> {
         group: GroupBy::None,
     });
     QueueFrameModel {
+        all: None,
         tasks: &[],
         project_titles: &NO_TITLES,
         project_title_edit: None,
@@ -505,6 +507,7 @@ fn index_status_path_is_escaped_and_rows_carry_only_the_basename() {
         group: GroupBy::None,
     };
     let model = QueueFrameModel {
+        all: None,
         tasks: &[],
         project_titles: &NO_TITLES,
         project_title_edit: None,
@@ -570,7 +573,7 @@ fn index_status_path_is_escaped_and_rows_carry_only_the_basename() {
     // Rows never paint the path, and the basename stays clean at every width.
     for width in [40, 60, 79, 100, 120, 200] {
         let names = crate::scope::ProjectNames::untitled();
-        let text = plain(&paint_project_row(&model, &names, 0, false, width).0);
+        let text = plain(&paint_project_row(&model, &names, 0, false, width, model.env.any()).0);
         assert!(!text.contains("clipboard"), "{width}: {text}");
         assert!(!text.contains('\u{1b}'), "{width}: {text}");
         assert!(text.contains("repo"), "{width}: {text}");

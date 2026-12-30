@@ -70,7 +70,7 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | Path | What |
 | --- | --- |
 | `src/main.rs`, `src/lib.rs` | `tsk` binary entry (enables background backups & release checks); facade re-exports |
-| `src/app/` | application orchestration split by concern: `backend/` (where a session's board is), `bootstrap`, `cleanup/`, `dispatch_flow/`, `home_picker` (which Home a quick capture is for), `home_shell` (the boards of several Homes in one terminal), `orchestrator`, `persistence`, `routing/`, `runtime`, `selection_drag`, `session` (board loop), `terminal` |
+| `src/app/` | application orchestration split by concern: `backend/` (where a session's board is), `bootstrap`, `cleanup/`, `dispatch_flow/`, `home_picker` (which Home a quick capture is for), `home_shell` (the boards of several Homes in one terminal, with the list of all of them in `home_shell/all.rs` and who each intent is for in `home_shell/intents.rs`), `orchestrator`, `persistence`, `routing/`, `runtime`, `selection_drag`, `session` (board loop), `terminal` |
 | `src/board_pane.rs` | board pane lookup, and the installed plugin's launchers (`tsk --open-board`, `tsk --open-capture`) |
 | `src/open.rs` | the shell-free system opener for artifacts, behind the `Opener` seam in `SessionEnv` so tests never launch a browser |
 | `src/guides.rs`, `src/announcements.rs`, `src/announcements/catalog.toml` | seeded notice tasks (kept in root so only full board open seeds them, and `parity-pty-smoke.py` reads them directly) |
@@ -429,7 +429,49 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   `BoardSession::scoped` or `as_owner_of`, with the name of its own Home. Never call `set_owner_name` there: a seat
   behind the one that shows would rename the owner on it.
 - Which seat shows first says nothing of who hears of the directory (`route::boards`). A seat has it only with a claim
-  of its own, or when `--home` or the directory itself led to it. In a repository that no Home has, all of them are at their desk.
+  of its own, or when `--home` or the directory itself led to it. In a repository that no Home has, the list of all Homes
+  shows, and all of them are at their desk.
+- The list of all Homes (`AllView`) is made of each seat's own `QueueView` and never of a merged state. A seat makes its
+  rows under its own name and places (`Seat::with`): rows are kept, so one that is made outside of that stays wrong.
+- A row, a click, a mark, a fold and a project there are a slot and an id. Two Homes may have the same id, number, title
+  and conflict number, as a restored copy of a board has. Never look one up by its id alone.
+- One seat has the cursor of that list, and does what is asked with its own session. `intents::on_list` says who each
+  intent is for, without a `_`: a new one is decided on there. How the list is looked at (`Lens`) is all that goes from it
+  to the others. Each seat has two views, for the list and for its own board, and they never share a selection. It is
+  kept as a board closes (`Seat::lens`) and while the board of one Home shows (`AllHomes::lens`), and is never for the latter.
+  What the list led to is one Home's: a kept one is of the tab that it was on, never of one project (`Lens::on_the_list`).
+- A verb there is for the task that was seen, or for none (`NO_LONGER_HERE`). What comes to its place may be another Home's:
+  a click compares what was under it as the button went down, and a save what the store has by then.
+- Marks are in one Home. Each way to mark asks `other_marks`, and a verb looks again (`marked_at`).
+- `ctrl+u` on the list takes back the very entry that this terminal made last (`AllHomes::done`: a slot and the name that
+  Home gave the entry), never what that Home has last by then. `undo_target` alone says what it is for, for the key and
+  the palette. An entry that nobody can tell from another terminal's is kept without a name, and refuses. So is one of a
+  change that was sent twice, or whose board is a later one than Home made of it: by then the new entry may be of whoever
+  did the same again. One of no task (a title, a hidden
+  name) is known by its word alone, and only while the board has what it says (`link::own_entry`).
+- No plain `Undo` runs on the list (`UndoElsewhere` in the orchestrator): it is for whatever is the last thing there. The
+  undo of a delete notice names its Home (`UndoDeleteIn`), and the notice goes once that entry does, from every seat, view
+  and project beside the list (`forget_said`).
+- A delete notice is only for the last change of its Home. Whatever is done or taken back there from this terminal takes
+  the others down, also on a view that does not show (`HomeShell::end_notices`), and so does what has no entry to take back
+  (`Past::Changed`: a change that waits, a conflict that was settled). On the list the click looks again (`Done::has_notice`).
+  Two views of a Home never say that of two deletes.
+- On the board of another machine the click is never a plain undo (`BoardIntent::UndoDelete`). `RemoteBoardBackend::undo_delete`
+  names the entry of that delete, as another terminal, or a change that waited, may be the last by then. A refusal for good
+  ends the notice. One that may pass keeps both, so the next click is for the same delete. On a local board it is `ctrl+u`.
+- What may pass keeps that entry, and only what Home refuses for good drops it (`link::ends_an_undo`). One of a closed Home
+  stays the last: an older one, of another Home, is not what a person means then.
+- An archived row is restored by `ctrl+u` only when a person went there (`is_led`; a press is going there), and only while
+  the store still has it archived. The cursor of a deleted row goes on to one that nobody chose.
+- A new task on the list is for the Home that `route::add_to` says, or a person is asked before anything is typed. The
+  default one is never told of, nor gets a task for, a repository that no Home has.
+- A `SyncTrouble` has the slot, the `Link` and the number of its change, and is compared whole: two Homes have a change 5.
+- What one board says on the row of another has the slot of its Home (`say_of`, `Said`, `DeleteNotice::of`). A Home that
+  closes is forgotten on every seat, in both views and under a shorter message (`forget_home`), before anything else is said.
+  A new place for such words belongs there.
+- As a board closes under the list, and as another seat shows, what the mouse began and a key that waits for its frame are let
+  go (`drop_input`): they were for rows that are gone.
+- A project on the list is clicked by `project_row_id` and never by its place, which is another one's after a refresh.
 - A Home without a board to show has a closed seat: an empty model that takes no draft
   (`BoardModel::set_home_closed`), so its board can take that place at any time.
 - A Home that says no closes its seat at once, whatever is open on it (`Failure::closes_the_board`, for a code that nobody

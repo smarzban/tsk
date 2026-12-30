@@ -1777,6 +1777,192 @@ fn an_undo_never_takes_back_what_was_done_at_home_meanwhile() {
     assert_eq!(home.status(2), HumanStatus::Open);
 }
 
+/// What a delete notice has to click.
+const OFFERS_UNDO: &str = "ctrl+u undo";
+
+/// `T1` is ready and `T2` was deleted right after, on the board of a device with this one Home. The notice shows.
+fn deleted_on(home: &HomeMachine, laptop: &Laptop) -> (Seat<RemoteBoardBackend>, (u16, u16)) {
+    let mut here = laptop.open(home);
+    here.shows("the second");
+    here.select(home.task(1).id);
+    here.ctrl('n');
+    here.select(home.task(2).id);
+    here.ctrl('x');
+    here.ctrl('x');
+    assert_eq!(deleted(home), [false, true], "{}", here.screen());
+    let screen = here.screen();
+    let mut rows = screen.lines().enumerate();
+    let (row, line) = rows
+        .find(|(_, line)| line.contains(OFFERS_UNDO))
+        .expect("a notice");
+    let before = line.split(OFFERS_UNDO).next().expect("the start");
+    (here, (before.chars().count() as u16 + 1, row as u16))
+}
+
+/// Which of the two tasks are deleted. One may be in the trash by then.
+fn deleted(home: &HomeMachine) -> [bool; 2] {
+    let state = home.load();
+    [1, 2].map(|number| {
+        let task = state.task_by_number(number);
+        task.is_none_or(|task| task.soft_deleted)
+    })
+}
+
+fn click(here: &mut Seat<RemoteBoardBackend>, (column, row): (u16, u16)) {
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        here.events.0.push_back(Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }));
+        here.step();
+        here.step();
+    }
+}
+
+/// The click is for the delete that the notice names, and leaves what was done before it.
+#[test]
+fn a_click_on_a_delete_notice_brings_that_task_back() {
+    let home = HomeMachine::new(&["the first", "the second"]);
+    let laptop = Laptop::new(&home);
+    let (mut here, at) = deleted_on(&home, &laptop);
+    click(&mut here, at);
+    here.shows("undone: delete");
+    assert!(!here.screen().contains(OFFERS_UNDO), "{}", here.screen());
+    assert_eq!(deleted(&home), [false, false]);
+    click(&mut here, at);
+    assert_eq!(home.status(1), HumanStatus::Ready, "{}", here.screen());
+}
+
+/// Another terminal did something since. The click takes nothing back and the notice goes. `ctrl+u` still is for
+/// the last thing that was done, whoever did it.
+#[test]
+fn a_click_on_a_delete_notice_is_never_for_what_was_done_since() {
+    for by_key in [false, true] {
+        let home = HomeMachine::new(&["the first", "the second"]);
+        let laptop = Laptop::new(&home);
+        let (mut here, at) = deleted_on(&home, &laptop);
+        let id = home.task(1).id;
+        let started = HumanStatus::Started;
+        home.change(|state| state.change_status(&[id], started, false).map(drop))
+            .expect("status");
+        here.until_status(1, started);
+        if by_key {
+            here.ctrl('u');
+            here.shows("undone: status");
+            assert_eq!(home.status(1), HumanStatus::Ready);
+        } else {
+            click(&mut here, at);
+            here.shows("something else was done since; press ctrl+u to undo it");
+            assert_eq!(home.status(1), started);
+        }
+        assert!(!here.screen().contains(OFFERS_UNDO), "{}", here.screen());
+        assert_eq!(deleted(&home), [false, true]);
+        let before = home.load();
+        click(&mut here, at);
+        here.intent(
+            BoardDispatchRoute {
+                area: Rect::new(0, 0, 100, 30),
+                target: BoardIntentTarget::Outer,
+            },
+            BoardIntent::UndoDelete,
+        );
+        here.shows("that delete is not undone from here any more");
+        assert_eq!(home.load().tasks(), before.tasks(), "{}", here.screen());
+        if !by_key {
+            here.ctrl('u');
+            assert_eq!(home.status(1), HumanStatus::Ready, "{}", here.screen());
+        }
+        assert_eq!(deleted(&home), [false, true]);
+    }
+}
+
+/// On the board of this machine the click is what `ctrl+u` is, with what another terminal did since and without.
+#[test]
+fn a_click_on_a_delete_notice_of_a_local_board_is_the_key() {
+    for is_changed in [false, true] {
+        let outcome = [BoardIntent::Undo, BoardIntent::UndoDelete].map(|intent| {
+            let home = HomeMachine::new(&["the first", "the second"]);
+            let mut here = at_home(&home);
+            here.shows("the second");
+            here.select(home.task(2).id);
+            here.ctrl('x');
+            here.ctrl('x');
+            assert_eq!(deleted(&home), [false, true]);
+            if is_changed {
+                let id = home.task(1).id;
+                let ready = HumanStatus::Ready;
+                home.change(|state| state.change_status(&[id], ready, false).map(drop))
+                    .expect("status");
+            }
+            let route = BoardDispatchRoute {
+                area: Rect::new(0, 0, 100, 30),
+                target: BoardIntentTarget::Outer,
+            };
+            here.session.dispatch(route, intent);
+            let said = here.session.model.message().map(str::to_string);
+            let offers = here.session.model.delete_notice().is_some();
+            (home.status(1), deleted(&home), said, offers)
+        });
+        assert_eq!(outcome[0], outcome[1], "changed: {is_changed}");
+        if !is_changed {
+            assert_eq!(outcome[1].1, [false, false]);
+        }
+    }
+}
+
+/// Nobody answered, or nobody is there. The notice stays for as long as it would, and the next click is for the
+/// same delete.
+#[test]
+fn a_click_on_a_delete_notice_that_got_no_answer_is_tried_again() {
+    for cut in [Some(Cut::BeforeTheSave), Some(Cut::BeforeTheAnswer), None] {
+        let home = HomeMachine::new(&["the first", "the second"]);
+        let laptop = Laptop::new(&home);
+        let (mut here, at) = deleted_on(&home, &laptop);
+        match cut {
+            Some(cut) => {
+                let before = home.load();
+                home.way.cut(cut);
+                click(&mut here, at);
+                here.shows("no answer from box; retry is safe");
+                if cut == Cut::BeforeTheAnswer {
+                    landed(&home, &before);
+                }
+            }
+            None => {
+                home.way.go_away();
+                here.shows(OFFLINE);
+                click(&mut here, at);
+                here.shows("undo needs Home");
+                assert_eq!(deleted(&home), [false, true]);
+            }
+        }
+        assert!(
+            here.session.model.delete_notice().is_some(),
+            "{cut:?}: {}",
+            here.screen()
+        );
+        home.way.come_back();
+        here.until("online", |screen| !screen.contains(OFFLINE));
+        live_again(&here.session.store);
+        // The notice may be gone by its own time.
+        here.intent(
+            BoardDispatchRoute {
+                area: Rect::new(0, 0, 100, 30),
+                target: BoardIntentTarget::Outer,
+            },
+            BoardIntent::UndoDelete,
+        );
+        assert_eq!(deleted(&home), [false, false], "{cut:?}: {}", here.screen());
+        assert_eq!(here.session.model.delete_notice(), None);
+        assert_eq!(home.status(1), HumanStatus::Ready, "{cut:?}");
+    }
+}
+
 /// It never got there, and by the second try something newer is on top of what it was for.
 #[test]
 fn a_lost_undo_is_not_made_of_something_newer() {

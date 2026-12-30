@@ -143,11 +143,10 @@ tsk status work:T12 done
 
 With several Homes, `tsk` opens the board of each one in one window. `shift+H` [switches between them](/docs/board/#switch-home). The first of these that applies shows first:
 
-1. The Home in `tsk --home work`.
+1. The Home in `tsk --home work`, or the list of [all Homes](/docs/board/#all-homes) with `tsk --home all`.
 2. The Home that this directory leads to, as in steps 4 and 5 above.
-3. The default Home, else the first one that `tsk home list` prints.
+3. The list of all Homes.
 
-- `tsk --home all` names none, so steps 2 and 3 decide.
 - With `TSK_HOME` set, the board opens for that Home alone. `--home` with another name, or with `all`, refuses with `home-pinned`.
 - On a machine with one Home or none, `tsk --home all` opens the one board there is.
 
