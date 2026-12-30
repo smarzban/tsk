@@ -11,7 +11,8 @@ use tsk_tui::domain::{
     BlockDraft, Dispatch, DomainState, EnvId, HumanStatus, ProvenanceOrigin, TaskScope,
 };
 use tsk_tui::ui::board::{
-    apply_intent, BoardInputMode, BoardModel, CardChoice, SyncChoice, SyncTrouble,
+    apply_intent, BoardInputMode, BoardModel, CardChoice, HomeEntry, HomeStatus, SyncChoice,
+    SyncTrouble,
 };
 use tsk_tui::ui::input::{map_key, BoardIntent};
 
@@ -193,6 +194,19 @@ fn unapproved_model(marked: bool) -> BoardModel {
 }
 
 /// An empty board on a device, with a change that its Home did not take.
+/// A machine with two Homes.
+fn homes_model() -> BoardModel {
+    let mut model = selected_model(false);
+    let homes = ["personal", "work"].map(|name| HomeEntry {
+        slot: uuid::Uuid::new_v4(),
+        name: name.into(),
+        status: HomeStatus::Online,
+        waiting: 0,
+    });
+    model.set_homes(&homes, homes[0].slot);
+    model
+}
+
 fn conflict_model() -> BoardModel {
     let mut model = BoardModel::from_tasks(Vec::new(), None);
     model.set_sync_trouble(Some(SyncTrouble {
@@ -283,6 +297,7 @@ fn board_md_palette_table_matches_the_palette_catalog() {
     let with_unapproved = labels(&unapproved_model(false));
     let with_unapproved_marked = labels(&unapproved_model(true));
     let with_conflict = labels(&conflict_model());
+    let with_homes = labels(&homes_model());
 
     model.begin_save_recovery("disk full");
     let recovery = labels(&model);
@@ -334,6 +349,7 @@ fn board_md_palette_table_matches_the_palette_catalog() {
                 &with_unapproved
             }
             "A change waits for you to settle it" => &with_conflict,
+            "This machine has several Homes" => &with_homes,
             "A save has failed" => &recovery,
             "A task-page step is selected" => &with_step,
             "The Projects view has focus" => &on_projects,
@@ -363,6 +379,10 @@ fn board_md_palette_table_matches_the_palette_catalog() {
             "A task with an open block or review is selected or marked" => assert!(
                 !with_selection.contains(label),
                 "{label:?} is documented for an open block or review but a plain selection offers it"
+            ),
+            "This machine has several Homes" => assert!(
+                !with_selection.contains(label),
+                "{label:?} is documented for several Homes but a board of one offers it"
             ),
             "A task is selected and other machines have joined" => assert!(
                 !with_selection.contains(label),

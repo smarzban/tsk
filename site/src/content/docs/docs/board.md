@@ -426,7 +426,7 @@ Press `:` on the board or a task page and type to find an action. Matching takes
 | Set assignee, set base, set after (wait for)… | A task is selected |
 | Set environment | A task is selected and other machines have joined |
 | Approve launch | The selected task needs your approval to launch, and no task is marked |
-| Switch Home… | This machine has [several Homes](#switch-home) |
+| Switch Home… | This machine has several Homes |
 | Settle sync conflict… | A change waits for you to settle it |
 | Set waiting on… | A task with an open block or review is selected or marked |
 | Dispatch again | A task with a dispatch record is selected |

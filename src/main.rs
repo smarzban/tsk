@@ -137,7 +137,7 @@ fn board_main(args: Vec<String>) -> ExitCode {
 }
 
 fn usage_exit() -> ExitCode {
-    eprintln!("usage: tsk [--home <name>] | [capture] | <command> [args] | help [<command>] | --help | --version");
+    eprintln!("usage: tsk [--home <name>]\n       tsk [capture] | <command> [args] | help [<command>] | --help | --version");
     ExitCode::from(2)
 }
 
