@@ -121,7 +121,7 @@ this file names things.
   never stands in for a repository that no Home has.
 - **seat**: the place of one named Home in a terminal that has the boards of several. It has a board session of its
   own. A **closed** seat has no board to show, and says why.
-  Text that was typed there and not saved stays on a card.
+  A new draft that was not saved stays on a card. Edits of the board's own text go with it.
 - **route**: how the Home of a command is found, by its words, `TSK_HOME`, the directory, or the default
   Home. It reads the mirrors that are kept here and asks nobody.
 - **device**: a machine paired with a Home. `tsk` there works on Home's board and keeps no store of its

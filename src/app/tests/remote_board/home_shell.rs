@@ -404,7 +404,11 @@ fn a_home_without_a_board_leaves_the_others_alone_and_opens_later() {
 enum Open {
     /// `+` with a line in it.
     NewTask,
-    /// The title and the notes of the task that nobody is to see, both with something added.
+    /// The same on its page, with a note.
+    NewTaskForm,
+    /// A reply under the task that nobody is to see.
+    NewReply,
+    /// The title and the notes of that task, both with something added.
     Edit,
     /// A new task that could not be saved.
     FailedSave,
@@ -413,15 +417,30 @@ enum Open {
 }
 
 /// Its copy is still on this disk, and nobody gets to see it: not behind a draft, a failed save or a
-/// list either. What somebody typed is theirs, and stays until they discard it.
+/// list either. What somebody wrote anew is theirs, and stays until they discard it. A text of the
+/// board goes with it, also when somebody changed it.
 #[test]
 fn a_home_that_lets_this_machine_in_no_more_shows_nothing_of_its_board() {
-    for open in [Open::NewTask, Open::Edit, Open::FailedSave, Open::Picker] {
+    for open in [
+        Open::NewTask,
+        Open::NewTaskForm,
+        Open::NewReply,
+        Open::Edit,
+        Open::FailedSave,
+        Open::Picker,
+    ] {
         let mut state = DomainState::new();
         let origin = ProvenanceOrigin::Manual;
         let notes = Some("canary in the notes".to_string());
         let made = state.create("canary", notes, TaskScope::Global, origin, None);
-        made.expect("task");
+        let id = made.expect("task");
+        if matches!(open, Open::NewReply) {
+            let draft = BlockDraft {
+                why: Some("canary why".into()),
+                ..Default::default()
+            };
+            state.block(id, draft, "claude").expect("block");
+        }
         let mut work = DomainState::new();
         let made = work.create("at work", None, TaskScope::Global, origin, None);
         made.expect("task");
@@ -434,6 +453,21 @@ fn a_home_that_lets_this_machine_in_no_more_shows_nothing_of_its_board() {
             Open::NewTask => {
                 here.press(KeyCode::Char('+'));
                 here.write("half a line");
+            }
+            Open::NewTaskForm => {
+                here.press(KeyCode::Char('+'));
+                here.write("half a line");
+                here.press(KeyCode::Tab);
+                here.write("and a note");
+                here.shows("and a note");
+                let session = here.shell.session("personal");
+                assert!(session.model.capture_draft_open());
+            }
+            Open::NewReply => {
+                here.press(KeyCode::Char('r'));
+                here.write("half a line");
+                let session = here.shell.session("personal");
+                assert_eq!(session.model.reply_draft(), Some("half a line"));
             }
             Open::Edit => {
                 here.press(KeyCode::Enter);
@@ -461,10 +495,12 @@ fn a_home_that_lets_this_machine_in_no_more_shows_nothing_of_its_board() {
         assert!(!here.screen().contains("canary"), "{open:?}");
         here.shows("no longer lets this machine in");
         assert!(here.header().contains("personal · closed"), "{open:?}");
-        if !matches!(open, Open::Picker) {
+        if matches!(open, Open::Edit | Open::Picker) {
+            assert!(!here.screen().contains("Not saved"), "{open:?}");
+        } else {
             here.shows("Not saved");
             here.shows("half a line");
-            if matches!(open, Open::Edit) {
+            if matches!(open, Open::NewTaskForm) {
                 here.shows("and a note");
             }
             // It holds the end and the switch, like any draft, and is not taken for a save.
@@ -574,6 +610,80 @@ fn a_refusal_that_nobody_knows_closes_an_open_board() {
 #[test]
 fn a_network_in_between_closes_a_board_as_long_as_it_is_there() {
     closes_when_it_is_told("redirected", true);
+}
+
+/// Nobody was there as the terminal opened, so what is kept here shows. Then something else answers.
+#[test]
+fn a_board_that_opened_offline_closes_when_another_one_answers() {
+    for code in ["protocol-mismatch", "wrong-home"] {
+        for is_shown in [true, false] {
+            let both = Both::new(&["at work"], &["canary"]);
+            drop(both.open(Some("personal"), None));
+            assert!(both.slot("personal").join("mirror.json").exists());
+            both.home("personal").way.go_away();
+
+            let mut here = both.open(Some("personal"), None);
+            here.shows("canary");
+            assert!(here.header().contains("personal · offline"));
+            if !is_shown {
+                here.go_to("work");
+                here.shows("at work");
+            }
+            here.closed_says = Some("canary");
+            both.refuse(code);
+            here.until("it is closed", |it| !it.shell.is_open("personal"));
+            let session = here.shell.session("personal");
+            assert!(session.domain.tasks().is_empty());
+            // Nor once nobody answers any more.
+            both.leave();
+            let asked = Instant::now();
+            while asked.elapsed() < Duration::from_millis(1200) {
+                here.step();
+                assert!(!here.shell.is_open("personal"), "{code}");
+            }
+            if is_shown {
+                here.go_to("work");
+            }
+            let screen = here.switcher();
+            assert!(screen.contains("personal · closed"), "{screen}");
+            here.go_to("personal");
+            here.shows(&format!("it says {code}"));
+            assert!(!here.screen().contains("canary"), "{}", here.screen());
+        }
+    }
+}
+
+/// The link was there all along, and the refusal comes over it: as the board itself is asked for, or
+/// only which one there is.
+fn closes_over_an_open_link(method: &str) {
+    let both = Both::new(&["at work"], &["canary"]);
+    let personal = both.home("personal");
+    let mut here = both.open(Some("personal"), None);
+    here.shows("canary");
+    here.closed_says = Some("canary");
+    personal.way.refuse_all(method, "protocol-mismatch");
+    if method == "board" {
+        personal.change(|state| {
+            let origin = ProvenanceOrigin::Manual;
+            let made = state.create("canary two", None, TaskScope::Global, origin, None);
+            made.expect("task");
+        });
+    }
+    here.until("it is closed", |it| !it.shell.is_open("personal"));
+    here.shows("it says protocol-mismatch");
+    personal.way.refuse_no_more();
+    here.until("it is back", |it| it.shell.is_open("personal"));
+    here.shows("canary");
+}
+
+#[test]
+fn a_board_that_is_refused_over_an_open_link_closes() {
+    closes_over_an_open_link("board");
+}
+
+#[test]
+fn a_look_that_is_refused_over_an_open_link_closes_the_board() {
+    closes_over_an_open_link("watch");
 }
 
 /// A store that is busy says nothing against the board, and nothing half done goes for it.

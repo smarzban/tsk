@@ -1,12 +1,11 @@
 //! What somebody typed on a board that closed under their hands. Nothing of that board is shown any
 //! more, and the text is theirs: it stays alone, on a card, until they discard it.
 //!
-//! A field that was filled in from the board keeps only what was typed into it. The rest is the
-//! board's own text, and goes with the board.
+//! Only what began empty is kept, as it was typed. A field that was filled in from the board goes with
+//! the board, edits and all: nobody can tell for sure which of its letters are the board's.
 
 use super::block::{BlockCard, ReplyEditor};
 use super::model::{BoardForm, BoardModel};
-use crate::domain::Task;
 
 /// The text of one field, by what the field is called.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,57 +38,31 @@ impl TypedText {
         texts.join("\n")
     }
 
-    /// Add what `now` has beyond `before`, which the board had filled in.
-    fn add(&mut self, field: &'static str, before: &str, now: &str) {
-        let text = typed_over(before, now);
+    fn add(&mut self, field: &'static str, text: &str) {
         if !text.trim().is_empty() {
+            let text = text.to_string();
             self.parts.push(TypedPart { field, text });
         }
     }
 
     fn add_form(&mut self, form: &BoardForm) {
-        // A task page without the task that it was opened on says nothing of what was there before.
-        let empty = None;
-        let before: &Option<Box<Task>> = match form.is_task() {
-            true if form.task_snapshot.is_none() => return,
-            true => &form.task_snapshot,
-            false => &empty,
-        };
-        let before = before.as_deref();
-        let had = |of: fn(&Task) -> Option<&str>| before.and_then(of).unwrap_or_default();
-        self.add("title", had(|task| Some(&task.title)), form.title.value());
-        self.add(
-            "notes",
-            had(|task| task.notes.as_deref()),
-            form.notes.value(),
-        );
-        self.add(
-            "thread",
-            had(|task| task.thread.as_deref()),
-            form.thread.value(),
-        );
-        self.add("due", had(|task| task.due.as_deref()), form.due.value());
+        // The fields of a stored task are the board's, whatever was done to them.
+        if !form.is_task() {
+            self.add("title", form.title.value());
+            self.add("notes", form.notes.value());
+            self.add("thread", form.thread.value());
+            self.add("due", form.due.value());
+        }
         let steps = &form.steps;
-        let step = |id| {
-            let steps = before.map(|task| task.steps.as_slice()).unwrap_or_default();
-            let step = steps.iter().find(|step| step.id == id);
-            step.map_or("", |step| step.text.as_str())
-        };
         let editor = steps.editor.as_ref();
+        let editor = editor.filter(|editor| editor.rename.is_none());
         for (at, text) in steps.pending_adds.iter().enumerate() {
             // The editor has the newer text of the one it is on.
-            if editor.and_then(|editor| editor.pending_index) != Some(at) {
-                self.add("step", "", text);
-            }
+            let newer = editor.filter(|editor| editor.pending_index == Some(at));
+            self.add("step", newer.map_or(text, |editor| editor.buffer.value()));
         }
-        for (id, draft) in &steps.drafts {
-            if editor.and_then(|editor| editor.rename) != Some(*id) {
-                self.add("step", step(*id), draft.value());
-            }
-        }
-        if let Some(editor) = editor {
-            let before = editor.rename.map_or("", step);
-            self.add("step", before, editor.buffer.value());
+        if let Some(editor) = editor.filter(|editor| editor.pending_index.is_none()) {
+            self.add("step", editor.buffer.value());
         }
         if let Some(reply) = &form.block.reply {
             self.add_reply(reply);
@@ -97,30 +70,27 @@ impl TypedText {
     }
 
     fn add_reply(&mut self, reply: &ReplyEditor) {
-        self.add("reply", &reply.seed, reply.buffer.value());
+        if reply.seed.is_empty() && reply.edit.is_none() {
+            self.add("reply", reply.buffer.value());
+        }
     }
 
     fn add_block(&mut self, card: &BlockCard) {
-        let fields = |card: &BlockCard| {
-            [
-                ("why", card.why.value().to_string()),
-                ("needs", card.needs.value().to_string()),
-                ("done", card.done.value().to_string()),
-                ("check", card.checks.value().to_string()),
-                ("next", card.next.value().to_string()),
-                ("on", card.on_text.value().to_string()),
-            ]
-        };
-        let before = card.before.as_deref().map(fields);
-        for (at, (field, now)) in fields(card).into_iter().enumerate() {
-            let before = before.as_ref().map_or("", |before| before[at].1.as_str());
-            self.add(field, before, &now);
+        if card.is_edit() {
+            return;
         }
+        self.add("why", card.why.value());
+        self.add("needs", card.needs.value());
+        self.add("done", card.done.value());
+        self.add("check", card.checks.value());
+        self.add("next", card.next.value());
+        self.add("on", card.on_text.value());
     }
 }
 
 impl BoardModel {
-    /// All that is typed here, or on the project preview, and not saved.
+    /// All that is new here, or on the project preview, and not saved. What was filled in from the board
+    /// is left out, also where somebody changed it.
     pub fn typed_text(&self) -> TypedText {
         let mut typed = TypedText::default();
         self.add_typed_text(&mut typed);
@@ -134,7 +104,7 @@ impl BoardModel {
         // A new task that is expanded has its title on the page. The line below it is an older one.
         let is_expanded = self.form.as_ref().is_some_and(|form| !form.is_task());
         if !is_expanded {
-            typed.add("title", "", self.quick_add_title_value());
+            typed.add("title", self.quick_add_title_value());
         }
         if let Some(form) = &self.form {
             typed.add_form(form);
@@ -144,9 +114,6 @@ impl BoardModel {
         }
         if let Some(card) = self.block_card() {
             typed.add_block(card);
-        }
-        if let Some(edit) = self.project_title_edit() {
-            typed.add("project title", &edit.seed, edit.buffer.value());
         }
         if let Some(right) = self.right_seat() {
             right.add_typed_text(typed);
@@ -161,112 +128,14 @@ pub struct TypedCard {
     pub scroll: usize,
 }
 
-/// The most cells that two texts are compared in. Longer ones are compared by which words they have.
-const MOST_CELLS: usize = 4_000_000;
-
-/// What `now` says that `before` did not: the words that were added, each run of them on a line of
-/// its own where words of `before` are in between.
-fn typed_over(before: &str, now: &str) -> String {
-    if before.is_empty() {
-        return now.to_string();
-    }
-    let (old, new) = (words(before), words(now));
-    let same = |(a, b): &(&(&str, &str), &(&str, &str))| a.1 == b.1;
-    let head = old.iter().zip(&new).take_while(same).count();
-    let (old, new) = (&old[head..], &new[head..]);
-    let tail = old.iter().rev().zip(new.iter().rev());
-    let tail = tail.take_while(same).count();
-    let (old, new) = (&old[..old.len() - tail], &new[..new.len() - tail]);
-    let kept = kept_words(old, new);
-
-    let mut typed = String::new();
-    let (mut at, mut goes_on) = (0, false);
-    // The words of `before` that are gone from here: one of them may only have been changed.
-    let mut gone: Vec<&str> = Vec::new();
-    for (index, word) in new.iter().enumerate() {
-        if let Some(found) = kept[index] {
-            (at, goes_on) = (found + 1, false);
-            continue;
-        }
-        if !goes_on {
-            let until = kept[index..].iter().flatten().next();
-            let until = until.map_or(old.len(), |until| (*until).max(at));
-            gone = old[at..until].iter().map(|(_, word)| *word).collect();
-        }
-        let added = gone.iter().find_map(|old| added_to(old, word.1));
-        let word_typed = added.as_deref().unwrap_or(word.1);
-        match (goes_on, typed.is_empty()) {
-            (true, _) => typed.push_str(word.0),
-            (false, false) => typed.push('\n'),
-            (false, true) => {}
-        }
-        typed.push_str(word_typed);
-        goes_on = true;
-    }
-    typed
-}
-
-/// The words of `text`, each with the space before it.
-fn words(text: &str) -> Vec<(&str, &str)> {
-    let mut words = Vec::new();
-    let mut rest = text;
-    while let Some(start) = rest.find(|letter: char| !letter.is_whitespace()) {
-        let (space, from) = rest.split_at(start);
-        let end = from.find(char::is_whitespace).unwrap_or(from.len());
-        words.push((space, &from[..end]));
-        rest = &from[end..];
-    }
-    words
-}
-
-/// For each word of `new` its place in `old`, where it is one that was there, in the same order.
-fn kept_words(old: &[(&str, &str)], new: &[(&str, &str)]) -> Vec<Option<usize>> {
-    if old.len().saturating_mul(new.len()) > MOST_CELLS {
-        let place = |word: &(&str, &str)| old.iter().position(|old| old.1 == word.1);
-        return new.iter().map(place).collect();
-    }
-    let width = new.len() + 1;
-    let mut common = vec![0u32; (old.len() + 1) * width];
-    for (row, old) in old.iter().enumerate().rev() {
-        for (column, new) in new.iter().enumerate().rev() {
-            common[row * width + column] = match old.1 == new.1 {
-                true => common[(row + 1) * width + column + 1] + 1,
-                false => common[(row + 1) * width + column].max(common[row * width + column + 1]),
-            };
-        }
-    }
-    let mut kept = vec![None; new.len()];
-    let (mut row, mut column) = (0, 0);
-    while row < old.len() && column < new.len() {
-        if old[row].1 == new[column].1 {
-            kept[column] = Some(row);
-            (row, column) = (row + 1, column + 1);
-        } else if common[(row + 1) * width + column] >= common[row * width + column + 1] {
-            row += 1;
-        } else {
-            column += 1;
-        }
-    }
-    kept
-}
-
-/// What was typed into the word `old` to make it `new`. A word of one or two letters is in many others
-/// by chance.
-fn added_to(old: &str, new: &str) -> Option<String> {
-    let (old, new): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
-    let more = new.len().checked_sub(old.len()).filter(|_| old.len() > 2)?;
-    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-    let rest = &old[head..];
-    new.ends_with(rest)
-        .then(|| new[head..head + more].iter().collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::{BlockDraft, BlockOn, DomainState, ProvenanceOrigin, TaskScope};
     use crate::ui::board::apply_intent;
+    use crate::ui::edit::seeded_draft;
     use crate::ui::input::BoardIntent;
+    use crate::ui::queue::NavTab;
 
     /// The board of one blocked task, every word of which is the board's own.
     fn blocked() -> (DomainState, BoardModel, uuid::Uuid) {
@@ -295,74 +164,229 @@ mod tests {
         act(state, model, BoardIntent::EditInsertText(text.into()));
     }
 
-    /// Whatever the board filled in goes with it, and what was typed into that stays.
+    /// The fields and texts of the card there would be, and that none of the board's words is on it.
+    fn kept(model: &BoardModel) -> Vec<(&'static str, String)> {
+        let typed = model.typed_text();
+        assert!(!typed.plain().contains("canary"), "{typed:?}");
+        let parts = typed.parts();
+        parts.map(|(field, text)| (field, text.into())).collect()
+    }
+
+    /// The page of a task whose title and notes are `text`, with the cursor behind the title.
+    fn editing(text: &str) -> (DomainState, BoardModel, uuid::Uuid) {
+        let mut state = DomainState::new();
+        let origin = ProvenanceOrigin::Manual;
+        let notes = Some(text.to_string());
+        let made = state.create(text, notes, TaskScope::Global, origin, None);
+        let id = made.expect("task");
+        let mut model = BoardModel::from_domain(&state, None);
+        act(&mut state, &mut model, BoardIntent::OpenTaskPage);
+        act(&mut state, &mut model, BoardIntent::BeginEditTitle);
+        (state, model, id)
+    }
+
+    fn form(model: &mut BoardModel) -> &mut BoardForm {
+        model.form.as_mut().expect("a form")
+    }
+
+    /// Any part of a text of the board may be left once somebody changed it: a word without its
+    /// punctuation or its last letter, or two words as one. So nothing of it is kept.
     #[test]
-    fn nothing_that_was_filled_in_is_kept() {
+    fn a_changed_field_of_the_board_leaves_nothing() {
+        for (before, back, typed) in [
+            ("canary!", 1, ""),
+            ("canary", 1, ""),
+            ("canary bird", 5, ""),
+            ("canary", 0, " and mine"),
+            ("plan", 0, "et"),
+        ] {
+            let (mut state, mut model, _) = editing(before);
+            for _ in 0..back {
+                act(&mut state, &mut model, BoardIntent::EditBackspace);
+            }
+            write(&mut state, &mut model, typed);
+            let shown = form(&mut model).title.value().to_string();
+            assert_ne!(shown, before);
+            form(&mut model).notes = seeded_draft(&shown);
+            assert_eq!(kept(&model), [], "{before} -> {shown}");
+        }
+        let (_, mut model, _) = editing("foo bar");
+        form(&mut model).title = seeded_draft("foobar");
+        form(&mut model).thread = seeded_draft("foobar");
+        form(&mut model).due = seeded_draft("tomorrow");
+        assert_eq!(kept(&model), []);
+    }
+
+    /// Nor does a step, also when another writer took it away under the open draft.
+    #[test]
+    fn a_step_that_was_renamed_leaves_nothing() {
+        for is_open in [true, false] {
+            let (mut state, mut model, id) = blocked();
+            act(&mut state, &mut model, BoardIntent::OpenTaskPage);
+            act(&mut state, &mut model, BoardIntent::SelectStep(0));
+            act(&mut state, &mut model, BoardIntent::BeginEditTitle);
+            write(&mut state, &mut model, " more");
+            if !is_open {
+                assert!(model.park_rename_step_draft());
+            }
+            let has_draft = |model: &mut BoardModel| {
+                let steps = &form(model).steps;
+                steps.editor.is_some() == is_open && steps.drafts.is_empty() == is_open
+            };
+            assert!(has_draft(&mut model));
+            assert_eq!(kept(&model), []);
+
+            let step = state.get(id).expect("task").steps[0].id;
+            state.remove_step(id, step).expect("removed");
+            model.sync_from_domain(&state);
+            assert!(has_draft(&mut model), "the draft outlives its step");
+            let seen = form(&mut model).task_snapshot.clone().expect("a task");
+            assert!(seen.steps.is_empty());
+            assert_eq!(kept(&model), []);
+        }
+    }
+
+    #[test]
+    fn a_block_or_a_reply_that_was_filled_in_leaves_nothing() {
         // The block's own words, as they are edited on their card.
         let (mut state, mut model, id) = blocked();
         let task = state.get(id).expect("task").clone();
         super::super::block::open_block_edit_card(&mut model, &task);
-        assert!(model.typed_text().is_empty());
         write(&mut state, &mut model, " and mine");
-        let typed = model.typed_text();
-        assert_eq!(typed.parts().collect::<Vec<_>>(), [("why", "and mine")]);
+        assert_eq!(kept(&model), []);
 
         // An option that was taken for a reply.
         let (mut state, mut model, _) = blocked();
         act(&mut state, &mut model, BoardIntent::OpenTaskPage);
         act(&mut state, &mut model, BoardIntent::PickOption(0));
-        assert_eq!(model.reply_draft(), Some("canary option"));
-        assert!(model.typed_text().is_empty());
         write(&mut state, &mut model, " but later");
-        assert_eq!(model.typed_text().plain(), "but later");
+        assert_eq!(model.reply_draft(), Some("canary option but later"));
+        assert_eq!(kept(&model), []);
 
-        // A step, and one that is new.
+        // A reply that is there already. It may have had no text of its own.
+        super::super::block::begin_reply(&mut model, "", Some(0));
+        write(&mut state, &mut model, "canary");
+        assert_eq!(kept(&model), []);
+    }
+
+    /// The same holds for the board beside the list of projects, and for the name of a project.
+    #[test]
+    fn a_projects_name_leaves_nothing_and_its_preview_is_looked_at_too() {
+        let mut state = DomainState::new();
+        let scope = TaskScope::Project {
+            path: "/repos/canary".into(),
+        };
+        let origin = ProvenanceOrigin::Manual;
+        let made = state.create("canary", None, scope, origin, None);
+        made.expect("task");
+        let mut model = BoardModel::from_domain(&state, None);
+        let projects = BoardIntent::SelectNavTab(NavTab::Projects);
+        act(&mut state, &mut model, projects);
+        act(&mut state, &mut model, BoardIntent::BeginEditProjectTitle);
+        write(&mut state, &mut model, " and mine");
+        let edit = model.project_title_edit().expect("a name");
+        assert_eq!(edit.buffer.value(), "canary and mine");
+        assert_eq!(kept(&model), []);
+        act(&mut state, &mut model, BoardIntent::CancelEdit);
+
+        for _ in 0..2 {
+            act(&mut state, &mut model, BoardIntent::StageRight);
+        }
+        assert!(model.project_right_seat_focused());
+        let mut on_preview = |model: &mut BoardModel, intent: BoardIntent| {
+            act(&mut state, model.input_target_mut(), intent);
+        };
+        on_preview(&mut model, BoardIntent::OpenTaskPage);
+        on_preview(&mut model, BoardIntent::BeginEditTitle);
+        on_preview(&mut model, BoardIntent::EditInsertText("!".into()));
+        let preview = model.right_seat().expect("a preview");
+        let form = preview.form.as_ref().expect("its page");
+        assert_eq!(form.title.value(), "canary!");
+        assert_eq!(kept(&model), []);
+        on_preview(&mut model, BoardIntent::CancelEdit);
+        on_preview(&mut model, BoardIntent::BeginAddStep);
+        on_preview(&mut model, BoardIntent::EditInsertText("planet".into()));
+        assert_eq!(kept(&model), [("step", "planet".to_string())]);
+    }
+
+    /// What began empty is all of it somebody's own, to the letter.
+    #[test]
+    fn what_began_empty_is_kept_as_it_was_typed() {
+        let text = "planet,  as it is\n  on two lines ";
+        // A new step and a blank reply, on the page of a task of the board.
         let (mut state, mut model, _) = blocked();
         act(&mut state, &mut model, BoardIntent::OpenTaskPage);
-        act(&mut state, &mut model, BoardIntent::BeginEditTitle);
-        write(&mut state, &mut model, "!");
-        act(&mut state, &mut model, BoardIntent::SelectStep(0));
-        act(&mut state, &mut model, BoardIntent::BeginEditTitle);
-        write(&mut state, &mut model, " more");
+        act(&mut state, &mut model, BoardIntent::BeginAddStep);
+        write(&mut state, &mut model, "planet");
+        assert_eq!(kept(&model), [("step", "planet".to_string())]);
+
+        let (mut state, mut model, _) = blocked();
+        act(&mut state, &mut model, BoardIntent::OpenTaskPage);
+        super::super::block::begin_reply(&mut model, "", None);
+        write(&mut state, &mut model, text);
+        assert_eq!(kept(&model), [("reply", text.to_string())]);
+
+        // A new block.
+        let (mut state, mut model, id) = blocked();
+        super::super::block::open_block_card(&mut model, vec![id]);
+        write(&mut state, &mut model, "planet");
+        assert_eq!(kept(&model), [("why", "planet".to_string())]);
+
+        // A blank reply under a row.
+        let (mut state, mut model, _) = blocked();
+        assert!(super::super::block::begin_row_reply(&mut model));
+        write(&mut state, &mut model, text);
+        assert_eq!(kept(&model), [("reply", text.to_string())]);
+
+        // A new task, with one of its steps open again.
+        let mut state = DomainState::new();
+        let mut model = BoardModel::from_domain(&state, None);
+        act(&mut state, &mut model, BoardIntent::OpenCapture);
+        let line = BoardIntent::QuickAddInsertText("planet".into());
+        act(&mut state, &mut model, line);
+        assert_eq!(kept(&model), [("title", "planet".to_string())]);
+        act(&mut state, &mut model, BoardIntent::ExpandQuickAdd);
+        let new = form(&mut model);
+        assert!(!new.is_task());
+        new.notes = seeded_draft(text);
+        new.thread = seeded_draft("chores");
+        new.due = seeded_draft("tomorrow");
+        new.steps.pending_adds = vec!["one".into(), "two".into(), "three".into()];
+        act(&mut state, &mut model, BoardIntent::BeginAddStep);
+        write(&mut state, &mut model, "two and more");
+        let editor = form(&mut model).steps.editor.as_mut();
+        editor.expect("a step").pending_index = Some(1);
+        let parts = [
+            ("title", "planet"),
+            ("notes", text),
+            ("thread", "chores"),
+            ("due", "tomorrow"),
+            ("step", "one"),
+            ("step", "two and more"),
+            ("step", "three"),
+        ];
         let typed = model.typed_text();
-        let parts: Vec<_> = typed.parts().collect();
-        assert_eq!(parts, [("title", "!"), ("step", "more")]);
-        assert!(!typed.plain().contains("canary"));
+        assert_eq!(typed.parts().collect::<Vec<_>>(), parts);
+
+        // The card has it all when its board closes once more.
+        let mut closed = BoardModel::from_domain(&state, None);
+        closed.keep_typed_text(typed.clone());
+        assert_eq!(closed.typed_text(), typed);
     }
 
+    /// However long it is.
     #[test]
-    fn only_what_was_typed_is_left_of_a_text_that_was_there() {
-        for (before, now, typed) in [
-            ("", "all of it\n  as it is", "all of it\n  as it is"),
-            ("canary", "canary", ""),
-            ("canary", "canary and more", "and more"),
-            ("canary", "canaryhalf a line", "half a line"),
-            (
-                "the canary sings",
-                "the big canary sings today",
-                "big\ntoday",
-            ),
-            ("the canary", "", ""),
-            (
-                "one\ntwo\nthree",
-                "one\n\nmine\nmine too\ntwo\nthree",
-                "mine\nmine too",
-            ),
-            ("a dog", "apple pie", "apple pie"),
-            ("the canary", "the same canary", "same"),
-            ("canary canary", "x canary y canary z", "x\ny\nz"),
-            ("né canary", "né canaryé", "é"),
-        ] {
-            assert_eq!(typed_over(before, now), typed, "{before:?} -> {now:?}");
-        }
-    }
+    fn a_very_long_text_is_kept_or_left_as_a_whole() {
+        let words = |word: &str| -> String { (0..5000).map(|at| format!("{word}{at} ")).collect() };
+        let (_, mut model, _) = editing(&words("canary"));
+        form(&mut model).notes = seeded_draft(&words("mine"));
+        assert_eq!(kept(&model), []);
 
-    #[test]
-    fn a_very_long_text_is_compared_too() {
-        let before: String = (0..3000).map(|at| format!("word{at} ")).collect();
-        let now: String = (0..3000).map(|at| format!("mine{at} word{at} ")).collect();
-        let typed = typed_over(&before, &now);
-        assert!(!typed.contains("word"), "{typed}");
-        assert_eq!(typed.matches("mine").count(), 3000);
+        let mut state = DomainState::new();
+        let mut model = BoardModel::from_domain(&state, None);
+        act(&mut state, &mut model, BoardIntent::OpenCapture);
+        act(&mut state, &mut model, BoardIntent::ExpandQuickAdd);
+        form(&mut model).notes = seeded_draft(&words("mine"));
+        assert_eq!(kept(&model), [("notes", words("mine"))]);
     }
 }

@@ -105,7 +105,7 @@ A decision card asks before a start or a cleanup. [What each card does](/docs/di
 | Start a marked set | `y` start and launch every listed task |
 | Cleanup: done with a live dispatch | `m` merge and tidy up · `y` tidy up · `n` complete only |
 | Archived project at launch | `y` restore · `n` keep archived |
-| Not saved: text you typed on a board that [closed](/docs/board/#switch-home) | `c` copy all of it · `Esc` discard it |
+| Not saved: new text, not yet saved, from a board that [closed](/docs/board/#switch-home) | `c` copy all of it · `Esc` discard it |
 | Sync: a change Home did not take, from the palette | `m` keep mine or try again · `h` drop the change · `c` decide later |
 
 | Action | Key |

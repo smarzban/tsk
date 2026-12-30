@@ -118,7 +118,9 @@ On a machine with [several Homes](/docs/environments/#several-homes), one board 
 - Each Home keeps its own tab, selection, search, filters, and open task page while another one shows.
 - Your name and the agents you can assign are those of the Home that shows.
 - A closed board opens by itself once its Home answers.
-- A Home that [removed this device](/docs/environments/#remove-a-device), or refuses it for another reason, closes its board at once. Text you typed and did not save stays on a card: `c` copies it, `Esc` discards it.
+- A Home that [removed this device](/docs/environments/#remove-a-device), or refuses it for another reason, closes its board at once.
+- New text you had not saved then stays on a "Not saved" card, exactly as typed: `c` copies it, `Esc` discards it. That is a quick-add line, a new task, a new step, a blank reply, or a new block or review.
+- Changes to text that came from the board close with the board: an existing title, notes, step, reply, block, or project name.
 - Text selected in a pane fills the title of a new task only on the board of the Home that has that directory.
 - An unsaved draft, a failed save, or an open card holds the switch. Quitting checks the board of every Home.
 - With one Home there is nothing to switch, and `shift+H` does nothing.
@@ -459,6 +461,6 @@ If a save fails, your change stays open and the status row says why. Press `r` o
 
 The board stays open and keeps your drafts, but saves nothing. The status row says why, such as `can't read the task store: Permission denied`, until the file reads again. Then the same key saves.
 
-A board opened on a device works on its last copy [while Home is out of reach](/docs/environments/#while-home-is-out-of-reach). It says `read-only` and why when Home lets the device in no more, or when there is no copy.
+A board opened on a device works on its last copy [while Home is out of reach](/docs/environments/#while-home-is-out-of-reach). It says `read-only` and why when Home refuses the device, another Home answers there, or there is no copy.
 
 `the task store was written by a newer tsk` means `tsk` was updated while this board was open. Copy any draft you need, then quit and open the board again.

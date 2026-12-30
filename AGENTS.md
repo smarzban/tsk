@@ -433,10 +433,13 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - A Home without a board to show has a closed seat: an empty model that takes no draft
   (`BoardModel::set_home_closed`), so its board can take that place at any time.
 - A Home that says no closes its seat at once, whatever is open on it (`Failure::closes_the_board`, for a code that nobody
-  knows too). Only a file, a queue or a length in the way does not. What somebody typed is kept by itself
-  (`BoardModel::typed_text`): of a field that the board had filled in, only what was typed into it. A new place for typed text belongs there.
-- A seat that was refused stays closed until its Home lets the device in, also when nobody answers after that (`Seat::held`).
-  Else the kept board would come back with the end of the network. Only what a network in between can say ends with it. It is in memory only.
+  knows too). Only a file, a queue or a length in the way does not. A draft that began empty is kept by itself, to the
+  letter (`BoardModel::typed_text`). A field that the board had filled in goes with the board, edits and all. Never compare
+  the two to keep what was typed: parts of the board's words would stay on the screen and get to the clipboard. A new place for typed text belongs there.
+- A link that was refused stays so until its Home lets the device in, also when nobody answers after that or a store is busy
+  (`Shared::failed`, `Failure::holds_the_board_closed`). Else the kept board would come back with the end of the network, and
+  nobody may have looked in between. Only what a network in between can say ends with it. It is in memory only.
+- An open link that is refused, as it looks or gets the board, is let go: only a new one tells whether the device is let in.
 - The pane that a board was opened from may be about another Home. Its selected text is a title only for a seat with that
   directory, and for a quick capture, which is of that text.
 - The switcher searches names alone. How a Home is doing changes under the cursor, which stays on its Home.

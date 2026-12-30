@@ -219,8 +219,6 @@ pub struct BlockCard {
     pub(crate) next: EditBuffer,
     pub(crate) field: BlockCardField,
     pub(crate) refusal: Option<String>,
-    /// The card as it was filled in from the block it edits.
-    pub(crate) before: Option<Box<BlockCard>>,
 }
 
 impl BlockCard {
@@ -240,7 +238,6 @@ impl BlockCard {
             next: seeded_draft(""),
             field: BlockCardField::Why,
             refusal: None,
-            before: None,
         }
     }
 
@@ -266,7 +263,7 @@ impl BlockCard {
         } else {
             Self::new(vec![task.id])
         };
-        let card = Self {
+        Self {
             edit: Some(task.id),
             block: block.map(Block::key),
             why: text(block.and_then(|block| block.why.as_ref())),
@@ -288,10 +285,6 @@ impl BlockCard {
             ),
             next: text(block.and_then(|block| block.next.as_ref())),
             ..base
-        };
-        Self {
-            before: Some(Box::new(card.clone())),
-            ..card
         }
     }
 
