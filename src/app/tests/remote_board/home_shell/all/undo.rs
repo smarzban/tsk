@@ -444,8 +444,83 @@ fn a_click_on_a_delete_notice_is_never_for_a_newer_change_elsewhere() {
     assert_eq!(here.place(OFFERS_UNDO), at);
     here.click_at(at);
     here.shows("that delete is not undone from here any more");
+    assert!(!here.screen().contains(OFFERS_UNDO), "{}", here.screen());
     let status = both.home("personal").status(1);
     assert_eq!(status, HumanStatus::Ready, "{}", here.screen());
+}
+
+/// A board with two tasks in one project.
+fn with_a_project() -> DomainState {
+    let mut state = DomainState::new();
+    for title in ["first", "second"] {
+        let origin = ProvenanceOrigin::Manual;
+        let made = state.create(title, None, project("/w/app"), origin, None);
+        made.expect("task");
+    }
+    state
+}
+
+/// The task is back, so the notice of it is gone, also from the project beside the list. A second click there
+/// would undo what was done before.
+#[test]
+fn the_notice_beside_the_list_goes_with_the_delete() {
+    for by_key in [false, true] {
+        let both = Both::with(&DomainState::new(), &with_a_project());
+        let personal = both.home("personal");
+        let mut here = both.open(None, None);
+        here.resize(160);
+        here.open_a_project_of("personal");
+        let beside = |here: &mut Shell| {
+            let model = &here.shell.session("personal").model;
+            assert!(model.project_right_seat_focused(), "{}", here.screen());
+        };
+        let changed = |personal: &HomeMachine| {
+            let state = personal.load();
+            // A deleted one may be in the trash already.
+            [1, 2].map(|number| {
+                let task = state.task_by_number(number);
+                task.map(|task| (task.status, task.soft_deleted))
+            })
+        };
+        let before = changed(personal);
+        here.ctrl('n');
+        let first = changed(personal);
+        assert_ne!(first, before, "{}", here.screen());
+        here.ctrl('x');
+        here.ctrl('x');
+        beside(&mut here);
+        let at = here.place(OFFERS_UNDO);
+        assert_ne!(changed(personal), first);
+        match by_key {
+            true => here.ctrl('u'),
+            false => here.click_at(at),
+        }
+        here.shows("personal · undone");
+        assert_eq!(changed(personal), first, "{}", here.screen());
+        assert!(!here.screen().contains(OFFERS_UNDO), "{}", here.screen());
+        here.click_at(at);
+        assert_eq!(changed(personal), first, "{}", here.screen());
+    }
+}
+
+/// Nor does it wait on the board of its Home for whoever goes back there.
+#[test]
+fn the_notice_on_the_board_of_one_home_goes_with_the_delete() {
+    let both = Both::new(&["mine", "another"], &["at home"]);
+    let mut here = both.open(None, None);
+    let work = both.home("work");
+    here.go_to("work");
+    here.ctrl('n');
+    here.ctrl('x');
+    here.ctrl('x');
+    here.shows(OFFERS_UNDO);
+    here.go_to(ALL);
+    here.ctrl('u');
+    here.shows("work · undone");
+    let states = || [1, 2].map(|number| (work.status(number), work.task(number).soft_deleted));
+    assert_eq!(states().iter().filter(|(_, gone)| *gone).count(), 0);
+    here.go_to("work");
+    assert!(!here.screen().contains(OFFERS_UNDO), "{}", here.screen());
 }
 
 /// The click does what it says as long as nothing came between, also from the row of the other Home.

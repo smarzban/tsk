@@ -741,7 +741,7 @@ impl HomeShell {
         if is_it {
             return self.undo(route);
         }
-        self.with(|it| it.input_target_mut().take_said());
+        self.forget_said(home);
         self.with(|it| it.set_message("that delete is not undone from here any more"));
         Ok(false)
     }
@@ -774,7 +774,7 @@ impl HomeShell {
             self.go_to(slot, To::Nowhere, false);
             return Ok(false);
         }
-        let name = self.name(at);
+        let (slot, name) = (self.seats[at].home.slot, self.name(at));
         let entry = self.all.done.last().and_then(|(_, entry)| entry.clone());
         let undone = match &entry {
             Some(entry) => self.seats[at].session.undo_only(entry),
@@ -783,8 +783,7 @@ impl HomeShell {
         self.note_undo();
         let told = match undone {
             Ok(note) => {
-                // Whatever is said here is of something else, a deleted task that is back included.
-                self.with(|it| it.take_said());
+                self.forget_said(slot);
                 format!("{name} · {note}")
             }
             Err(why) => {
@@ -792,7 +791,7 @@ impl HomeShell {
                 if link::ends_an_undo(&why) {
                     self.all.done.pop();
                     // The next one is for something older, and a notice would name the wrong thing.
-                    self.with(|it| it.input_target_mut().take_said());
+                    self.forget_said(slot);
                 }
                 match link::is_overtaken(&why) {
                     true => format!(
@@ -802,9 +801,17 @@ impl HomeShell {
                 }
             }
         };
-        let slot = self.seats[at].home.slot;
         self.with(|it| it.say_of(slot, told, None));
         Ok(false)
+    }
+
+    /// Something was undone in the Home in `slot`, or cannot be any more. What was said here before is of
+    /// something else by now. A notice that stays anywhere, beside the list or on that Home's own board, would
+    /// have its click undo what was done before the delete that it names.
+    fn forget_said(&mut self, slot: Uuid) {
+        for seat in &mut self.seats {
+            seat.forget(slot);
+        }
     }
 
     /// Say on the board with the cursor what the one at `at` said just now, and whose word it is.

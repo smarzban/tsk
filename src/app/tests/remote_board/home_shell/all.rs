@@ -1280,6 +1280,17 @@ fn only_the_home_that_changed_is_looked_at_again() {
     let both = Both::new(&["at work"], &["at home"]);
     let mut here = both.open(None, None);
     here.resize(100);
+    // Who is connected makes the rows anew as well.
+    let asked = Instant::now();
+    while BOTH
+        .iter()
+        .any(|name| here.shell.session(name).store.present().is_none())
+    {
+        here.step();
+        assert!(asked.elapsed() < WAIT, "nobody says who is there");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    here.step();
     let rows = |here: &mut Shell| BOTH.map(|name| here.shell.session(name).model.queue_view());
     let (before, last) = (rows(&mut here), here.list());
     here.step();

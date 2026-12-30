@@ -113,6 +113,8 @@ enum Point {
     Kept,
     /// All that waited was sent.
     Sent,
+    /// Home said that it saved a change, and its board is not here yet.
+    Saved,
 }
 
 #[derive(Default)]
@@ -191,8 +193,8 @@ enum AtHome {
     Not,
     /// It is, and that board came.
     Whole,
-    /// It is, and nobody can say more: of that board only its tasks came, or it was sent before, and its
-    /// entry may be gone by now or be among those that were known.
+    /// It is, and nobody can say more: of that board only its tasks came, or a later one did, or it was sent
+    /// before. Its entry may be gone by now or be among those that were known.
     Unsure,
 }
 
@@ -1166,7 +1168,8 @@ impl Shared {
     }
 
     /// Make `changes` at Home. The board with them, what they moved on, and whether that board is the
-    /// one Home has with them. Else it is the last copy with the tasks that came back.
+    /// very one that they made. Else others did something since, or it is the last copy with the tasks
+    /// that came back.
     fn change(&self, changes: &Changes) -> Result<(Arc<HomeBoard>, Option<String>, bool), Failure> {
         let asked = Instant::now();
         let client = self.open()?;
@@ -1184,10 +1187,16 @@ impl Shared {
             released: _,
             note,
         } = done;
+        #[cfg(test)]
+        self.reached(Point::Saved);
         // It is saved. Whether the whole board comes as well only says how much of it shows now.
+        let saved = board.version;
         let left = self.pace.at_once.saturating_sub(asked.elapsed());
-        let (board, is_whole) = match self.fetch(Some(board.version), left) {
-            Ok(board) => (board, true),
+        let (board, is_whole) = match self.fetch(Some(saved.clone()), left) {
+            Ok(board) => {
+                let is_it = board.version == saved;
+                (board, is_it)
+            }
             Err(_) => {
                 let copy = self.copy()?;
                 (self.take(copy.with_tasks(tasks)), false)
@@ -1820,6 +1829,51 @@ mod tests {
             });
             let saved = link.save_to_undo(&made, Some(&own));
             let (board, _, undoable) = saved.expect("it is there");
+            assert_eq!(board.undo.len(), 1, "theirs: {:?}", board.undo);
+            assert_eq!(undoable, Undoable::Unknown, "title: {is_title}");
+        }
+    }
+
+    /// Right after Home saved it, another terminal takes it back and does the very same itself. The board that
+    /// comes has only that one's entry.
+    #[test]
+    fn a_change_that_was_overtaken_before_its_board_came_has_no_known_entry() {
+        for is_title in [false, true] {
+            let laptop = Laptop::new();
+            let mut path = String::new();
+            elsewhere(&laptop, |state| {
+                path = state.add_neutral_project("App").expect("a project");
+            });
+            let link = laptop.link();
+            eventually("it is here", || {
+                let board = link.latest().expect("a board");
+                board.state.project_titles().contains_key(&path)
+            });
+            let mut state = link.latest().expect("a board").state.clone();
+            let id = state.tasks()[0].id;
+            let change = move |state: &mut DomainState| match is_title {
+                true => drop(state.set_project_title(&path, "mine").expect("a title")),
+                false => {
+                    let ready = state.change_status(&[id], HumanStatus::Ready, false);
+                    ready.map(drop).expect("status");
+                }
+            };
+            change(&mut state);
+            // No board comes before the other terminal is done.
+            laptop.way.hold_boards();
+            let (way, home) = (laptop.way.clone(), laptop.home.clone());
+            let beside = Box::new(move || {
+                let done = TaskStore::new(&home).locked_transition(|state| {
+                    state.undo().expect("undone");
+                    change(state);
+                    Ok::<_, String>(())
+                });
+                done.expect("save");
+                way.let_boards_go();
+            });
+            *link.shared.then.lock().unwrap() = Some((Point::Saved, beside));
+            let saved = link.save_to_undo(&state.made(), Some(&last(&state)));
+            let (board, _, undoable) = saved.expect("saved");
             assert_eq!(board.undo.len(), 1, "theirs: {:?}", board.undo);
             assert_eq!(undoable, Undoable::Unknown, "title: {is_title}");
         }
