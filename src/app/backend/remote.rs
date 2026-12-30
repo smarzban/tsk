@@ -15,7 +15,7 @@ use crate::cli::home::route::{Guard, Routed};
 use crate::cli::home::sync::{About, Choice, Standing, Waiting};
 use crate::cli::home::{name_of, Failure, HomeBoard};
 use crate::context::InvocationSnapshot;
-use crate::domain::{DomainState, EnvId, Present, ProvenanceOrigin, TaskScope};
+use crate::domain::{DomainState, EnvId, Present, ProvenanceOrigin, TaskScope, UndoEntry};
 use crate::homes::{ClientRoot, HomeName, HomeSlot, ResolvedHome};
 use crate::scope::remote_project_key;
 use crate::spool::Link;
@@ -56,9 +56,12 @@ pub struct RemoteBoardBackend {
 /// Something that was done here and is in the history at Home, or was taken back there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::app) enum Past {
-    /// The entry it is there. `None` where nobody can say which: it is never taken back from the list
-    /// of all Homes, and nothing else is in its place.
-    Done(Option<String>),
+    Done {
+        /// The entry it is there. `None` where nobody can say which: it is never taken back from the
+        /// list of all Homes, and nothing else is in its place.
+        entry: Option<String>,
+        is_delete: bool,
+    },
     Undone(String),
 }
 
@@ -367,12 +370,17 @@ impl BoardBackend for RemoteBoardBackend {
         let saved = settled.and_then(|()| self.link.save_to_undo(&made, entry.as_ref()));
         let (copy, note, undoable) = saved.map_err(|failure| self.not_taken(failure))?;
         *state = self.read(&copy);
-        let mut history = self.history.borrow_mut();
-        match undoable {
-            Undoable::Nothing => {}
-            Undoable::Entry(entry) => history.push(Past::Done(Some(entry))),
-            Undoable::Unknown => history.push(Past::Done(None)),
-        }
+        let named = match undoable {
+            Undoable::Nothing => return Ok(note),
+            Undoable::Entry(name) => Some(name),
+            Undoable::Unknown => None,
+        };
+        let is_delete = |leaf: &&UndoEntry| matches!(leaf, UndoEntry::SoftDelete { .. });
+        let leaves = entry.as_ref().map(UndoEntry::leaf_entries);
+        self.history.borrow_mut().push(Past::Done {
+            entry: named,
+            is_delete: leaves.unwrap_or_default().iter().any(is_delete),
+        });
         Ok(note)
     }
 

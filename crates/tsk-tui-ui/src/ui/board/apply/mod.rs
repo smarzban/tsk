@@ -563,7 +563,9 @@ fn undo_project_title_in_picker(
 ///   on the idle tick), so a delete with nothing after it does not hold the row forever.
 /// - **any other action** — both are left exactly as they are.
 ///
-/// Two events outside this reducer touch the notice. A failed save
+/// Three events outside this reducer touch the notice. A change that this terminal made or took back
+/// in the same Home on another view of it takes it down ([`BoardModel::clear_delete_notice_for`]): its
+/// undo would be for something else. A failed save
 /// ([`BoardModel::begin_save_recovery`]) *suspends* it, because a deletion that did not
 /// reach disk has nothing to undo, and a successful Retry
 /// ([`BoardModel::end_save_recovery`]) puts it back. An open command surface *covers* the

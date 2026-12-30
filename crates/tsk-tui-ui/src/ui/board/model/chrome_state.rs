@@ -74,7 +74,7 @@ impl StatusChrome {
         self.delete_expires_at = None;
     }
 
-    /// Take down what is about the Home in `slot`, on a board of the one in `own`.
+    /// Take down what was said of the Home in `slot`, on a board of the one in `own`.
     fn forget_home(&mut self, slot: Uuid, own: Uuid) {
         let is_it = |of: Option<Uuid>| of.unwrap_or(own) == slot;
         if is_it(self.restore_of) {
@@ -85,9 +85,6 @@ impl StatusChrome {
             self.message = self.restore.take();
             self.message_of = self.restore_of.take();
             self.expires_at = None;
-        }
-        if self.delete.as_ref().is_some_and(|delete| is_it(delete.of)) {
-            self.clear_delete_notice();
         }
     }
 
@@ -272,15 +269,26 @@ impl BoardModel {
         if let Some(right) = self.right_seat.as_deref_mut() {
             right.forget_home(slot);
         }
-        let own = self.homes.shown;
-        self.chrome.forget_home(slot, own);
-        if let Some(recovery) = self.ui.recovery.as_mut() {
-            let of = recovery.suspended.as_ref().map(|notice| notice.of);
-            if of.is_some_and(|of| of.unwrap_or(own) == slot) {
-                recovery.suspended = None;
-            }
-        }
+        self.chrome.forget_home(slot, self.homes.shown);
+        self.clear_delete_notice_for(slot);
         self.request_repaint();
+    }
+
+    /// Something else is the last change of the Home in `slot` by now: a notice of a delete there is taken
+    /// down, also beside the list and behind a save that failed. What else was said stays.
+    pub fn clear_delete_notice_for(&mut self, slot: Uuid) {
+        if let Some(right) = self.right_seat.as_deref_mut() {
+            right.clear_delete_notice_for(slot);
+        }
+        let own = self.homes.shown;
+        let is_it = |notice: &DeleteNotice| notice.of.unwrap_or(own) == slot;
+        if let Some(recovery) = self.ui.recovery.as_mut() {
+            recovery.suspended.take_if(|notice| is_it(notice));
+        }
+        if self.chrome.delete.as_ref().is_some_and(is_it) {
+            self.clear_delete_notice();
+            self.request_repaint();
+        }
     }
 
     /// Status feedback that clears itself after `ttl` (copy confirmation, brief notices).

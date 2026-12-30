@@ -46,14 +46,24 @@ pub(super) struct AllHomes {
     is_led: bool,
     /// Somebody did something here. Until then the cursor is on the first task, whoever's board opens last.
     is_used: bool,
-    /// What `ctrl+u` takes back, the latest last: whose it is, and its entry in the history there, if
-    /// anybody can say which that is.
-    done: Vec<(Uuid, Option<String>)>,
+    /// What `ctrl+u` takes back, the latest last.
+    done: Vec<Done>,
     /// Where the cursor was before a new task was begun on the board of another Home.
     left: Option<HomeRow>,
     /// How often the row for the cursor was looked for.
     #[cfg(test)]
     pub(super) looked: usize,
+}
+
+/// Something that was done from here.
+struct Done {
+    /// The slot of the Home where it was done.
+    home: Uuid,
+    /// Its entry in the history there, if anybody can say which that is.
+    entry: Option<String>,
+    /// It is a delete, and nothing was done or taken back in that Home since: a notice of a delete there
+    /// is about this one.
+    has_notice: bool,
 }
 
 /// What `ctrl+u` is for on the list.
@@ -351,19 +361,42 @@ impl HomeShell {
     /// Note what the boards did that can be taken back, and what they took back. Also what was done on the
     /// board of one Home by itself: it is the same terminal.
     pub(super) fn note_undo(&mut self) {
-        for seat in &self.seats {
-            let slot = seat.home.slot;
+        for at in 0..self.seats.len() {
+            let seat = &self.seats[at];
+            let home = seat.home.slot;
             for past in seat.session.store.take_history() {
+                let is_delete = matches!(past, Past::Done { is_delete, .. } if is_delete);
+                self.end_notices(home, is_delete.then_some(at));
                 match past {
-                    Past::Done(entry) => self.all.done.push((slot, entry)),
+                    Past::Done { entry, is_delete } => self.all.done.push(Done {
+                        home,
+                        entry,
+                        has_notice: is_delete,
+                    }),
                     Past::Undone(entry) => {
-                        let is_it = |(of, done): &(Uuid, Option<String>)| {
-                            *of == slot && done.as_ref() == Some(&entry)
-                        };
+                        let is_it =
+                            |done: &Done| done.home == home && done.entry.as_ref() == Some(&entry);
                         let at = self.all.done.iter().rposition(is_it);
                         at.map(|at| self.all.done.remove(at));
                     }
                 }
+            }
+        }
+    }
+
+    /// The last change of the Home in `slot` is another one now, so what a notice of a delete there offers to
+    /// undo is not that delete any more. It goes from every view, but for the one that shows on the board at
+    /// `but`: that says what was deleted just now.
+    fn end_notices(&mut self, slot: Uuid, but: Option<usize>) {
+        for done in self.all.done.iter_mut().filter(|done| done.home == slot) {
+            done.has_notice = false;
+        }
+        for (at, seat) in self.seats.iter_mut().enumerate() {
+            if but != Some(at) {
+                seat.session.model.clear_delete_notice_for(slot);
+            }
+            if let Some(other) = &mut seat.other {
+                other.clear_delete_notice_for(slot);
             }
         }
     }
@@ -411,6 +444,8 @@ impl HomeShell {
         let seat = &mut self.seats[at];
         if let Some(on_all) = &mut seat.other {
             seat.session.scoped(|it| it.model.go_on_from(on_all, tab));
+            // Until then it was where it led to, which is not on the list.
+            self.all.lens = Some(on_all.lens().on_the_list());
         }
     }
 
@@ -709,7 +744,7 @@ impl HomeShell {
         if row.is_some_and(is_archived) && !self.all.is_led {
             return UndoTarget::Restore;
         }
-        let last = self.all.done.last().and_then(|(slot, _)| self.at(*slot));
+        let last = self.all.done.last().and_then(|done| self.at(done.home));
         match last {
             None => UndoTarget::Nothing,
             Some(at) if self.seats[at].is_open => UndoTarget::Entry(at),
@@ -731,11 +766,14 @@ impl HomeShell {
         terminal_text(self.seats[at].home.name.as_str())
     }
 
-    /// The undo of a notice, which says that something was deleted in `home`. Where the last change is of
-    /// another one by now, this is for nobody.
+    /// The undo of a notice, which says that something was deleted in `home`. Where the last change is
+    /// another one by now, there or in another Home, this is for nobody.
     fn undo_delete(&mut self, home: Uuid, route: BoardDispatchRoute) -> io::Result<bool> {
         let is_it = match self.undo_target() {
-            UndoTarget::Entry(at) | UndoTarget::Closed(at) => self.seats[at].home.slot == home,
+            UndoTarget::Entry(_) | UndoTarget::Closed(_) => {
+                let last = self.all.done.last();
+                last.is_some_and(|done| done.home == home && done.has_notice)
+            }
             UndoTarget::Restore | UndoTarget::Nothing => false,
         };
         if is_it {
@@ -775,7 +813,7 @@ impl HomeShell {
             return Ok(false);
         }
         let (slot, name) = (self.seats[at].home.slot, self.name(at));
-        let entry = self.all.done.last().and_then(|(_, entry)| entry.clone());
+        let entry = self.all.done.last().and_then(|done| done.entry.clone());
         let undone = match &entry {
             Some(entry) => self.seats[at].session.undo_only(entry),
             None => Err(link::overtaken()),

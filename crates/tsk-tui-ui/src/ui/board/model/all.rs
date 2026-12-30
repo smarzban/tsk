@@ -210,14 +210,23 @@ pub struct Lens {
 }
 
 impl Lens {
-    /// The same with the keys on the list, as whatever was open beside it or over it closed.
+    /// The same with the keys on the list, as whatever was open beside it or over it closed. A project by
+    /// itself is of one Home, and never what the list goes back to.
     pub fn on_the_list(self) -> Self {
+        let location = match self.location {
+            BoardLocation::Project(_) | BoardLocation::ArchivedProject(_) => BoardLocation::Desk,
+            location @ (BoardLocation::Desk | BoardLocation::Projects) => location,
+        };
         let wide_stage = match self.wide_stage {
             WideStage::Rail => WideStage::Split,
             WideStage::FullTask => WideStage::FullBoard,
             stage @ (WideStage::FullBoard | WideStage::Split) => stage,
         };
-        Self { wide_stage, ..self }
+        Self {
+            location,
+            wide_stage,
+            ..self
+        }
     }
 }
 

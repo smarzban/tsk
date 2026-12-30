@@ -439,6 +439,7 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   intent is for, without a `_`: a new one is decided on there. How the list is looked at (`Lens`) is all that goes from it
   to the others. Each seat has two views, for the list and for its own board, and they never share a selection. It is
   kept as a board closes (`Seat::lens`) and while the board of one Home shows (`AllHomes::lens`), and is never for the latter.
+  What the list led to is one Home's: a kept one is of the tab that it was on, never of one project (`Lens::on_the_list`).
 - A verb there is for the task that was seen, or for none (`NO_LONGER_HERE`). What comes to its place may be another Home's:
   a click compares what was under it as the button went down, and a save what the store has by then.
 - Marks are in one Home. Each way to mark asks `other_marks`, and a verb looks again (`marked_at`).
@@ -451,6 +452,9 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - No plain `Undo` runs on the list (`UndoElsewhere` in the orchestrator): it is for whatever is the last thing there. The
   undo of a delete notice names its Home (`UndoDeleteIn`), and the notice goes once that entry does, from every seat, view
   and project beside the list (`forget_said`).
+- A delete notice is only for the last change of its Home. Whatever is done or taken back there from this terminal takes
+  the others down, also on a view that does not show (`HomeShell::end_notices`): on the board of one Home a click is a plain
+  undo. On the list the click looks again (`Done::has_notice`). Two views of a Home never say that of two deletes.
 - What may pass keeps that entry, and only what Home refuses for good drops it (`link::ends_an_undo`). One of a closed Home
   stays the last: an older one, of another Home, is not what a person means then.
 - An archived row is restored by `ctrl+u` only when a person went there (`is_led`; a press is going there), and only while

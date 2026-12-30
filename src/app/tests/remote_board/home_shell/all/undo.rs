@@ -592,3 +592,189 @@ fn a_plain_undo_never_runs_on_the_list() {
     here.step();
     assert_eq!(work.status(2), HumanStatus::Ready, "{}", here.screen());
 }
+
+/// What a click says whose delete is not the last change of its Home any more.
+const NOT_FROM_HERE: &str = "that delete is not undone from here any more";
+
+/// `T1` of work is ready, and `T2` was deleted on the list right after. The notice is on the row of the
+/// other Home, or stays in its own where that has one more task.
+fn deleted_on_the_list(is_carried: bool) -> (Both, Shell, Uuid) {
+    let titles = ["first", "second", "third"];
+    let both = Both::new(&titles[..if is_carried { 2 } else { 3 }], &["at home"]);
+    let mut here = both.open(None, None);
+    let [first, second] = [1, 2].map(|number| both.home("work").task(number).id);
+    here.select("work", first);
+    here.ctrl('n');
+    here.select("work", second);
+    here.ctrl('x');
+    here.ctrl('x');
+    here.shows(OFFERS_UNDO);
+    let is_with = if is_carried { "personal" } else { "work" };
+    assert_eq!(here.shell.shown(), is_with, "{}", here.screen());
+    (both, here, first)
+}
+
+/// Whether `T2` of work is deleted. It may be in the trash by then.
+fn is_deleted(work: &HomeMachine) -> bool {
+    let state = work.load();
+    state.task_by_number(2).is_none_or(|task| task.soft_deleted)
+}
+
+/// On its own board the delete is undone, or something else is done. The notice that was left on the list is
+/// gone then, also from the row of the other Home, and a click that comes late is for nothing.
+#[test]
+fn a_notice_that_was_left_on_the_list_is_never_for_another_change() {
+    for is_carried in [false, true] {
+        for is_undone in [false, true] {
+            let (both, mut here, first) = deleted_on_the_list(is_carried);
+            let work = both.home("work");
+            let at = here.place(OFFERS_UNDO);
+            here.go_to("work");
+            let status = match is_undone {
+                true => {
+                    here.ctrl('u');
+                    here.shows("undone: delete");
+                    HumanStatus::Ready
+                }
+                false => {
+                    here.select("work", first);
+                    here.ctrl('o');
+                    HumanStatus::Open
+                }
+            };
+            assert_eq!(work.status(1), status, "{}", here.screen());
+            if is_carried {
+                here.go_to("personal");
+            }
+            here.go_to(ALL);
+            let case = format!("carried: {is_carried}, undone: {is_undone}");
+            assert!(
+                !here.screen().contains(OFFERS_UNDO),
+                "{case}: {}",
+                here.screen()
+            );
+            here.click_at(at);
+            let slot = here.slot("work");
+            here.ask(BoardIntent::UndoDeleteIn(slot));
+            here.shows(NOT_FROM_HERE);
+            assert_eq!(work.status(1), status, "{case}: {}", here.screen());
+            assert_eq!(is_deleted(work), !is_undone, "{case}");
+        }
+    }
+}
+
+/// The same the other way round: the notice is on the board of the Home, and the list goes on.
+#[test]
+fn a_notice_that_was_left_on_the_board_of_one_home_is_never_for_another_change() {
+    for is_undone in [false, true] {
+        let both = Both::new(&["first", "second", "third"], &["at home"]);
+        let mut here = both.open(None, None);
+        let work = both.home("work");
+        let [first, second] = [1, 2].map(|number| work.task(number).id);
+        here.go_to("work");
+        here.select("work", first);
+        here.ctrl('n');
+        here.select("work", second);
+        here.ctrl('x');
+        here.ctrl('x');
+        let at = here.place(OFFERS_UNDO);
+        here.go_to(ALL);
+        let status = match is_undone {
+            true => {
+                here.ctrl('u');
+                here.shows("work · undone");
+                HumanStatus::Ready
+            }
+            false => {
+                here.select("work", first);
+                here.ctrl('o');
+                HumanStatus::Open
+            }
+        };
+        assert_eq!(work.status(1), status, "{}", here.screen());
+        here.go_to("work");
+        assert!(!here.screen().contains(OFFERS_UNDO), "{}", here.screen());
+        here.click_at(at);
+        assert_eq!(work.status(1), status, "{}", here.screen());
+        assert_eq!(is_deleted(work), !is_undone);
+    }
+}
+
+/// Nothing was done in between, so the notice is there as the list shows again, and does what it says.
+#[test]
+fn a_notice_waits_on_the_list_for_whoever_only_looked_elsewhere() {
+    let (both, mut here, _) = deleted_on_the_list(false);
+    here.go_to("personal");
+    here.go_to("work");
+    here.go_to(ALL);
+    let at = here.place(OFFERS_UNDO);
+    here.click_at(at);
+    here.shows("work · undone");
+    let work = both.home("work");
+    assert!(!is_deleted(work));
+    assert_eq!(
+        work.status(1),
+        HumanStatus::Ready,
+        "what was done before stays"
+    );
+}
+
+/// The notice is on the row of the other Home as something else is done where the delete was.
+#[test]
+fn a_notice_on_the_row_of_another_home_goes_with_the_next_change_in_its_own() {
+    let (both, mut here, first) = deleted_on_the_list(true);
+    let session = here.shell.session("work");
+    assert!(session.model.put_cursor(first));
+    let route = BoardDispatchRoute {
+        area: Rect::new(0, 0, 100, 30),
+        target: BoardIntentTarget::Outer,
+    };
+    session.dispatch(route, BoardIntent::SetStatus(HumanStatus::Open));
+    here.step();
+    here.step();
+    assert_eq!(both.home("work").status(1), HumanStatus::Open);
+    assert_eq!(here.shell.shown(), "personal");
+    assert!(!here.screen().contains(OFFERS_UNDO), "{}", here.screen());
+}
+
+/// Only the notice goes as a delete is undone on the board of one Home. What that says of it stays.
+#[test]
+fn what_an_undo_says_on_the_board_of_one_home_stays() {
+    let both = Both::new(&["first", "second"], &["at home"]);
+    let mut here = both.open(None, None);
+    let second = both.home("work").task(2).id;
+    here.go_to("work");
+    here.select("work", second);
+    here.ctrl('x');
+    here.ctrl('x');
+    here.shows(OFFERS_UNDO);
+    here.ctrl('u');
+    for _ in 0..3 {
+        here.step();
+        let screen = here.screen();
+        assert!(screen.contains("undone: delete"), "{screen}");
+        assert!(!screen.contains(OFFERS_UNDO), "{screen}");
+    }
+    assert!(!is_deleted(both.home("work")));
+}
+
+/// Two are deleted, and the last one is back. A click that comes late is not for the one before, whose notice
+/// went as the last one was deleted.
+#[test]
+fn a_late_click_on_a_delete_notice_is_not_for_an_earlier_delete() {
+    let both = Both::new(&["first", "second", "third"], &["at home"]);
+    let mut here = both.open(None, None);
+    let work = both.home("work");
+    for number in [2, 1] {
+        here.select("work", work.task(number).id);
+        here.ctrl('x');
+        here.ctrl('x');
+    }
+    here.ctrl('u');
+    here.shows("work · undone");
+    let slot = here.slot("work");
+    here.ask(BoardIntent::UndoDeleteIn(slot));
+    here.shows(NOT_FROM_HERE);
+    assert!(is_deleted(work), "{}", here.screen());
+    assert!(!work.task(1).soft_deleted);
+}

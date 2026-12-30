@@ -2403,3 +2403,60 @@ fn a_notice_that_waits_is_forgotten_with_its_home() {
         assert_eq!(is_gone, closed == other);
     }
 }
+
+/// Only the notice of that Home goes, wherever it is on the board. What else was said stays.
+#[test]
+fn a_notice_goes_alone_wherever_it_is() {
+    let (own, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    for of in [own, other] {
+        for gone in [own, other] {
+            let notice = || {
+                let mut there = board_of(of);
+                there.arm_delete_notice(Some("T1"), "canary");
+                there.take_said()
+            };
+            let mut here = board_of(own);
+            here.say_too(notice());
+            here.set_message("undone");
+            let mut right = board_of(own);
+            right.say_too(notice());
+            here.right_seat = Some(Box::new(right));
+            here.clear_delete_notice_for(gone);
+            assert_eq!(here.delete_notice().is_none(), of == gone);
+            let right = here.right_seat().expect("the project");
+            assert_eq!(right.delete_notice().is_none(), of == gone);
+            assert_eq!(here.message(), Some("undone"));
+
+            // It waits behind a save that failed.
+            let mut here = board_of(own);
+            here.say_too(notice());
+            here.begin_save_recovery("no room");
+            here.clear_delete_notice_for(gone);
+            assert!(here.message().is_some_and(|said| said.contains("no room")));
+            here.end_save_recovery(SaveResolution::Retried);
+            assert_eq!(here.delete_notice().is_none(), of == gone);
+        }
+    }
+}
+
+/// The list of all Homes never goes back to one project, which is of one Home.
+#[test]
+fn how_the_list_is_looked_at_is_never_one_project() {
+    let project = || "/w/app".into();
+    for (at, is) in [
+        (BoardLocation::Project(project()), BoardLocation::Desk),
+        (
+            BoardLocation::ArchivedProject(project()),
+            BoardLocation::Desk,
+        ),
+        (BoardLocation::Projects, BoardLocation::Projects),
+        (BoardLocation::Desk, BoardLocation::Desk),
+    ] {
+        let mut on_all = board_of(Uuid::from_u128(1)).on_all();
+        on_all.board_location = at;
+        let lens = on_all.lens().on_the_list();
+        on_all.look_through(&lens);
+        assert!(!on_all.is_past_all());
+        assert_eq!(on_all.board_location, is);
+    }
+}

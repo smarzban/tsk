@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use crate::ui::board::AllView;
 use crate::ui::input::HomePress;
-use crate::ui::queue::HomeRow;
+use crate::ui::queue::{HomeRow, NavTab};
 use uuid::Uuid;
 
 const BOTH: [&str; 2] = ["work", "personal"];
@@ -1407,6 +1407,88 @@ fn a_group_opens_in_the_home_that_has_it() {
                 "{screen}"
             );
             assert!(screen.contains(header), "{screen}");
+        }
+    }
+}
+
+/// The list is where it was before, once somebody comes back from what it led to in one Home, also after a
+/// look at another one. It is still of all Homes, and the next key stays on it.
+#[test]
+fn the_list_is_where_it_was_after_it_led_to_one_home() {
+    let mut state = same();
+    let first = nth(&state, 1);
+    let named = state.edit(
+        first,
+        "chore 1",
+        None,
+        TaskScope::Global,
+        Some("reviews".into()),
+    );
+    named.expect("a thread");
+    assert!(state
+        .assign(first, Some(Assignee::you()))
+        .expect("assigned"));
+    let in_project = nth(&state, 12);
+    // A project from the list of them, and what a group on the desk is of.
+    let groups = [
+        None,
+        Some(("thread", first)),
+        Some(("assignee", first)),
+        Some(("project", in_project)),
+    ];
+    for group in groups {
+        for (width, by) in [
+            (100, None),
+            (100, Some("work")),
+            (160, None),
+            (160, Some("work")),
+        ] {
+            let both = Both::with(&state, &state);
+            let mut here = both.open(None, None);
+            here.resize(width);
+            match group {
+                None => here.press(KeyCode::Char('3')),
+                Some((group, id)) => {
+                    here.press(KeyCode::Char('g'));
+                    here.write(group);
+                    here.press(KeyCode::Enter);
+                    here.select("personal", id);
+                    here.press(KeyCode::Up);
+                }
+            }
+            here.press(KeyCode::Enter);
+            assert!(!here.shell.shows_all(), "{group:?}: {}", here.screen());
+            if let Some(name) = by {
+                here.go_to(name);
+            }
+            here.go_to(ALL);
+            for _ in 0..3 {
+                let name = here.shell.shown().to_string();
+                let model = &here.shell.session(&name).model;
+                let (tab, is_past_all) = (model.nav_tab(), model.is_past_all());
+                let is = match group {
+                    None => NavTab::Projects,
+                    Some(_) => NavTab::Desk,
+                };
+                assert_eq!(tab, is, "{group:?}, {by:?}: {}", here.screen());
+                assert!(!is_past_all, "{group:?}, {by:?}: {}", here.screen());
+                if group.is_none() {
+                    let screen = here.screen();
+                    for name in BOTH {
+                        // Beside it is a project on a wide terminal.
+                        let list = |row: &str| row.split('│').next().map(str::trim) == Some(name);
+                        let is_there = screen.lines().any(list);
+                        assert!(is_there, "{name}: {screen}");
+                    }
+                }
+                // Whatever is done next is done on the list.
+                here.press(KeyCode::Down);
+                assert!(
+                    here.shell.shows_all(),
+                    "{group:?}, {by:?}: {}",
+                    here.screen()
+                );
+            }
         }
     }
 }
