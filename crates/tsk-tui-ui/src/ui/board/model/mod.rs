@@ -1,5 +1,6 @@
 //! Session-only board state, forms, selection, and recovery presentation.
 
+mod all;
 mod branch_cache;
 mod cards;
 mod chrome_state;
@@ -44,6 +45,7 @@ use crate::worker_hub::WorkerWaker;
 pub use super::snapshot::BoardSnapshot;
 use super::view_cache::DerivedViewCache;
 
+pub use self::all::{AllFolds, AllHome, AllView, Lens, Said};
 pub(in crate::ui::board) use self::branch_cache::Repository;
 pub use self::branch_cache::REFRESHING_BRANCHES;
 use self::branch_cache::{BasePickerResult, BasePickerWorker, DefaultBranchCache};
@@ -62,7 +64,7 @@ use self::form::PreviewForm;
 pub(super) use self::form::{BoardForm, TaskEditSave};
 pub(super) use self::gesture::MouseGestureState;
 use self::homes::Homes;
-pub use self::homes::{HomeEntry, HomeStatus};
+pub use self::homes::{HomeChoice, HomeEntry, HomeStatus};
 pub(super) use self::navigation::{BoardLocation, DIRTY_TASK_SWITCH_REFUSAL, TYPED_TEXT_REFUSAL};
 pub use self::navigation::{FilterTab, ProjectsView};
 pub(super) use self::project_picker::ProjectPickerState;

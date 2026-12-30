@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::process::{Output, Stdio};
 
 use serde_json::{json, Value};
-use tsk_tui::domain::TaskScope;
+use tsk_tui::domain::{HumanStatus, TaskScope};
 
 use crate::cli_home_names::{tree, Two};
 use crate::machines::{add, eventually, project, refused, said, text, World, WAIT};
@@ -898,4 +898,65 @@ fn all_homes_of_a_machine_with_one_or_none_are_that_board() {
         assert!(said.contains(told) && !said.contains('\u{1b}'), "{said:?}");
     }
     one.no_store_here();
+}
+
+/// The boards of both Homes in one list, on a terminal. Both have a `T1`: what is done to one is done to
+/// that one, and is taken back there. A Home that lets this machine in no more is off the list at once.
+#[test]
+fn the_list_of_all_homes_works_on_a_terminal() {
+    let routes = Routes::new();
+    let outside = routes.outside();
+    let status = |machine: &str| {
+        let board = routes.world().load(machine);
+        board.task_by_number(1).expect("T1").status
+    };
+    let (open, started) = (HumanStatus::Open, HumanStatus::Started);
+    assert_eq!([status("board"), status("office")], [open, open]);
+
+    let mut all = routes.on_a_terminal(&outside, &[], &[]);
+    all.output_until("all ▾");
+    // The chip counts the Homes until all are there.
+    let find = |all: &mut Session, title: &str| all.send(format!("/{title}\r").as_bytes());
+    find(&mut all, "at work");
+    all.send(b"\x13");
+    all.read_until("started at work", || status("office") == started);
+    all.send(b"\x1b");
+    all.output_until("at home");
+    find(&mut all, "at home");
+    all.send(b"\x13");
+    all.read_until("started at home", || status("board") == started);
+    all.send(b"\x1b");
+    all.output_until("at work");
+    // The last one goes first, wherever the cursor is.
+    find(&mut all, "at work");
+    all.send(b"\x15");
+    all.output_until("personal · undone");
+    all.read_until("taken back", || status("board") == open);
+    assert_eq!(status("office"), started);
+    all.send(b"\x15");
+    all.output_until("work · undone");
+    all.read_until("taken back", || status("office") == open);
+    all.send(b"\x1b");
+    all.output_until("at home");
+
+    routes.world().ok(&["serve", "revoke", "laptop"]);
+    all.output_until("all (1/2) ▾");
+    all.output_until("personal closed");
+    quit(all);
+
+    // In a directory of one Home it is that one's board, and the list where it is asked for.
+    let mut one = routes.on_a_terminal(&routes.ledger, &[], &[]);
+    let shown = one.output_until("work ▾");
+    assert!(!shown.contains("personal"), "{shown}");
+    quit(one);
+    let mut all = routes.on_a_terminal(&routes.ledger, &["--home", "all"], &[]);
+    all.output_until("all (1/2) ▾");
+    quit(all);
+    // A machine that is kept to one Home has no list of all.
+    let mut command = routes.world().ready("laptop", &["--home", "all"]);
+    command.current_dir(&outside).env("TSK_HOME", "work");
+    let pinned = command.stdin(Stdio::null()).output().expect("run tsk");
+    assert!(!pinned.status.success());
+    assert!(text(&pinned.stderr).contains("TSK_HOME is work"));
+    routes.two.no_store_here();
 }

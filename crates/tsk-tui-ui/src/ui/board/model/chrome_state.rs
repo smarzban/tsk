@@ -103,7 +103,12 @@ impl BoardModel {
             .as_deref()
             .or(self.chrome.store_trouble.as_deref())
             .or(self.chrome.cleanup_status.as_deref())
-            .or(self.chrome.home_standing.as_deref())
+            // The status row of the list says it of each Home.
+            .or(self
+                .chrome
+                .home_standing
+                .as_deref()
+                .filter(|_| !self.is_on_all()))
     }
 
     /// Why the task store cannot be read, when the last read of it failed.
@@ -292,13 +297,21 @@ impl BoardModel {
         self.chrome.delete.as_ref().and_then(|d| d.label.as_deref())
     }
 
+    /// The Home whose task a notice is about, on the list of all of them.
+    fn home_of_notice(&self) -> Option<String> {
+        self.home_name().filter(|_| self.is_on_all())
+    }
+
     /// Arm the notice for a task that has just been soft-deleted. `label` is its `T` number;
     /// a notice task (`N…`) passes `None` and keeps the title alone.
     pub(in crate::ui::board) fn arm_delete_notice(&mut self, label: Option<&str>, title: &str) {
         self.chrome.delete = Some(DeleteNotice {
             text: terminal_text(title),
             count: None,
-            label: label.map(terminal_text),
+            label: label.map(|label| match self.home_of_notice() {
+                Some(home) => format!("{home}:{}", terminal_text(label)),
+                None => terminal_text(label),
+            }),
         });
         self.chrome.delete_expires_at = Some(Instant::now() + DELETE_NOTICE_TTL);
     }
@@ -308,7 +321,7 @@ impl BoardModel {
         self.chrome.delete = Some(DeleteNotice {
             text: format!("{count} tasks"),
             count: Some(count),
-            label: None,
+            label: self.home_of_notice(),
         });
         self.chrome.delete_expires_at = Some(Instant::now() + DELETE_NOTICE_TTL);
     }

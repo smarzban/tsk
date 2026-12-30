@@ -450,16 +450,19 @@ pub fn route(
 pub struct Boards {
     /// Each Home with what its board may be told of, or why its files here cannot be read.
     pub homes: Vec<(HomeSlot, Result<Routed, HomeError>)>,
-    /// The one that shows first.
+    /// The one that shows first, or that the cursor is on where all do.
     pub first: Uuid,
+    /// The list of all Homes shows, and not the board of one.
+    pub is_all: bool,
 }
 
 /// The Homes whose boards open together, with `--home` as `flag` and while `TSK_HOME` is `pin`. `None`
 /// where that is one at most, which [`route`] finds.
 ///
-/// Which one shows first is what nobody may be asked for here: the one that is named, else the one
-/// that has the directory of `launch`, else the default one, else the first. That says nothing of who
-/// is told of the directory. Only one that is named may hear of a repository that no Home has.
+/// What shows is what nobody may be asked for here: the Home that is named, else the one that has the
+/// directory of `launch`, else the list of all of them, which `--home all` asks for anywhere. That says
+/// nothing of who is told of the directory. Only one that is named may hear of a repository that no Home
+/// has.
 pub fn boards(
     root: &ClientRoot,
     flag: Option<&str>,
@@ -550,7 +553,25 @@ pub fn boards(
             .map(|home| (home.clone(), routed(home)))
             .collect(),
         first: first.slot,
+        is_all: flag == Some(ALL) || named.is_none() && !for_place,
     }))
+}
+
+/// The Home that a new task is for on the list of all Homes, in the directory of `launch`: the one that has
+/// it, or the default one outside of repositories. `None` where only a person can say, also in a
+/// repository that no Home has. The default one never gets a task for that.
+pub fn add_to(root: &ClientRoot, launch: Option<&Launch>) -> Option<Uuid> {
+    let Ok(Paired::Named(registry)) = root.paired() else {
+        return None;
+    };
+    let copies = registry.homes.iter().map(|home| Copy::of(root, home));
+    let looked = Looked {
+        copies: copies.collect(),
+        launch,
+        registry: &registry,
+    };
+    let (name, _) = looked.home_of(&[]).ok()?;
+    registry.find(name.as_str()).map(|home| home.slot)
 }
 
 /// Refuse a command that would tell a Home of a directory or a file of another one, before that hears

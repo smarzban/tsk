@@ -51,6 +51,9 @@ pub(in crate::app) fn board_dispatch_host(store: &TaskStore) -> dispatch::System
     dispatch::SystemDispatchHost::detected(store.path())
 }
 
+/// Said when a task went away under the hands of whoever wanted something done to it.
+pub(in crate::app) const NO_LONGER_HERE: &str = "that task is no longer here";
+
 /// Apply a board intent. Returns `true` when the board loop should quit.
 ///
 /// In the quick-capture popup (`quick_capture`), the loop also quits once the capture
@@ -322,7 +325,22 @@ pub(in crate::app) fn handle_board_intent_with_host(
         return Ok(false);
     }
 
-    let baseline = if save_recovery.is_pending() || !board_intent_may_persist(model, &intent) {
+    // The one task that a verb is for, on the list of all Homes. The row that comes after it there may be
+    // of anyone, so the verb is for this one or for none.
+    let may_persist = !save_recovery.is_pending() && board_intent_may_persist(model, &intent);
+    let on_page = model.input_mode() == BoardInputMode::TaskPage;
+    let of_page = model.edit_target().filter(|_| on_page);
+    let bound = of_page.or_else(|| model.selected_id()).filter(|id| {
+        let is_row = on_page || model.input_mode() == BoardInputMode::Normal;
+        // An undo is for a task only where that is archived, which it takes back then.
+        let is_archived = || domain.get(*id).is_some_and(|task| task.archived);
+        model.is_on_all()
+            && may_persist
+            && is_row
+            && !model.bulk_verb_active()
+            && (intent != BoardIntent::Undo || is_archived())
+    });
+    let baseline = if !may_persist {
         DomainState::new()
     } else {
         match load_baseline(store, domain, model) {
@@ -335,6 +353,17 @@ pub(in crate::app) fn handle_board_intent_with_host(
     // are allowed there; otherwise, bring the durable record in before the intent is decided.
     if !save_recovery.is_pending() {
         refresh_before_mutation(&intent, &baseline, domain, model);
+    }
+    if let Some(id) = bound {
+        let is_there = baseline.get(id).is_some_and(|task| !task.soft_deleted);
+        // A page stays on its task, also when the list has it no more.
+        let is_moved = !on_page && model.selected_id() != Some(id);
+        if !is_there || is_moved {
+            domain.merge_tasks_from_disk(&baseline);
+            model.sync_from_domain(domain);
+            model.set_message(NO_LONGER_HERE);
+            return Ok(false);
+        }
     }
 
     // `ctrl+d` in the feedback box approves the review: the feedback is stored first, then the

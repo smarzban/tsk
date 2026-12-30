@@ -498,6 +498,18 @@ impl Session {
         panic!("missing {needle}: {out}");
     }
 
+    /// Take what the child prints until `done`: one whose terminal is full waits, and does nothing else.
+    #[allow(dead_code)]
+    pub fn read_until(&mut self, what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !done() {
+            assert!(Instant::now() < deadline, "never: {what}");
+            if self.read_tty(&mut [0; 8192]) == 0 {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
     pub fn send(&mut self, bytes: &[u8]) {
         self.tty().write_all(bytes).unwrap();
     }

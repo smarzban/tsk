@@ -1,9 +1,12 @@
 //! One terminal for the boards of several Homes. Each has a seat: a whole session of its own, with
-//! its link, its tasks, its view, its drafts and its settings. One shows, and the others keep up
-//! behind it. No task, name or directory of one ever gets to another.
+//! its link, its tasks, its view, its drafts and its settings. One shows, or the list of all of them
+//! ([`all`]), and the others keep up behind it. No task, name or directory of one ever gets to another.
 //!
 //! A Home without a board to show has a seat all the same, which says why. Its board opens there as
 //! soon as there is one, and closes at once when its Home says no: only what somebody typed stays.
+
+mod all;
+mod intents;
 
 use std::io::{self, Write};
 use std::rc::Rc;
@@ -14,6 +17,8 @@ use ratatui_core::layout::Rect;
 use ratatui_core::terminal::Terminal;
 use uuid::Uuid;
 
+pub(in crate::app) use self::all::AddsFrom;
+use self::all::AllHomes;
 use super::backend::{BoardBackend, BoardStamp, RemoteBoardBackend, OPEN_PATIENCE};
 use super::bootstrap::model_of;
 use super::session::{BoardEvents, BoardSession, SessionEnv, Step, Turns};
@@ -23,7 +28,7 @@ use crate::cli::home::Failure;
 use crate::domain::DomainState;
 use crate::homes::{ClientRoot, HomeSlot};
 use crate::scope::with_projects_elsewhere;
-use crate::ui::board::{BoardInputMode, BoardModel, HomeEntry};
+use crate::ui::board::{AllHome, BoardInputMode, BoardModel, HomeChoice, HomeEntry};
 use crate::ui::mouse::TerminalInputGuard;
 use crate::ui::terminal_text;
 
@@ -67,10 +72,15 @@ struct Entry {
     shown: HomeEntry,
 }
 
+type HomeSession = BoardSession<RemoteBoardBackend>;
+
 struct Seat {
     home: HomeSlot,
     routed: Option<Routed>,
-    session: BoardSession<RemoteBoardBackend>,
+    session: HomeSession,
+    /// The view of its board that does not show: its own, or the one on the list of all Homes. `None`
+    /// while the board is closed.
+    other: Option<BoardModel>,
     /// Its board shows. Else there is only why not.
     is_open: bool,
     entry: Option<Entry>,
@@ -79,19 +89,28 @@ struct Seat {
 }
 
 impl Seat {
-    fn new(opening: Opening, hub: Rc<WorkerHub>, env: SessionEnv, area: Rect) -> Self {
+    fn new(
+        opening: Opening,
+        is_on_all: bool,
+        hub: Rc<WorkerHub>,
+        env: SessionEnv,
+        area: Rect,
+    ) -> Self {
         let Opening {
             home,
             backend,
             routed,
         } = opening;
         let backend = backend.beside_others();
-        let (domain, model) = (DomainState::new(), closed_model(&home, &backend));
+        let mut model = closed_model(&home, &backend);
+        model.set_on_all(is_on_all);
+        let domain = DomainState::new();
         let session = BoardSession::in_hub(hub, backend, domain, model, false, env, area);
         let mut seat = Self {
             home,
             routed,
             session,
+            other: None,
             is_open: false,
             entry: None,
             looked: None,
@@ -131,8 +150,41 @@ impl Seat {
         if let Some(why) = withheld {
             model.set_message(terminal_text(&why));
         }
-        self.session.begin_anew(domain, model);
+        let is_on_all = self.session.model.is_on_all();
+        let on_all = model.on_all();
+        let (shows, other) = match is_on_all {
+            true => (on_all, model),
+            false => (model, on_all),
+        };
+        self.session.begin_anew(domain, shows);
+        self.other = Some(other);
         self.is_open = true;
+    }
+
+    /// Show the board as one of the list of all Homes, or by itself. Each view stays as it was left.
+    fn turn_over(&mut self, is_on_all: bool) {
+        if self.session.model.is_on_all() == is_on_all {
+            return;
+        }
+        let Some(other) = self.other.take() else {
+            // Nothing is open there.
+            return self.session.model.set_on_all(is_on_all);
+        };
+        let mut last = self.session.swap_model(other);
+        if last.is_on_all() {
+            last.clear_marks();
+            last.rest();
+        }
+        self.other = Some(last);
+    }
+
+    /// What the list of all Homes shows of this one, if its board is open.
+    fn part(&mut self) -> Option<AllHome> {
+        let (slot, name) = (self.home.slot, self.home.name.as_str());
+        let owner = self.session.store.owner_name().and_then(|name| name.0);
+        let session = &mut self.session;
+        self.is_open
+            .then(|| session.scoped(|it| it.model.as_part_of_all(slot, name, owner)))
     }
 
     /// Show nothing of the board any more, whatever is open on it. What somebody typed there and did
@@ -140,7 +192,9 @@ impl Seat {
     fn close(&mut self) {
         let typed = self.session.model.typed_text();
         let mut model = closed_model(&self.home, &self.session.store);
+        model.set_on_all(self.session.model.is_on_all());
         model.keep_typed_text(typed);
+        self.other = None;
         self.session.begin_anew(DomainState::new(), model);
         self.is_open = false;
         self.looked = None;
@@ -202,32 +256,42 @@ fn closed_model(home: &HomeSlot, backend: &RemoteBoardBackend) -> BoardModel {
     model
 }
 
-/// The boards of all Homes here, and which one shows.
+/// The boards of all Homes here, and which one shows or has the cursor of the list of all.
 pub(in crate::app) struct HomeShell {
     seats: Vec<Seat>,
     shown: usize,
+    all: AllHomes,
     /// When nobody waits any longer for a Home that says nothing. `None` once that is over.
     patient_until: Option<Instant>,
 }
 
 impl HomeShell {
-    /// The boards that are being `opening`, in `area`, with the one of the Home in `first` to show.
+    /// The boards that are being `opening`, in `area`. The list of all shows, or with `is_all` unset the
+    /// one of the Home in `first`.
     pub(in crate::app) fn new(
         opening: Vec<Opening>,
         first: Uuid,
+        is_all: bool,
         env: &SessionEnv,
         area: Rect,
     ) -> Self {
         // One for all: whatever lands for one of them may change what the switcher says.
         let hub = Rc::new(WorkerHub::new());
-        let seat = |opening| Seat::new(opening, Rc::clone(&hub), env.clone(), area);
+        let seat = |opening| Seat::new(opening, is_all, Rc::clone(&hub), env.clone(), area);
         let seats: Vec<Seat> = opening.into_iter().map(seat).collect();
         let shown = seats.iter().position(|seat| seat.home.slot == first);
         Self {
             seats,
             shown: shown.unwrap_or(0),
+            all: AllHomes::new(is_all),
             patient_until: Some(Instant::now() + OPEN_PATIENCE),
         }
+    }
+
+    /// The same, where new tasks on the list of all Homes are asked for `from`.
+    pub(in crate::app) fn adding_from(mut self, from: AddsFrom) -> Self {
+        self.all.adds_from = Some(from);
+        self
     }
 
     fn follow(&mut self) {
@@ -241,12 +305,30 @@ impl HomeShell {
             }
         }
         let shown = self.shown;
+        let mut closed = Vec::new();
         for (at, seat) in self.seats.iter_mut().enumerate() {
+            let was_open = seat.is_open;
             seat.follow(at == shown);
+            if was_open && !seat.is_open {
+                closed.push((
+                    seat.home.name.to_string(),
+                    why_closed(&seat.home, &seat.session.store),
+                ));
+            }
         }
         let entries: Vec<HomeEntry> = self.seats.iter_mut().map(Seat::entry).collect();
-        let seat = &mut self.seats[shown];
-        seat.session.model.set_homes(&entries, seat.home.slot);
+        // On the list of all Homes a verb may come to any of them, and each has to know its own name.
+        for (at, seat) in self.seats.iter_mut().enumerate() {
+            if at == shown || self.all.shows {
+                seat.session.model.set_homes(&entries, seat.home.slot);
+            }
+        }
+        if self.all.shows {
+            self.keep_list();
+            for (name, why) in closed {
+                self.tell_closed(&name, &why);
+            }
+        }
     }
 
     fn show(&mut self, at: usize) {
@@ -255,30 +337,56 @@ impl HomeShell {
         self.seats[at].session.shows_in(area);
     }
 
-    /// Go to the Home that somebody chose, unless something here is not done.
+    /// Go where somebody chose to, unless something here is not done.
     fn go_where_asked(&mut self) {
         let session = &mut self.seats[self.shown].session;
-        let Some(slot) = session.model.take_chosen_home() else {
+        let Some(choice) = session.model.take_chosen_home() else {
             return;
+        };
+        let slot = match choice {
+            HomeChoice::All => return self.show_all(),
+            HomeChoice::One(slot) => slot,
         };
         if session.model.refuse_home_switch() {
             return;
         }
         let at = self.seats.iter().position(|seat| seat.home.slot == slot);
-        if let Some(at) = at {
-            self.show(at);
+        match at {
+            Some(at) if self.all.shows => self.show_one(at),
+            Some(at) => self.show(at),
+            None => {}
         }
     }
 
     /// Whether to stay, as another board than the one that shows has something that would be lost. That
     /// one shows then.
     fn refuse_quit(&mut self) -> bool {
+        // Also what was left on the view of a board that does not show.
+        let behind = |seat: &Seat| {
+            seat.other
+                .as_ref()
+                .is_some_and(BoardModel::has_unsaved_work)
+        };
+        if let Some(at) = self.seats.iter().position(behind) {
+            match self.all.shows {
+                true => self.show_one(at),
+                false => {
+                    self.show(at);
+                    self.show_all();
+                }
+            }
+            return self.seats[self.shown].session.model.refuse_home_switch();
+        }
         let unsaved = |seat: &Seat| seat.session.has_unsaved_work();
         let Some(at) = self.seats.iter().position(unsaved) else {
             return false;
         };
         if at != self.shown {
+            self.seats[self.shown].session.model.set_all_view(None);
             self.show(at);
+            if self.all.shows {
+                self.keep_list();
+            }
         }
         self.seats[at].session.model.refuse_home_switch()
     }
@@ -300,6 +408,10 @@ impl Turns for HomeShell {
         let step = self.seats[self.shown]
             .session
             .step(terminal, input, events)?;
+        let step = match self.all.shows && self.do_asked()? {
+            true => Step::Quit,
+            false => step,
+        };
         self.go_where_asked();
         Ok(match step {
             Step::Quit if self.refuse_quit() => Step::Continue,
@@ -330,7 +442,20 @@ impl HomeShell {
         seat.session.store.owner_name().and_then(|name| name.0)
     }
 
-    /// What the Home that shows is called.
+    /// Whether the list of all Homes shows.
+    pub(in crate::app) fn shows_all(&self) -> bool {
+        self.all.shows
+    }
+
+    /// The row under the cursor of the list, and whose it is.
+    pub(in crate::app) fn cursor(&self) -> (&str, Option<Uuid>) {
+        (
+            self.shown(),
+            self.seats[self.shown].session.model.cursor_row(),
+        )
+    }
+
+    /// What the Home that shows is called, or that has the cursor of the list.
     pub(in crate::app) fn shown(&self) -> &str {
         self.seats[self.shown].home.name.as_str()
     }

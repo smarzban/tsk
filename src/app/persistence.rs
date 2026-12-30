@@ -118,6 +118,7 @@ pub fn apply_board_intent_with_save_recovery(
             | BoardIntent::ToggleMarkMode
             | BoardIntent::MarkClear
             | BoardIntent::SelectIndex(_)
+            | BoardIntent::GoToRow(_)
             | BoardIntent::FocusBoardAndSelectIndex(_)
             | BoardIntent::ListScrollTo(_)
             | BoardIntent::PageScrollTo(_)
@@ -249,7 +250,7 @@ pub(in crate::app) fn apply_board_intent_presenting_rejection(
 pub(in crate::app) fn board_rejection_message(error: &DomainError) -> String {
     match error {
         DomainError::EmptyTitle => TITLE_REQUIRED_MESSAGE.to_string(),
-        DomainError::UnknownId(_) => "that task is no longer here".to_string(),
+        DomainError::UnknownId(_) => super::orchestrator::NO_LONGER_HERE.to_string(),
         DomainError::SoftDeleted(_) => "that task is deleted".to_string(),
         other => other.to_string(),
     }

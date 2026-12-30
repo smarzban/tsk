@@ -36,10 +36,10 @@ use crate::store::TaskStore;
 use crate::ui::board::{draw_board, BoardModel};
 use crate::ui::input::BoardIntent;
 use crate::ui::mouse::{
-    focused_mouse_area, map_responsive_board_mouse, press_on_focused_surface,
+    focused_mouse_area, home_target_at, map_responsive_board_mouse, press_on_focused_surface,
     wide_mouse_focus_intent, ScrollbarMouse, TerminalInputGuard,
 };
-use crate::ui::render::QueueHitMap;
+use crate::ui::render::{QueueHitMap, QueueHitTarget};
 use crate::ui::scheduler;
 use crate::ui::text_select::{frame_rows, FrameRow};
 
@@ -163,6 +163,22 @@ impl PaintedFrame {
     }
 }
 
+/// What a press on the list of all Homes was on: the row, and the task that is open beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Pressed {
+    row: Option<QueueHitTarget>,
+    beside: Option<uuid::Uuid>,
+}
+
+impl Pressed {
+    fn at(model: &BoardModel, hits: &QueueHitMap, pos: Position) -> Self {
+        Self {
+            row: home_target_at(hits, pos),
+            beside: model.cursor_row(),
+        }
+    }
+}
+
 /// One board session: where its tasks are, its state, the view model, and the loop's own bookkeeping.
 pub(crate) struct BoardSession<S = LocalBoardBackend> {
     pub(crate) store: S,
@@ -191,6 +207,10 @@ pub(crate) struct BoardSession<S = LocalBoardBackend> {
     /// When the soonest painted age label next reads differently.
     age_repaint_at: Option<Instant>,
     clipboard: Box<dyn FnMut(&str) -> bool>,
+    /// What was asked for on the list of all Homes, for whoever has their boards.
+    asked: Vec<(BoardDispatchRoute, BoardIntent)>,
+    /// What was under the pointer there as the button went down.
+    pressed: Option<Pressed>,
     /// Where background work says it landed.
     hub: Rc<WorkerHub>,
     /// Frames painted, for tests and benches.
@@ -252,6 +272,8 @@ impl<S: BoardBackend> BoardSession<S> {
             render_gen: 0,
             age_repaint_at: None,
             clipboard: Box::new(crate::ui::text_select::copy_to_clipboard),
+            asked: Vec::new(),
+            pressed: None,
             hub,
             redraws: 0,
         }
@@ -267,23 +289,75 @@ impl<S: BoardBackend> BoardSession<S> {
     /// Have `intent` done as if a key or a click had asked for it.
     #[cfg(test)]
     pub(crate) fn dispatch(&mut self, route: BoardDispatchRoute, intent: BoardIntent) {
-        let quit = self.scoped(|it| {
-            dispatch_board_intent_in(
-                &it.env,
-                &it.store,
-                &mut it.domain,
-                &mut it.model,
-                route,
-                intent,
-                &mut it.save_recovery,
-                it.quick_capture,
-            )
-        });
-        assert!(!quit.expect("dispatched"));
-        self.mark_dirty();
+        assert!(!self.run(route, intent).expect("dispatched"));
     }
 
-    fn mark_dirty(&mut self) {
+    /// Have `intent` done on this board. Returns whether that ends the session.
+    pub(crate) fn run(
+        &mut self,
+        route: BoardDispatchRoute,
+        intent: BoardIntent,
+    ) -> io::Result<bool> {
+        let quit = self.scoped(|it| it.dispatch_now(route, intent));
+        self.mark_dirty();
+        quit
+    }
+
+    fn dispatch_now(&mut self, route: BoardDispatchRoute, intent: BoardIntent) -> io::Result<bool> {
+        dispatch_board_intent_in(
+            &self.env,
+            &self.store,
+            &mut self.domain,
+            &mut self.model,
+            route,
+            intent,
+            &mut self.save_recovery,
+            self.quick_capture,
+        )
+    }
+
+    /// Do what a key or a click asked for. On the list of all Homes nothing is done here: it may be for
+    /// another one, which [`Self::take_asked`] leaves to whoever has them all.
+    fn act(&mut self, route: BoardDispatchRoute, intent: BoardIntent) -> io::Result<bool> {
+        if self.model.is_on_all() {
+            self.asked.push((route, intent));
+            return Ok(false);
+        }
+        self.dispatch_now(route, intent)
+    }
+
+    /// Have `intent` be asked for, as a key or a click on the list of all Homes does.
+    #[cfg(test)]
+    pub(crate) fn ask(&mut self, route: BoardDispatchRoute, intent: BoardIntent) {
+        self.asked.push((route, intent));
+    }
+
+    pub(crate) fn take_asked(&mut self) -> Vec<(BoardDispatchRoute, BoardIntent)> {
+        std::mem::take(&mut self.asked)
+    }
+
+    /// The first click of two, which the second one is compared with where the columns moved between.
+    pub(super) fn take_first_click(&mut self) -> ReflowRowClick {
+        std::mem::take(&mut self.reflow_click)
+    }
+
+    pub(super) fn set_first_click(&mut self, click: ReflowRowClick) {
+        self.reflow_click = click;
+    }
+
+    /// Have `model` in the place of the one that shows. That one is given back.
+    pub(crate) fn swap_model(&mut self, mut model: BoardModel) -> BoardModel {
+        attach(&mut model, &self.env, &self.store);
+        let last = std::mem::replace(&mut self.model, model);
+        self.scoped(|it| {
+            it.store.adopt_settings(&mut it.model);
+            it.model.sync_from_domain(&it.domain);
+        });
+        self.shows_in(self.area);
+        last
+    }
+
+    pub(super) fn mark_dirty(&mut self) {
         self.dirty = true;
         self.render_gen = self.render_gen.wrapping_add(1);
     }
@@ -298,7 +372,7 @@ impl<S: BoardBackend> BoardSession<S> {
     /// Do `work` as this board: its paths are those of its own machine, and the owner goes by the name
     /// that they have there. Whatever reads or paints a board goes through here, as this thread may
     /// have several.
-    fn scoped<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
+    pub(super) fn scoped<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
         let elsewhere = self.store.local_store().is_none();
         let owner = self.store.owner_name();
         let work = || crate::scope::with_projects_elsewhere(elsewhere, || work(self));
@@ -346,6 +420,8 @@ impl<S: BoardBackend> BoardSession<S> {
         self.drag_gesture.clear();
         self.scrollbar_drag = false;
         self.reflow_click.clear();
+        self.asked.clear();
+        self.pressed = None;
         self.model.end_mouse_press();
         self.model.clear_text_selection();
         self.mark_dirty();
@@ -519,7 +595,6 @@ impl<S: BoardBackend> BoardSession<S> {
         }
         sync_frame_presentation(self.area, &self.model);
         let area = self.area;
-        let env = &self.env;
         let quick_capture = self.quick_capture;
         match next {
             Event::Key(key) if board_takes_key(&key) => {
@@ -543,31 +618,16 @@ impl<S: BoardBackend> BoardSession<S> {
                 else {
                     return Ok(Step::Continue);
                 };
-                if dispatch_board_intent_in(
-                    env,
-                    &self.store,
-                    &mut self.domain,
-                    &mut self.model,
-                    BoardDispatchRoute { area, target },
-                    intent,
-                    &mut self.save_recovery,
-                    quick_capture,
-                )? {
+                if self.act(BoardDispatchRoute { area, target }, intent)? {
                     return Ok(Step::Quit);
                 }
                 if return_to_index
-                    && dispatch_board_intent_in(
-                        env,
-                        &self.store,
-                        &mut self.domain,
-                        &mut self.model,
+                    && self.act(
                         BoardDispatchRoute {
                             area,
                             target: BoardIntentTarget::Outer,
                         },
                         BoardIntent::StageLeft,
-                        &mut self.save_recovery,
-                        quick_capture,
                     )?
                 {
                     return Ok(Step::Quit);
@@ -584,16 +644,7 @@ impl<S: BoardBackend> BoardSession<S> {
                 } else {
                     BoardIntentTarget::Outer
                 };
-                if dispatch_board_intent_in(
-                    env,
-                    &self.store,
-                    &mut self.domain,
-                    &mut self.model,
-                    BoardDispatchRoute { area, target },
-                    intent,
-                    &mut self.save_recovery,
-                    quick_capture,
-                )? {
+                if self.act(BoardDispatchRoute { area, target }, intent)? {
                     return Ok(Step::Quit);
                 }
                 Ok(Step::Continue)
@@ -635,6 +686,7 @@ impl<S: BoardBackend> BoardSession<S> {
             reflow_click,
             render_gen,
             clipboard,
+            pressed,
             ..
         } = self;
         let frame_hits = &frame.hits;
@@ -668,16 +720,7 @@ impl<S: BoardBackend> BoardSession<S> {
                 reflow_click.clear();
                 drag_gesture.clear();
                 let target = mouse_intent_target(model, area, mouse, frame_hits, &intent);
-                if dispatch_board_intent_in(
-                    env,
-                    store,
-                    domain,
-                    model,
-                    BoardDispatchRoute { area, target },
-                    intent,
-                    save_recovery,
-                    quick_capture,
-                )? {
+                if self.act(BoardDispatchRoute { area, target }, intent)? {
                     return Ok(Step::Quit);
                 }
                 return Ok(Step::Continue);
@@ -731,6 +774,13 @@ impl<S: BoardBackend> BoardSession<S> {
                     }
                     DragSelectOutcome::Click(down) => {
                         model.clear_text_selection();
+                        // A board changed while the button was down, and something else is there now.
+                        // On the list of all Homes that may be the task of another one.
+                        let now = Pressed::at(model, frame_hits, down);
+                        if model.is_on_all() && pressed.take() != Some(now) {
+                            reflow_click.clear();
+                            return Ok(Step::Continue);
+                        }
                         click = crossterm::event::MouseEvent {
                             kind: MouseEventKind::Down(MouseButton::Left),
                             column: down.x,
@@ -773,6 +823,7 @@ impl<S: BoardBackend> BoardSession<S> {
                 } else {
                     model.end_mouse_press();
                 }
+                *pressed = Some(Pressed::at(model, frame_hits, pos));
                 let _ = drag_gesture.handle(DragSelectPhase::Press, pos, None);
                 // The frame painted before this press kept no rows. The next one does, before
                 // any drag is read: a press alone changes no row.
@@ -807,16 +858,7 @@ impl<S: BoardBackend> BoardSession<S> {
             return Ok(Step::Continue);
         };
         let target = mouse_intent_target(model, area, click, frame_hits, &intent);
-        if dispatch_board_intent_in(
-            env,
-            store,
-            domain,
-            model,
-            BoardDispatchRoute { area, target },
-            intent,
-            save_recovery,
-            quick_capture,
-        )? {
+        if self.act(BoardDispatchRoute { area, target }, intent)? {
             return Ok(Step::Quit);
         }
         Ok(Step::Continue)

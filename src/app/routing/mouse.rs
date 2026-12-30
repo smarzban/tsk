@@ -1,5 +1,5 @@
 use crate::ui::board::{resolve_board_command, BoardInputMode, BoardModel};
-use crate::ui::input::BoardIntent;
+use crate::ui::input::{BoardIntent, HomePress};
 use crate::ui::mouse::{
     map_responsive_board_mouse, map_scrollbar_mouse, scrollbar_hit_at, wide_mouse_focus_intent,
     ScrollbarMouse,
@@ -30,6 +30,8 @@ pub(in crate::app) fn press_survives_off_focus(
         Some(
             BoardIntent::FocusBoardAndSelectIndex(_)
                 | BoardIntent::SelectProjectRow(_)
+                | BoardIntent::PressHomeRow(..)
+                | BoardIntent::PressHomeProject(..)
                 | BoardIntent::StageLeft
                 | BoardIntent::StageRight
         )
@@ -122,6 +124,7 @@ pub(in crate::app) fn board_mouse_click_intent_after_focus<E>(
         if crate::ui::queue::is_fold_header_id(id) {
             return Ok((false, Some(BoardIntent::ClickHeader(id))));
         }
+        // On the list of all Homes the place is said for its Home, and the row is that of the cursor.
         let intent = (model.selected_id() == Some(id))
             .then(|| {
                 model
@@ -169,6 +172,9 @@ pub(in crate::app) fn board_mouse_click_intent_after_focus<E>(
             if let Some(&id) = model.visible_ids().get(*index) {
                 reflow_click.0 = Some((Position::new(click.column, click.row), area, id));
             }
+        }
+        if let Some(BoardIntent::PressHomeRow(row, HomePress::Focus)) = intent.as_ref() {
+            reflow_click.0 = Some((Position::new(click.column, click.row), area, row.id));
         }
     }
     Ok((false, intent))
@@ -239,7 +245,10 @@ pub(in crate::app) fn mouse_intent_target(
         && responsive.task.contains(pos)
         && !matches!(
             intent,
-            BoardIntent::StageLeft | BoardIntent::StageRight | BoardIntent::SelectProjectRow(_)
+            BoardIntent::StageLeft
+                | BoardIntent::StageRight
+                | BoardIntent::SelectProjectRow(_)
+                | BoardIntent::PressHomeProject(..)
         );
     let right_footer = model.project_right_seat_focused()
         && painted_hits

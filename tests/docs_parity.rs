@@ -210,6 +210,12 @@ fn homes_model() -> BoardModel {
 fn conflict_model() -> BoardModel {
     let mut model = BoardModel::from_tasks(Vec::new(), None);
     model.set_sync_trouble(Some(SyncTrouble {
+        slot: uuid::Uuid::nil(),
+        link: tsk_tui::spool::Link {
+            home_id: tsk_tui::domain::EnvId::parse("studio-664a1c4a").expect("an id"),
+            board_generation: uuid::Uuid::nil(),
+            device_id: uuid::Uuid::nil(),
+        },
         seq: 1,
         home: "studio".into(),
         is_conflict: true,

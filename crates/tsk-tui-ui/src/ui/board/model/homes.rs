@@ -2,10 +2,14 @@
 //! knows no more of the others than their names and how they are doing. With one Home there is
 //! nothing to switch, and none of this shows.
 
+use std::rc::Rc;
+
 use uuid::Uuid;
 
+use super::all::AllView;
 use super::filter_pickers::{ListPickerOption, ListPickerState};
 use super::state::PickerReturn;
+use super::WideStage;
 use super::{
     BoardModel, FilterTab, ListPickerKind, ListPickerValue, DIRTY_TASK_SWITCH_REFUSAL,
     TYPED_TEXT_REFUSAL,
@@ -15,6 +19,9 @@ use crate::ui::terminal_text;
 
 /// How long the board says that a card has to be answered first.
 const REFUSAL_TTL: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// What the header and the switcher call the list of all Homes. No Home can have that name.
+pub const ALL_HOMES: &str = "all";
 
 /// How the board of a Home is doing here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,15 +67,43 @@ impl HomeEntry {
     }
 }
 
+/// What somebody chose in the switcher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HomeChoice {
+    /// The list of all Homes.
+    All,
+    One(Uuid),
+}
+
 /// The Homes to switch between, and the one that is asked for.
 #[derive(Debug, Clone, Default)]
 pub(in crate::ui::board) struct Homes {
     entries: Vec<HomeEntry>,
     shown: Uuid,
     /// The one that somebody chose. Whoever has the boards takes it.
-    chosen: Option<Uuid>,
+    chosen: Option<HomeChoice>,
+    /// The one that somebody chose for a new task.
+    add_to: Option<Uuid>,
     /// There is no board of the one that shows.
     is_closed: bool,
+    /// This board is one of the list of all Homes.
+    pub(super) is_on_all: bool,
+    /// That list, on the one board that has the cursor.
+    pub(super) all: Option<Rc<AllView>>,
+}
+
+impl Homes {
+    pub(super) fn entries(&self) -> &[HomeEntry] {
+        &self.entries
+    }
+
+    /// What shows, as the switcher has it.
+    fn shown(&self) -> ListPickerValue {
+        match self.is_on_all {
+            true => ListPickerValue::AllHomes,
+            false => ListPickerValue::Home(self.shown),
+        }
+    }
 }
 
 impl BoardModel {
@@ -93,7 +128,7 @@ impl BoardModel {
         let was_on = self.selected_list_picker_option();
         let was_on = was_on.map(|(_, option)| option.value);
         let options = self.home_options();
-        let active = active(&options, self.homes.shown);
+        let active = active(&options, &self.homes.shown());
         if let Some(picker) = self.ui.picker_state_mut() {
             picker.active = active;
             picker.options = options;
@@ -113,6 +148,11 @@ impl BoardModel {
         self.has_several_homes().then(|| terminal_text(&entry.name))
     }
 
+    /// The Home whose board this is.
+    pub fn own_slot(&self) -> Uuid {
+        self.homes.shown
+    }
+
     /// This is only the place of a board that is not open, and `why`, which has the status row from now
     /// on. Nothing begins here.
     pub fn set_home_closed(&mut self, why: &str) {
@@ -130,8 +170,27 @@ impl BoardModel {
         self.homes.entries.len() > 1
     }
 
-    /// What the header says of the Home that shows. `None` with only one.
+    /// Whether the list of all Homes is what is on the screen, and no page or draft of one of them alone.
+    pub(in crate::ui::board) fn is_all_painted(&self) -> bool {
+        let is_page = self.form.as_ref().is_some_and(super::BoardForm::is_task)
+            && self.focused_surface() == super::FocusedSurface::Task;
+        let is_alone = is_page && (self.wide_stage == WideStage::FullTask || !self.frame_wide());
+        self.is_on_all() && !is_alone && !self.capture_draft_open()
+    }
+
+    /// What the header says of what shows: a Home, or all of them. `None` with only one.
     pub fn home_chip(&self) -> Option<String> {
+        if self.is_all_painted() && self.has_several_homes() {
+            let entries = self.homes.entries.iter();
+            let open = |entry: &&HomeEntry| {
+                matches!(entry.status, HomeStatus::Online | HomeStatus::Offline)
+            };
+            let (open, all) = (entries.filter(open).count(), self.homes.entries.len());
+            return Some(match open == all {
+                true => ALL_HOMES.to_string(),
+                false => format!("{ALL_HOMES} ({open}/{all})"),
+            });
+        }
         let shown = |entry: &&HomeEntry| entry.slot == self.homes.shown;
         let entry = self.homes.entries.iter().find(shown)?;
         let name = terminal_text(&entry.name);
@@ -142,7 +201,7 @@ impl BoardModel {
     }
 
     /// Take the Home that somebody chose, here or on the project preview.
-    pub fn take_chosen_home(&mut self) -> Option<Uuid> {
+    pub fn take_chosen_home(&mut self) -> Option<HomeChoice> {
         let right = self.right_seat.as_deref_mut();
         let right = right.and_then(|right| right.homes.chosen.take());
         self.homes.chosen.take().or(right)
@@ -178,10 +237,19 @@ impl BoardModel {
     /// Open the switcher (`shift+H`, the header's chip, palette **switch Home…**).
     pub(in crate::ui::board) fn open_home_picker(&mut self) {
         let options = self.home_options();
-        let active = active(&options, self.homes.shown);
+        let active = active(&options, &self.homes.shown());
+        self.open_homes(ListPickerKind::Home, options, active);
+    }
+
+    fn open_homes(
+        &mut self,
+        kind: ListPickerKind,
+        options: Vec<ListPickerOption>,
+        active: Option<usize>,
+    ) {
         self.ui.open_picker(
             ListPickerState {
-                kind: ListPickerKind::Home,
+                kind,
                 tab: FilterTab::Threads,
                 options,
                 selected: active.unwrap_or(0),
@@ -204,13 +272,48 @@ impl BoardModel {
         let Some((_, option)) = self.selected_list_picker_option() else {
             return;
         };
-        let ListPickerValue::Home(slot) = option.value else {
+        let choice = match option.value {
+            ListPickerValue::AllHomes => HomeChoice::All,
+            ListPickerValue::Home(slot) => HomeChoice::One(slot),
+            _ => return,
+        };
+        let is_other = option.value != self.homes.shown();
+        self.ui.close_picker();
+        if is_other {
+            self.homes.chosen = Some(choice);
+        }
+    }
+
+    /// Ask which Home a new task is for, below `why` that is asked. Only a board that is open takes one.
+    pub fn ask_where_to_add(&mut self) {
+        let options = self.home_options().into_iter().filter(|option| {
+            let ListPickerValue::Home(slot) = option.value else {
+                return false;
+            };
+            let mut entries = self.homes.entries.iter();
+            let entry = entries.find(|entry| entry.slot == slot);
+            entry.is_some_and(|entry| {
+                matches!(entry.status, HomeStatus::Online | HomeStatus::Offline)
+            })
+        });
+        let options = options.collect();
+        self.open_homes(ListPickerKind::AddTo, options, None);
+    }
+
+    /// `Enter` there.
+    pub(in crate::ui::board) fn choose_where_to_add(&mut self) {
+        let Some((_, option)) = self.selected_list_picker_option() else {
             return;
         };
         self.ui.close_picker();
-        if slot != self.homes.shown {
-            self.homes.chosen = Some(slot);
+        if let ListPickerValue::Home(slot) = option.value {
+            self.homes.add_to = Some(slot);
         }
+    }
+
+    /// Take the Home that somebody chose for a new task.
+    pub fn take_where_to_add(&mut self) -> Option<Uuid> {
+        self.homes.add_to.take()
     }
 
     /// What the switcher says of the Home in `slot`, behind its name.
@@ -226,12 +329,18 @@ impl BoardModel {
             count: None,
             value: ListPickerValue::Home(entry.slot),
         };
-        self.homes.entries.iter().map(option).collect()
+        let all = ListPickerOption {
+            label: ALL_HOMES.into(),
+            count: None,
+            value: ListPickerValue::AllHomes,
+        };
+        let homes = self.homes.entries.iter().map(option);
+        std::iter::once(all).chain(homes).collect()
     }
 }
 
-fn active(options: &[ListPickerOption], shown: Uuid) -> Option<usize> {
-    let is_shown = |option: &ListPickerOption| option.value == ListPickerValue::Home(shown);
+fn active(options: &[ListPickerOption], shown: &ListPickerValue) -> Option<usize> {
+    let is_shown = |option: &ListPickerOption| option.value == *shown;
     options.iter().position(is_shown)
 }
 
@@ -267,6 +376,7 @@ mod tests {
         let options = model.visible_list_picker_options().into_iter();
         let row = |option: ListPickerOption| match option.value {
             ListPickerValue::Home(slot) => option.label + &model.home_standing(slot),
+            ListPickerValue::AllHomes => option.label,
             other => panic!("{other:?} is no Home"),
         };
         options.map(|(_, option)| row(option)).collect()
@@ -316,7 +426,10 @@ mod tests {
         model.set_homes(&entries, Uuid::from_u128(1));
         assert_eq!(model.list_picker_selected(), 0);
         act(&mut domain, &mut model, BoardIntent::ConfirmListPicker);
-        assert_eq!(model.take_chosen_home(), Some(Uuid::from_u128(3)));
+        assert_eq!(
+            model.take_chosen_home(),
+            Some(HomeChoice::One(Uuid::from_u128(3)))
+        );
     }
 
     #[test]
@@ -329,11 +442,13 @@ mod tests {
         for up in [true, false] {
             let (mut domain, mut model) = board(&entries);
             act(&mut domain, &mut model, BoardIntent::OpenHomePicker);
+            // Past the list of all Homes, which is the first row.
             act(&mut domain, &mut model, BoardIntent::ListPickerPrev);
-            assert_eq!(model.list_picker_selected(), 2);
+            act(&mut domain, &mut model, BoardIntent::ListPickerPrev);
+            assert_eq!(model.list_picker_selected(), 3);
             // The one under the cursor is gone.
             model.set_homes(&entries[..2], Uuid::from_u128(1));
-            assert!(model.list_picker_selected() < 2);
+            assert!(model.list_picker_selected() < 3);
             // And whatever else may leave the cursor behind the end.
             model.ui.picker_state_mut().expect("open").selected = 7;
             act(
@@ -344,7 +459,7 @@ mod tests {
                     false => BoardIntent::ListPickerNext,
                 },
             );
-            assert!(model.list_picker_selected() < 2);
+            assert!(model.list_picker_selected() < 3);
             assert!(model.selected_list_picker_option().is_some());
             // With nothing to walk nothing happens.
             typed(&mut domain, &mut model, "nobody");
@@ -377,23 +492,27 @@ mod tests {
         assert_eq!(
             rows(&model),
             [
+                "all",
                 "work · online",
                 "personal · opening",
                 "club · closed · 1 waiting"
             ]
         );
-        assert_eq!(model.list_picker_active(), Some(0));
+        assert_eq!(model.list_picker_active(), Some(1));
         act(&mut domain, &mut model, BoardIntent::ListPickerNext);
 
         // It changes under the cursor, which stays.
         entries[0].status = HomeStatus::Offline;
         entries[1].status = HomeStatus::Online;
         model.set_homes(&entries, Uuid::from_u128(1));
-        assert_eq!(rows(&model)[..2], ["work · offline", "personal · online"]);
+        assert_eq!(rows(&model)[1..3], ["work · offline", "personal · online"]);
         assert_eq!(model.home_chip().as_deref(), Some("work · offline"));
         act(&mut domain, &mut model, BoardIntent::ConfirmListPicker);
         assert!(!model.list_picker_open());
-        assert_eq!(model.take_chosen_home(), Some(Uuid::from_u128(2)));
+        assert_eq!(
+            model.take_chosen_home(),
+            Some(HomeChoice::One(Uuid::from_u128(2)))
+        );
         assert_eq!(model.take_chosen_home(), None);
 
         // The one that shows is no other one.

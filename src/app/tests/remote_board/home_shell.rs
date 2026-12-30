@@ -1,7 +1,9 @@
 //! The boards of two Homes in one terminal, over the real loop, server, client and transport.
 
+mod all;
+
 use super::*;
-use crate::app::home_shell::{HomeShell, Opening};
+use crate::app::home_shell::{AddsFrom, HomeShell, Opening};
 use crate::cli::home::link::{Dial, Dialed, News};
 use crate::cli::home::route::{boards, ALL};
 use crate::cli::home::Failure;
@@ -129,7 +131,17 @@ impl Both {
         let area = Rect::new(0, 0, 100, 30);
         let backend = NoCursorReplyBackend(TestBackend::new(area.width, area.height));
         Shell {
-            shell: HomeShell::new(opening.collect(), found.first, &opened_by(OWNER), area),
+            shell: HomeShell::new(
+                opening.collect(),
+                found.first,
+                found.is_all,
+                &opened_by(OWNER),
+                area,
+            )
+            .adding_from(AddsFrom {
+                root: self.root(),
+                launch,
+            }),
             terminal: Terminal::new(backend).expect("terminal"),
             input: enable_terminal_input_on(Vec::new(), false).expect("input"),
             events: Script::default(),
@@ -237,7 +249,10 @@ impl Shell {
         self.press(KeyCode::Char('H'));
         self.write(name);
         self.press(KeyCode::Enter);
-        assert_eq!(self.shell.shown(), name, "{}", self.screen());
+        assert_eq!(self.shell.shows_all(), name == ALL, "{}", self.screen());
+        if name != ALL {
+            assert_eq!(self.shell.shown(), name, "{}", self.screen());
+        }
     }
 
     fn switcher(&mut self) -> String {
@@ -962,9 +977,20 @@ fn a_home_hears_of_no_directory_that_is_not_its_own() {
     // One that nobody has is told to nobody, also not to the one that shows.
     for flag in [None, Some(ALL)] {
         let mut here = both.open(flag, Some(&nobodys));
-        here.shows("is not told of this directory; this is the desk");
+        assert!(here.shell.shows_all());
         for name in ["work", "personal"] {
-            here.go_to_if_elsewhere(name);
+            // Nobody but a person says whose the new task is.
+            here.press(KeyCode::Char('+'));
+            here.shows("add to");
+            here.write(name);
+            here.press(KeyCode::Enter);
+            here.shows(&format!("{name} · desk"));
+            here.write("somewhere");
+            here.press(KeyCode::Enter);
+        }
+        for name in ["work", "personal"] {
+            here.go_to(name);
+            here.shows("is not told of this directory; this is the desk");
             add(&mut here, "somewhere");
         }
     }
@@ -986,7 +1012,7 @@ fn a_home_hears_of_no_directory_that_is_not_its_own() {
 
 impl Shell {
     fn go_to_if_elsewhere(&mut self, name: &str) {
-        if self.shell.shown() != name {
+        if self.shell.shows_all() || self.shell.shown() != name {
             self.go_to(name);
         }
     }
@@ -1128,6 +1154,12 @@ fn the_home_in_the_header_is_clicked_and_shows_once_at_every_width() {
 /// A change that Home did not take, for a card.
 fn trouble() -> SyncTrouble {
     SyncTrouble {
+        slot: uuid::Uuid::nil(),
+        link: crate::spool::Link {
+            home_id: EnvId::parse("home-664a1c4a").expect("an id"),
+            board_generation: uuid::Uuid::nil(),
+            device_id: uuid::Uuid::nil(),
+        },
         seq: 5,
         home: "work".into(),
         is_conflict: false,

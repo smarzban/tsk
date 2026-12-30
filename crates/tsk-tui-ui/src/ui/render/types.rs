@@ -425,6 +425,10 @@ pub struct QueueFrameModel<'a> {
 pub struct AllFrame<'a> {
     pub homes: Vec<HomeFrame<'a>>,
     pub queue: &'a AllQueue,
+    /// The Home with the cursor.
+    pub own: Uuid,
+    /// How the Homes are doing that are not as usual, as it goes behind what else the status row says.
+    pub standing: String,
 }
 
 /// One Home of [`AllFrame`].

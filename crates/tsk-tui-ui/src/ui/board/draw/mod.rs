@@ -23,7 +23,8 @@ use crate::ui::tier;
 
 use super::commands::CommandSurface;
 use super::model::{
-    project_option_label, BoardForm, BoardInputMode, BoardModel, PickerTab, ProjectsView,
+    project_option_label, AllHome, AllView, BoardForm, BoardInputMode, BoardModel, PickerTab,
+    ProjectsView,
 };
 
 use self::cards_vm::{
@@ -296,6 +297,11 @@ impl OverlayPayloads {
                 }
                 TaskScope::Global => "desk".to_string(),
             };
+            // On the list of all Homes it says whose that is.
+            let destination = match model.home_name().filter(|_| model.is_on_all()) {
+                Some(home) => format!("{home} · {destination}"),
+                None => destination,
+            };
             let destination = match model.env_hint(&quick_add.scope, quick_add.env.as_ref()) {
                 Some(env) => format!("{destination} · {env}"),
                 None => destination,
@@ -384,6 +390,7 @@ impl OverlayPayloads {
                 Some(crate::ui::board::ListPickerKind::GroupBy) => "group by",
                 Some(crate::ui::board::ListPickerKind::SortBy) => "sort by",
                 Some(crate::ui::board::ListPickerKind::Home) => "Home",
+                Some(crate::ui::board::ListPickerKind::AddTo) => "add to",
                 _ => "filter",
             };
             return Some(QueueOverlay::ScopeDropdown {
@@ -438,6 +445,53 @@ impl OverlayPayloads {
     }
 }
 
+/// The list of all Homes over `base`, which is the frame of the board with the cursor. That is on no other
+/// one, and what those have marked, folded and called is their own.
+pub(super) fn all_frame<'a>(
+    model: &BoardModel,
+    view: &'a AllView,
+    base: &QueueFrameModel<'a>,
+) -> render::AllFrame<'a> {
+    let own = model.own_slot();
+    let mut nothing_open = base.clone();
+    nothing_open.overlay = QueueOverlay::None;
+    let frame = |home: &'a AllHome| render::HomeFrame {
+        home: home.slot,
+        name: &home.name,
+        owner: home.owner.clone(),
+        frame: match home.slot == own {
+            true => nothing_open.clone(),
+            false => QueueFrameModel {
+                tasks: home.snapshot.tasks(),
+                project_titles: home.snapshot.project_titles(),
+                view: &home.view,
+                projects: &home.view.projects,
+                // None of them.
+                projects_cursor: usize::MAX,
+                project_title_edit: None,
+                title_edit_path: None,
+                selection_id: None,
+                marked_ids: home.marked.clone(),
+                detail_open: None,
+                row_reply: None,
+                folded_groups: home.folded.clone(),
+                env: crate::ui::envs::EnvPaint {
+                    placement: Some(home.snapshot.placement()),
+                    links: home.links.clone(),
+                    picked: None,
+                },
+                ..nothing_open.clone()
+            },
+        },
+    };
+    render::AllFrame {
+        homes: view.homes().iter().map(frame).collect(),
+        queue: view.queue(),
+        own,
+        standing: model.homes_standing(),
+    }
+}
+
 fn draw_board_impl(frame: &mut Frame, model: &BoardModel) -> render::QueueHitMap {
     let hits = draw_board_hits(frame, model);
     // Renderer-recorded horizon for the help card, like the list's max scroll: the reducer
@@ -485,7 +539,7 @@ fn draw_board_hits(frame: &mut Frame, model: &BoardModel) -> render::QueueHitMap
             _ => QueueOverlay::None,
         },
     };
-    let frame_model = QueueFrameModel {
+    let mut frame_model = QueueFrameModel {
         all: None,
         tasks: model.snapshot.tasks(),
         project_titles: model.snapshot.project_titles(),
@@ -531,6 +585,9 @@ fn draw_board_hits(frame: &mut Frame, model: &BoardModel) -> render::QueueHitMap
         folded_groups: model.layout().folded.clone(),
         env: model.env_paint(),
     };
+    let all = model.all_view();
+    let all = all.map(|view| all_frame(model, view, &frame_model));
+    frame_model.all = all.as_ref();
     let (hits, painted_list_scroll) = render::draw_queue_frame(frame, &frame_model, &geo, area);
     if let Some((scroll, max_scroll)) = painted_list_scroll {
         model.list_scroll.set(scroll);

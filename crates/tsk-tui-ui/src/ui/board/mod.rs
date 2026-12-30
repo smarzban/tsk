@@ -35,14 +35,14 @@ pub use draw::{board_hit_map, board_verb_items, draw_board};
 pub use launch_card::{LaunchChoice, LaunchPrompt};
 pub(crate) use model::RUNS_ON;
 pub use model::{
-    nothing_to_dispatch, project_option_label, BoardInputMode, BoardLayout, BoardModel, BoardTab,
-    BulkCleanup, BulkDispatchRun, CleanupCheck, CleanupCheckFor, CleanupPr, CleanupPrompt,
-    CleanupRow, CleanupRowState, CleanupRun, CleanupRunRow, ConvergedLine, DispatchPrompt,
-    FilterTab, HomeEntry, HomeStatus, Inspection, IntentOutcome, LandedInspections, ListPickerKind,
-    MergedPr, PendingLaunch, PickerTab, ProjectScopeOption, ProjectsView, RelaunchPrompt, ReplyRun,
-    ReviewLaunchRun, SaveResolution, SharedBulkDispatch, SharedReviewLaunch, SingleDispatch,
-    StartAnywayPrompt, WorkspaceCloseRun, BOARD_TITLE, CLEANUP_BUSY, FINISHING_CLEANUP,
-    REFRESHING_BRANCHES,
+    nothing_to_dispatch, project_option_label, AllFolds, AllHome, AllView, BoardInputMode,
+    BoardLayout, BoardModel, BoardTab, BulkCleanup, BulkDispatchRun, CleanupCheck, CleanupCheckFor,
+    CleanupPr, CleanupPrompt, CleanupRow, CleanupRowState, CleanupRun, CleanupRunRow,
+    ConvergedLine, DispatchPrompt, FilterTab, HomeChoice, HomeEntry, HomeStatus, Inspection,
+    IntentOutcome, LandedInspections, Lens, ListPickerKind, MergedPr, PendingLaunch, PickerTab,
+    ProjectScopeOption, ProjectsView, RelaunchPrompt, ReplyRun, ReviewLaunchRun, Said,
+    SaveResolution, SharedBulkDispatch, SharedReviewLaunch, SingleDispatch, StartAnywayPrompt,
+    WorkspaceCloseRun, BOARD_TITLE, CLEANUP_BUSY, FINISHING_CLEANUP, REFRESHING_BRANCHES,
 };
 pub use selector::{CardChoice, CardOption, OptionCard, OptionSelector, CARD_ENTER_GUARD};
 pub use sync_card::{SyncChoice, SyncPart, SyncPrompt, SyncTask, SyncTrouble};

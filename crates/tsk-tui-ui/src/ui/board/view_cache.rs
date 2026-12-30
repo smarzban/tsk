@@ -36,6 +36,8 @@ pub(super) struct ViewInputs {
     pub group: GroupBy,
     pub sort: SortBy,
     pub project_sort: ProjectSort,
+    /// The board is one of the list of all Homes, which leaves notices out.
+    pub is_on_all: bool,
 }
 
 /// Borrowed form of [`ViewInputs`], built on every lookup without allocating.
@@ -53,6 +55,8 @@ pub(super) struct ViewInputsRef<'a> {
     pub group: GroupBy,
     pub sort: SortBy,
     pub project_sort: ProjectSort,
+    /// The board is one of the list of all Homes, which leaves notices out.
+    pub is_on_all: bool,
 }
 
 impl ViewInputsRef<'_> {
@@ -69,6 +73,7 @@ impl ViewInputsRef<'_> {
             && self.group == key.group
             && self.sort == key.sort
             && self.project_sort == key.project_sort
+            && self.is_on_all == key.is_on_all
     }
 
     fn to_owned(self) -> ViewInputs {
@@ -85,6 +90,7 @@ impl ViewInputsRef<'_> {
             group: self.group,
             sort: self.sort,
             project_sort: self.project_sort,
+            is_on_all: self.is_on_all,
         }
     }
 }

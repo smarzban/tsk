@@ -143,6 +143,11 @@ pub(in crate::app) fn copy_task_number_with(
     let Some(identifier) = domain.get(id).and_then(|task| task.board_identifier()) else {
         return;
     };
+    // Another Home may have the same number, so from the list of all of them it says whose it is.
+    let identifier = match model.home_name().filter(|_| model.is_on_all()) {
+        Some(home) => format!("{home}:{identifier}"),
+        None => identifier,
+    };
     let message = if copy(&identifier) {
         format!("copy sent: {identifier}")
     } else {

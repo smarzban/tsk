@@ -2,7 +2,7 @@
 //! that is kept here, and what is changed on that is sent later. A Home that says no leaves it to be
 //! read only. No store is ever made on this machine.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -18,10 +18,12 @@ use crate::context::InvocationSnapshot;
 use crate::domain::{DomainState, EnvId, Present, ProvenanceOrigin, TaskScope};
 use crate::homes::{ClientRoot, HomeName, HomeSlot, ResolvedHome};
 use crate::scope::remote_project_key;
+use crate::spool::Link;
 use crate::store::StoreError;
 use crate::text::terminal_text;
 use crate::ui::board::{BoardModel, HomeStatus, SyncPart, SyncTask, SyncTrouble};
 use crate::worker_hub::WorkerWaker;
+use uuid::Uuid;
 
 /// How long an opening board waits for Home.
 pub(in crate::app) const OPEN_PATIENCE: Duration = Duration::from_secs(20);
@@ -43,6 +45,11 @@ pub struct RemoteBoardBackend {
     owner: RefCell<OwnerName>,
     /// What it is called here, where somebody named it.
     named: Option<String>,
+    /// Which of the Homes here it is. Nil for the only one, without a name.
+    slot: Uuid,
+    /// How many changes were saved here that `ctrl+u` takes back, and how many it did take back.
+    undoable: Cell<u64>,
+    undone: Cell<u64>,
     /// The pane it was opened from may be about another Home, as long as this one has no place there.
     of_several: bool,
 }
@@ -199,6 +206,9 @@ impl RemoteBoardBackend {
         place: Option<Launch>,
     ) -> Self {
         let state_dir = state_dir.into();
+        let slot = state_dir.file_name().and_then(|name| name.to_str());
+        let slot = slot.and_then(|name| Uuid::parse_str(name).ok());
+        let slot = slot.unwrap_or_default();
         Self {
             link,
             machine_dir: state_dir.clone(),
@@ -208,6 +218,9 @@ impl RemoteBoardBackend {
             guard: None,
             owner: RefCell::default(),
             named: None,
+            slot,
+            undoable: Cell::new(0),
+            undone: Cell::new(0),
             of_several: false,
         }
     }
@@ -236,6 +249,17 @@ impl RemoteBoardBackend {
             machine_dir,
             ..self
         }
+    }
+
+    /// How many changes were saved here that can be taken back, and how many were. Both only grow.
+    pub(in crate::app) fn undo_counts(&self) -> (u64, u64) {
+        (self.undoable.get(), self.undone.get())
+    }
+
+    /// `first`, which this Home did not take, for the card.
+    fn trouble_of(&self, first: &Waiting, behind: usize) -> Option<SyncTrouble> {
+        let link = self.link.kept_for()?;
+        Some(trouble_of(first, self.slot, link, self.link.name(), behind))
     }
 
     fn read_only(&self, failure: Failure) -> StoreError {
@@ -306,6 +330,7 @@ impl BoardBackend for RemoteBoardBackend {
     }
 
     fn merge_save(&self, state: &mut DomainState) -> Result<Option<String>, StoreError> {
+        let is_undoable = state.last_undo().is_some();
         let mut made = state.made();
         let settled = match &self.place {
             Some(launch) => self.link.settle(&launch.place, &mut made, |own| {
@@ -317,6 +342,9 @@ impl BoardBackend for RemoteBoardBackend {
         let saved = settled.and_then(|()| self.link.save(&made));
         let (copy, note) = saved.map_err(|failure| self.not_taken(failure))?;
         *state = self.read(&copy);
+        if is_undoable {
+            self.undoable.set(self.undoable.get() + 1);
+        }
         Ok(note)
     }
 
@@ -324,6 +352,7 @@ impl BoardBackend for RemoteBoardBackend {
         let undone = self.link.undo();
         let (copy, note) = undone.map_err(|failure| self.not_taken(failure))?;
         *state = self.read(&copy);
+        self.undone.set(self.undone.get() + 1);
         Ok(note)
     }
 
@@ -336,8 +365,8 @@ impl BoardBackend for RemoteBoardBackend {
         let Some((shown, _)) = self.link.to_settle() else {
             return;
         };
-        let now = trouble_of(&shown, self.link.name(), trouble.behind);
-        if now != trouble {
+        let now = self.trouble_of(&shown, trouble.behind);
+        if now.as_ref() != Some(&trouble) {
             self.link
                 .say("it changed meanwhile; look at the conflict again");
             return;
@@ -373,7 +402,7 @@ impl BoardBackend for RemoteBoardBackend {
         model.set_home(self.link.name());
         model.set_home_standing(self.link.standing());
         let trouble = self.link.to_settle();
-        let trouble = trouble.map(|(first, behind)| trouble_of(&first, self.link.name(), behind));
+        let trouble = trouble.and_then(|(first, behind)| self.trouble_of(&first, behind));
         model.set_sync_trouble(trouble);
         if let Some(settled) = self.link.take_settled() {
             model.set_message(terminal_text(&settled));
@@ -402,7 +431,7 @@ fn still_here(waiting: usize) -> String {
 }
 
 /// `first`, which Home did not take, for the card. `behind` it more changes wait.
-fn trouble_of(first: &Waiting, home: &str, behind: usize) -> SyncTrouble {
+fn trouble_of(first: &Waiting, slot: Uuid, link: Link, home: &str, behind: usize) -> SyncTrouble {
     let (is_conflict, why) = match &first.standing {
         Standing::Conflict(why) => (true, why.clone()),
         Standing::Refused(_, why) => (false, why.clone()),
@@ -426,6 +455,8 @@ fn trouble_of(first: &Waiting, home: &str, behind: usize) -> SyncTrouble {
         }
     };
     SyncTrouble {
+        slot,
+        link,
         seq: first.seq,
         home: home.to_string(),
         is_conflict,

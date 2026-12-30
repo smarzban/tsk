@@ -336,6 +336,12 @@ impl HomeLink {
         Some((first, waiting.saturating_sub(1)))
     }
 
+    /// Which Home, board and device what is kept here belongs to.
+    pub fn kept_for(&self) -> Option<crate::spool::Link> {
+        let keeper = self.shared.keeper.as_ref()?;
+        Some(keeper.link().clone())
+    }
+
     /// How many changes wait here to be sent.
     pub fn waiting(&self) -> usize {
         self.shared.keeper.as_ref().map_or(0, Keeper::waiting)
