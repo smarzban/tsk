@@ -8,8 +8,8 @@
 //! existing stricter mode (a file an admin locked to `0400`, a read-only
 //! directory) is left as it is. No permission is claimed on other platforms:
 //! there these helpers compile down to plain create/copy. The one exception is
-//! [`create_owner_only_file`], for a file that holds a secret: on Windows it
-//! gets an access list of its own.
+//! [`create_owner_only_file`] and [`ensure_owner_only_dir`], for what holds a
+//! secret: on Windows those get an access list of their own.
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -60,6 +60,18 @@ pub fn ensure_private_dir(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     tighten_private_dir(path)?;
     Ok(())
+}
+
+/// [`ensure_private_dir`] for a directory that holds secrets: on Windows, too, nobody but this user can
+/// open it, list it or remove what is in it, whatever the one above grants. What is made in there
+/// begins with the same.
+pub fn ensure_owner_only_dir(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        reject_reparse_ancestors(path)?;
+        owner_only::ensure_dir(path)?;
+    }
+    ensure_private_dir(path)
 }
 
 #[cfg(unix)]
@@ -724,6 +736,37 @@ mod windows_tests {
         ensure_private_dir(&link.join("state")).expect_err("junction ancestor must be refused");
 
         assert!(!target.join("state").exists());
+        fs::remove_dir(&link).expect("remove junction");
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    /// What stands where the directory should be is someone's own, and so is who may open it.
+    #[test]
+    fn what_is_no_directory_keeps_its_access_list() {
+        use owner_only::{ensure_dir, who_may_open};
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("tsk-fsperm-list-{}-{seq}", std::process::id()));
+        let (file, target, link) = (root.join("homes"), root.join("target"), root.join("link"));
+        fs::create_dir_all(&target).expect("target");
+        fs::write(&file, "mine").expect("file");
+        junction(&link, &target);
+        let lists = || [&file, &target, &link].map(|path| who_may_open(path).expect("list"));
+        let before = lists();
+        assert!(before.iter().all(|(own_list, ..)| !own_list), "{before:?}");
+
+        for path in [&file, &link] {
+            let error = ensure_dir(path).expect_err("it is no directory of its own");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
+            ensure_owner_only_dir(path).expect_err("nor is it for the caller");
+        }
+
+        assert_eq!(lists(), before);
+        assert_eq!(fs::read(&file).expect("read"), b"mine");
+        // A real one gets a list of its own.
+        ensure_dir(&target).expect("a directory");
+        let (own_list, ..) = who_may_open(&target).expect("list");
+        assert!(own_list);
         fs::remove_dir(&link).expect("remove junction");
         fs::remove_dir_all(root).expect("cleanup");
     }

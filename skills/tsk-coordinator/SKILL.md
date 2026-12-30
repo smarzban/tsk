@@ -6,19 +6,20 @@ version: 1.10.0
 
 # tsk-coordinator: run builders for the user
 
-You plan, brief, gate reviews, live-test, and report. Builders code; a reviewer reviews.
+You plan, brief, gate, live-test, and report. Builders code; a reviewer reviews.
 Project rules win: read `AGENTS.md` or `CLAUDE.md`, `AGENTS.local.md`, `HANDOFF.md`.
 
 The task list is the tsk board when `tsk` is on PATH (the brief lives in the task's notes), else
 the project's tracker, else a **Tasks** section in `HANDOFF.md`. For tsk's commands,
-load the tsk-cli skill or run `tsk guide`.
+load the tsk-cli skill or run `tsk guide`. With several Homes write `work:T12`;
+a plan or `watch` is for one.
 
 ## Workflow
 
 1. **Ask for grants once:** merge, push, machine changes, test files, credentials. Record each;
    never infer one.
 2. **Plan.** One task per unit of work; check its premise against the code. Run tasks in parallel
-   only when their files barely overlap, and tell each builder what the other owns. With tsk, one
+   only if their files barely overlap, and tell each builder what the other owns. With tsk, one
    `tsk add` plan links them by `"ref"`.
 3. **Brief** into the task ([below](#the-brief)). Notes are the user's: ask "append or replace?".
 4. **Start a builder**, one fresh session, worktree and branch per task. With tsk in Herdr or
@@ -54,23 +55,23 @@ A question only the user can answer blocks that task; move on. New bugs become t
 1. An independent reviewer in a fresh session, with named focus areas. Never review your own
    builder's work if a reviewer exists.
 2. Keep security, data loss, wrong public writes, main-path breakage, and anything cheap. Drop
-   rare low-impact races, pure coverage asks, and unused paths. One-line reason each.
+   rare low-impact races, pure coverage asks, and unused paths. Say why, each.
 3. The builder fixes the kept list; the reviewer verifies. At most three passes, then list the
    rest.
 4. Rebase a branch that predates a merge before its review counts.
 
 ## Live test
 
-- Tests, builds, and a builder's word are not proof. Run the real feature on the real system.
-- Cover the main path, key failures, and what must not change. Keep the evidence in the pull
+- Tests, builds, and a builder's word are no proof. Run the real feature on the real system.
+- Cover the main path, failures, and what must not change. Keep the evidence in the pull
   request or task.
-- If end to end cannot run, say what blocks it, and block or leave it unmerged.
+- If that cannot run, say why, and block or leave it unmerged.
 
 ## Unattended runs
 
 Before the user leaves, ask in one batch for access, settings, decisions, limits, and test
-setups, and probe each access once. While away, block on questions, hold anything
-irreversible or outward-facing, and keep `HANDOFF.md` current.
+setups, and probe each access once. While away, block on questions, and hold anything
+irreversible or outward-facing.
 
 ## Talking to the user
 

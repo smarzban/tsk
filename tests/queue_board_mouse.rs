@@ -1906,7 +1906,10 @@ fn delete_notice_undo_control_is_clickable_and_matches_the_keyboard() {
         .expect("no hit region for the painted Undo control");
     let keyboard_intent = map_key(BoardInputMode::Normal, ctrl(KeyCode::Char('u'))).expect("u key");
     assert_eq!(keyboard_intent, BoardIntent::Undo);
-    assert_eq!(click(undo_hit, &model, &hits), Some(BoardIntent::Undo));
+    assert_eq!(
+        click(undo_hit, &model, &hits),
+        Some(BoardIntent::UndoDelete)
+    );
 
     let undo_intent = click(undo_hit, &model, &hits).unwrap();
     apply_intent(&mut domain, &mut model, undo_intent, None).expect("mouse undo");
@@ -1944,7 +1947,10 @@ fn delete_notice_undo_region_survives_a_title_containing_the_literal_undo_contro
     // The region must dispatch Undo when clicked, exactly as the plain-title case does.
     let keyboard_intent = map_key(BoardInputMode::Normal, ctrl(KeyCode::Char('u'))).expect("u key");
     assert_eq!(keyboard_intent, BoardIntent::Undo);
-    assert_eq!(click(undo_hit, &model, &hits), Some(BoardIntent::Undo));
+    assert_eq!(
+        click(undo_hit, &model, &hits),
+        Some(BoardIntent::UndoDelete)
+    );
 
     // A click on the title's own (earlier) occurrence of the literal words must not fire
     // `Undo`: it must resolve through whatever the row actually paints there (the notice

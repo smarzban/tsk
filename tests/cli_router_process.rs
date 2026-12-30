@@ -339,6 +339,7 @@ fn verb_help_needs_no_home() {
         "project",
         "serve",
         "join",
+        "home",
         "sync",
     ] {
         let output = run(&[verb, "--help"]);

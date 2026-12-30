@@ -12,16 +12,16 @@ use graviola::signing::eddsa::{Ed25519SigningKey, Ed25519VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 use crate::agents::write_secret_file;
-use crate::backup::with_lock_file;
+use crate::backup::{with_lock_file, with_lock_file_in};
 use crate::device::Secret;
-use crate::devices::{check_version, read, VERSION};
-use crate::domain::{LaunchManifest, SignedManifest};
+use crate::devices::{check_version, read, read_home, VERSION};
+use crate::domain::{EnvId, LaunchManifest, SignedManifest};
 
 /// The owner's private key.
 pub const OWNER_KEY_FILE: &str = "owner-key.json";
 
 /// Held while a key is made, so that two at once do not make two.
-const OWNER_KEY_LOCK: &str = "owner-key.lock";
+pub(crate) const OWNER_KEY_LOCK: &str = "owner-key.lock";
 
 /// Keeps a signature of this from passing as one of anything else.
 const PURPOSE: &[u8] = b"tsk launch manifest\n";
@@ -91,18 +91,43 @@ impl OwnerKey {
     /// The key in `state_dir`, made now when there is none.
     pub fn read_or_make(state_dir: &Path) -> io::Result<Self> {
         with_lock_file(state_dir, OWNER_KEY_LOCK, true, || {
-            if let Some(key) = Self::read(state_dir)? {
-                return Ok(key);
-            }
-            check_cpu()?;
-            let key = Ed25519SigningKey::generate().map_err(crypto)?;
-            let mut content = serde_json::to_string_pretty(&KeyFile {
-                version: VERSION,
-                seed: Secret::new(key.as_seed()),
-            })?;
-            content.push('\n');
-            write_secret_file(state_dir, OWNER_KEY_FILE, &content)?;
-            Ok(Self(key))
+            // The key moved with its Home, when the Homes got names meanwhile: another one here would
+            // be nobody's.
+            read_home(state_dir)?;
+            Self::read_or_make_here(state_dir)
+        })
+    }
+
+    fn read_or_make_here(state_dir: &Path) -> io::Result<Self> {
+        if let Some(key) = Self::read(state_dir)? {
+            return Ok(key);
+        }
+        check_cpu()?;
+        let key = Ed25519SigningKey::generate().map_err(crypto)?;
+        let mut content = serde_json::to_string_pretty(&KeyFile {
+            version: VERSION,
+            seed: Secret::new(key.as_seed()),
+        })?;
+        content.push('\n');
+        write_secret_file(state_dir, OWNER_KEY_FILE, &content)?;
+        Ok(Self(key))
+    }
+
+    /// The key for the board of `home`, whose files are in `home_dir`. Fails once that Home is not there
+    /// any more: a key of an earlier one signs nothing for it.
+    pub fn read_of(home_dir: &Path, home: &EnvId) -> io::Result<Option<Self>> {
+        check_is_there(home_dir, home)?;
+        Self::read(home_dir)
+    }
+
+    /// [`Self::read_of`], made now when there is none. Where that Home was forgotten meanwhile, neither
+    /// a key nor its directory is made again.
+    pub fn read_or_make_of(home_dir: &Path, home: &EnvId) -> io::Result<Self> {
+        check_is_there(home_dir, home)?;
+        with_lock_file_in(home_dir, OWNER_KEY_LOCK, || {
+            // Whoever forgets it has this lock too.
+            check_is_there(home_dir, home)?;
+            Self::read_or_make_here(home_dir)
         })
     }
 
@@ -116,6 +141,15 @@ impl OwnerKey {
             signature: hex(&self.0.sign(&message(&manifest))),
             manifest,
         }
+    }
+}
+
+fn check_is_there(home_dir: &Path, home: &EnvId) -> io::Result<()> {
+    match read_home(home_dir)? {
+        Some(kept) if kept.home_id == *home => Ok(()),
+        _ => Err(io::Error::other(
+            "this machine left that Home meanwhile, and has no key for it",
+        )),
     }
 }
 

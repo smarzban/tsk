@@ -349,6 +349,15 @@ fn unique_tmp_path(dir: &Path) -> PathBuf {
     ))
 }
 
+/// Whether `name` is one that [`unique_tmp_path`] gives: the prefix and three numbers. Whatever else
+/// begins like that is someone's own.
+pub(crate) fn is_temp_name(name: &str) -> bool {
+    let numbers = name.strip_prefix(CONFIG_TEMP_PREFIX);
+    let is_number = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    numbers
+        .is_some_and(|numbers| numbers.split('.').count() == 3 && numbers.split('.').all(is_number))
+}
+
 /// `<state_dir>/config.toml`'s text, `None` when the file does not exist.
 pub(crate) fn read_config(state_dir: &Path) -> io::Result<Option<String>> {
     match fs::read_to_string(state_dir.join(CONFIG_FILE)) {
@@ -366,12 +375,16 @@ pub(crate) fn write_config(state_dir: &Path, content: &str) -> io::Result<()> {
 /// Replace `<state_dir>/<name>` with `content`: a private, synced temp file renamed over the
 /// target, so a reader sees the old file or the new one, never a torn one.
 pub fn write_state_file(state_dir: &Path, name: &str, content: &str) -> io::Result<()> {
-    replace_state_file(state_dir, name, content, create_private_temp)
+    replace_state_file(state_dir, name, content.as_bytes(), create_private_temp)
 }
 
 /// [`write_state_file`] for a file that holds a secret. No other user can open it, on Windows
 /// either, and at no moment.
 pub(crate) fn write_secret_file(state_dir: &Path, name: &str, content: &str) -> io::Result<()> {
+    write_secret_bytes(state_dir, name, content.as_bytes())
+}
+
+pub(crate) fn write_secret_bytes(state_dir: &Path, name: &str, content: &[u8]) -> io::Result<()> {
     let create = crate::fsperm::create_owner_only_file;
     replace_state_file(state_dir, name, content, create)
 }
@@ -379,14 +392,14 @@ pub(crate) fn write_secret_file(state_dir: &Path, name: &str, content: &str) -> 
 fn replace_state_file(
     state_dir: &Path,
     name: &str,
-    content: &str,
+    content: &[u8],
     create: fn(&Path) -> io::Result<fs::File>,
 ) -> io::Result<()> {
     crate::fsperm::ensure_private_dir(state_dir)?;
     let tmp = unique_tmp_path(state_dir);
     let result = (|| -> io::Result<()> {
         let mut temp_file = create(&tmp)?;
-        temp_file.write_all(content.as_bytes())?;
+        temp_file.write_all(content)?;
         crate::fsperm::sync_file(&temp_file)?;
         drop(temp_file);
         crate::fsperm::replace_file(&tmp, &state_dir.join(name))?;

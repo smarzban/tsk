@@ -112,15 +112,20 @@ pub fn tick_drag_autoscroll(
     }
 }
 
-/// Copy a visible task identifier without changing selection, page state, or persistence.
-pub(in crate::app) fn copy_task_number(
-    domain: &DomainState,
-    model: &mut BoardModel,
-    id: uuid::Uuid,
-) {
-    copy_task_number_with(domain, model, id, copy_to_clipboard);
+/// Copy all that was typed on a board that closed. The card stays: a terminal never says whether it
+/// took a copy.
+pub(in crate::app) fn copy_typed_text(model: &mut BoardModel) {
+    let Some(card) = model.typed_card() else {
+        return;
+    };
+    let message = match copy_to_clipboard(&card.text.plain()) {
+        true => "copy sent",
+        false => "copy failed",
+    };
+    model.set_ephemeral_message(message.to_string(), Duration::from_secs(2));
 }
 
+/// Copy a visible task identifier without changing selection, page state, or persistence.
 pub(in crate::app) fn copy_task_number_with(
     domain: &DomainState,
     model: &mut BoardModel,
@@ -129,6 +134,11 @@ pub(in crate::app) fn copy_task_number_with(
 ) {
     let Some(identifier) = domain.get(id).and_then(|task| task.board_identifier()) else {
         return;
+    };
+    // Another Home may have the same number, so from the list of all of them it says whose it is.
+    let identifier = match model.home_name().filter(|_| model.is_on_all()) {
+        Some(home) => format!("{home}:{identifier}"),
+        None => identifier,
     };
     let message = if copy(&identifier) {
         format!("copy sent: {identifier}")

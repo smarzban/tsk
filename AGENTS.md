@@ -70,15 +70,15 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | Path | What |
 | --- | --- |
 | `src/main.rs`, `src/lib.rs` | `tsk` binary entry (enables background backups & release checks); facade re-exports |
-| `src/app/` | application orchestration split by concern: `backend/` (where a session's board is), `bootstrap`, `cleanup/`, `dispatch_flow/`, `orchestrator`, `persistence`, `routing/`, `runtime`, `selection_drag`, `session` (board loop), `terminal` |
+| `src/app/` | application orchestration split by concern: `backend/` (where a session's board is), `bootstrap`, `cleanup/`, `dispatch_flow/`, `home_picker` (which Home a quick capture is for), `home_shell` (the boards of several Homes in one terminal, with the list of all of them in `home_shell/all.rs` and who each intent is for in `home_shell/intents.rs`), `orchestrator`, `persistence`, `routing/`, `runtime`, `selection_drag`, `session` (board loop), `terminal` |
 | `src/board_pane.rs` | board pane lookup, and the installed plugin's launchers (`tsk --open-board`, `tsk --open-capture`) |
 | `src/open.rs` | the shell-free system opener for artifacts, behind the `Opener` seam in `SessionEnv` so tests never launch a browser |
 | `src/guides.rs`, `src/announcements.rs`, `src/announcements/catalog.toml` | seeded notice tasks (kept in root so only full board open seeds them, and `parity-pty-smoke.py` reads them directly) |
-| `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `approval` (what the owner signs), `artifact`, `block`, `due`, `env`, `events`, `handle`, `index`, `made`, `origin`, `project`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `device` (a paired device's role, and the secret type that never shows), `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
-| `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `repository` (a worktree's main checkout, and `origin`), `delivery`, `devices` (Home's `devices.json` and `pairing.json`, a device's `home.json`), `signing` (the owner's key), `runner` (what a machine that runs agents keeps, and the doors on Home), `backup/`, `agents` (`config.toml` profiles), `spool` (a device's `mirror.json`, `outbox.jsonl`, `aliases.json`, `refusal.json` and `retry.json`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
+| `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `approval` (what the owner signs), `artifact`, `block`, `due`, `env`, `events`, `handle`, `index`, `made`, `origin`, `project`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `device` (a paired device's role, and the secret type that never shows), `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `placement` (which machine each task and project is on), `queue` |
+| `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `repository` (a worktree's main checkout, and `origin`), `delivery`, `devices` (Home's `devices.json` and `pairing.json`, a device's `home.json`), `homes` (a device's named Homes: which there are, which one a command is for, and every change to that), `signing` (the owner's key), `runner` (what a machine that runs agents keeps, and the doors on Home), `backup/`, `agents` (`config.toml` profiles), `spool` (a device's `mirror.json`, `outbox.jsonl`, `aliases.json`, `refusal.json` and `retry.json`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
 | `crates/tsk-transport/src/` | the link to tsk on another machine: `frame` (JSON lines), `message` (hello, requests), `connection` (both ways at once, `heartbeat`), `child`, `ssh` (the one command line), `auth` (a device and its Home prove themselves), `upgrade/` (the link over HTTPS: `dial`, `listen`, `tls`, `head`) |
 | `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, `claim`, launch, `record`, launcher, naming, cleanup, `diff`, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`, `exec/` for the machine an operation runs on, with the runner in `exec/server.rs` and the way to it in `exec/door.rs`), `git_base` |
-| `crates/tsk-cli/src/` | `cli/` (headless verbs, `context` for who runs one and where, `serve/` and `join` for paired devices, with `serve/rpc/` for what each role may ask, change and see and `serve/runner.rs` for a runner that is connected, `runner` and `approve` for agents on other machines, `home/` for the verbs on a device that has joined, with and without a link (`offline`), `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
+| `crates/tsk-cli/src/` | `cli/` (headless verbs, `context` for who runs one and where, `serve/` and `join` for paired devices, with `serve/rpc/` for what each role may ask, change and see and `serve/runner.rs` for a runner that is connected, `runner` and `approve` for agents on other machines, `home/` for the verbs on a device that has joined, with and without a link (`offline`), `home/route.rs` and `home/words.rs` for which Home a command is for, `home/everywhere.rs` for `--all-homes`, `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
 | `crates/tsk-tui-ui/src/` | `ui/` (`input/`, `mouse`, `render/`, `edit` re-exporting `tsk_domain::wrap`, `markdown`, `tier`, `board/` with `model/`, `apply/`, `draw/`, cards, commands, selector), `capture`, `linked_branches` (branches of joined machines), `save_recovery` |
 | `scripts/open-board.sh`, `scripts/open-capture.sh`, `scripts/*.ps1` | Herdr launchers for a source checkout's `herdr plugin link .`; `tsk setup herdr` registers the native flags instead |
 | `scripts/release.py`, `.github/workflows/release.yml`, `packaging/` | native packaging |
@@ -122,6 +122,9 @@ CI runs the same checks and is the gate that matters ([CI](#ci) has the split).
 - Toolchain is pinned in `rust-toolchain.toml` and matched by CI (`rustfmt` + `clippy`
   on ubuntu). `clippy::if_same_then_else` fails the bar: merge the conditions.
 - Temp state dirs need a per-binary atomic counter, not just `SystemTime::now()`.
+- `tests/multi_home_isolation.rs` is the proof that nothing of one Home reaches another. A new way
+  to act on a Home gets a case there that ends with `Isles::sealed`, and a new place where a Home
+  keeps something is one more that `leaks` looks at.
 - Golden fixtures only regenerate (command above); never hand-edit the `.txt` files.
 - Packaging tests: set `TSK_TEST_BINARY` to a built binary to include the installer and
   setup PTY smoke. Installer tests must isolate `HOME` and `ZDOTDIR`, never touch the
@@ -372,8 +375,8 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   connection, and never blocks a caller past its timeout.
 - A verb reads who runs it, from where and on which board from its `InvocationContext`, never
   from the process.
-- `home.json` in the state directory is what makes a machine a joined device. With it no command and
-  no board opens a store here, not even an empty one (`cli::home::joined` is asked first), and one
+- `home.json` or anything kept in `homes/` is what makes a machine a joined device. With it no command and
+  no board opens a store here, not even an empty one (`cli::home::resolve` is asked first), and one
   that cannot be read is an error. `backup`, `clean`, `diff`, `dispatch`, `restore`, `trash` and
   `list --deleted` refuse there.
 - A verb on a device is the verb of Home on a copy (`HomeSession`). `Made` is what it changed and
@@ -394,6 +397,126 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   seen on (`board_version`), which Home compares under the lock. One that is there is not sent.
 - An undo entry of a title or of a name on the assignee picker has a `nonce`: without a revision, the
   same thing undone and done again would be the same entry to whoever saw the first.
+- A named Home has a directory of its own (`homes/<slot>/`), laid out like the state directory of a device
+  with one Home. `HomeSession`, `HomeLink`, `Keeper` and `OwnerKey` get that directory and know of no
+  other. `config.toml` and `update.json` stay in the state directory (`BoardBackend::machine_dir`), and
+  neither names a Home: `config.toml` is pushed by backups.
+- With named Homes, `home.json` in the state directory is a list with version 2, which an older tsk
+  refuses. `read_home` fails there and never gives `None`: whoever began before would open a board.
+- `ClientRoot::resolve` refuses rather than guess, and a `TSK_HOME` that names none never falls back to a
+  board here.
+- Which Home a command, a board or a quick capture is for is found by `home/route.rs` alone, before anything
+  is asked, sent or run. It reads the list of Homes and the kept copies, without a lock
+  (`spool::read_mirror`). Never open a session to find it: that sends what waits, and tells a Home that has
+  nothing to do with the command.
+- A repository that no Home has goes to none, also not to the default Home: a new task would tell that one
+  where the repository is and what it is a clone of. A copy that cannot be read stops the guess. Nor does
+  the default one hear of a task for a project by a name that is not on its board.
+- How a board knows a place is a `Claim`: `Here` for that very checkout, `Origin` for a project with the same
+  address. `Here` wins the choice of a Home. And it alone lets a Home be told of a place that another one
+  has: anyone may have a project with that address, and it says nothing of a checkout of somebody else.
+- A Home is never told of a directory that another one has (`Others::objection`). `Routed::launch` is then
+  `None`, for the board and quick capture too. A session gets its place from there, never from the process.
+  Only a relative path that a person typed, and `project link` without one, go by the directory of the process.
+  Only a person who names both, the directory and the Home, has it told (`check_out`). `check_told` refuses
+  before the first dial, for directories, files and every project of a plan. The name of a file tells of every
+  directory above it, so `Launch::around` goes on above a repository.
+- What a plan is about is read from the items that `add::sound_items` leaves, by the rules of `run_plan`
+  itself. It takes a task of any Home for one: were it stricter than the run, a directory would pass unseen.
+- The kept copy of a Home may be older than its checkout. `Routed::hear` looks again on the board that came,
+  for a command, a quick capture and a board alike.
+- With several Homes and no `TSK_HOME`, one terminal has a seat for each (`HomeShell`). A seat is a whole `BoardSession`:
+  its own link, state, model, watch and save recovery. Two states are never merged, and nothing goes from
+  one seat to another but the size of the terminal.
+- The owner's name is one value for each thread. Whatever reads or paints a board on a device goes through
+  `BoardSession::scoped` or `as_owner_of`, with the name of its own Home. Never call `set_owner_name` there: a seat
+  behind the one that shows would rename the owner on it.
+- Which seat shows first says nothing of who hears of the directory (`route::boards`). A seat has it only with a claim
+  of its own, or when `--home` or the directory itself led to it. In a repository that no Home has, the list of all Homes
+  shows, and all of them are at their desk.
+- The list of all Homes (`AllView`) is made of each seat's own `QueueView` and never of a merged state. A seat makes its
+  rows under its own name and places (`Seat::with`): rows are kept, so one that is made outside of that stays wrong.
+- A row, a click, a mark, a fold and a project there are a slot and an id. Two Homes may have the same id, number, title
+  and conflict number, as a restored copy of a board has. Never look one up by its id alone.
+- One seat has the cursor of that list, and does what is asked with its own session. `intents::on_list` says who each
+  intent is for, without a `_`: a new one is decided on there. How the list is looked at (`Lens`) is all that goes from it
+  to the others. Each seat has two views, for the list and for its own board, and they never share a selection. It is
+  kept as a board closes (`Seat::lens`) and while the board of one Home shows (`AllHomes::lens`), and is never for the latter.
+  What the list led to is one Home's: a kept one is of the tab that it was on, never of one project (`Lens::on_the_list`).
+- A verb there is for the task that was seen, or for none (`NO_LONGER_HERE`). What comes to its place may be another Home's:
+  a click compares what was under it as the button went down, and a save what the store has by then.
+- Marks are in one Home. Each way to mark asks `other_marks`, and a verb looks again (`marked_at`).
+- `ctrl+u` on the list takes back the very entry that this terminal made last (`AllHomes::done`: a slot and the name that
+  Home gave the entry), never what that Home has last by then. `undo_target` alone says what it is for, for the key and
+  the palette. An entry that nobody can tell from another terminal's is kept without a name, and refuses. So is one of a
+  change that was sent twice, or whose board is a later one than Home made of it: by then the new entry may be of whoever
+  did the same again. One of no task (a title, a hidden
+  name) is known by its word alone, and only while the board has what it says (`link::own_entry`).
+- No plain `Undo` runs on the list (`UndoElsewhere` in the orchestrator): it is for whatever is the last thing there. The
+  undo of a delete notice names its Home (`UndoDeleteIn`), and the notice goes once that entry does, from every seat, view
+  and project beside the list (`forget_said`).
+- A delete notice is only for the last change of its Home. Whatever is done or taken back there from this terminal takes
+  the others down, also on a view that does not show (`HomeShell::end_notices`), and so does what has no entry to take back
+  (`Past::Changed`: a change that waits, a conflict that was settled). On the list the click looks again (`Done::has_notice`).
+  Two views of a Home never say that of two deletes.
+- On the board of another machine the click is never a plain undo (`BoardIntent::UndoDelete`). `RemoteBoardBackend::undo_delete`
+  names the entry of that delete, as another terminal, or a change that waited, may be the last by then. A refusal for good
+  ends the notice. One that may pass keeps both, so the next click is for the same delete. On a local board it is `ctrl+u`.
+- What may pass keeps that entry, and only what Home refuses for good drops it (`link::ends_an_undo`). One of a closed Home
+  stays the last: an older one, of another Home, is not what a person means then.
+- An archived row is restored by `ctrl+u` only when a person went there (`is_led`; a press is going there), and only while
+  the store still has it archived. The cursor of a deleted row goes on to one that nobody chose.
+- A new task on the list is for the Home that `route::add_to` says, or a person is asked before anything is typed. The
+  default one is never told of, nor gets a task for, a repository that no Home has.
+- A `SyncTrouble` has the slot, the `Link` and the number of its change, and is compared whole: two Homes have a change 5.
+- What one board says on the row of another has the slot of its Home (`say_of`, `Said`, `DeleteNotice::of`). A Home that
+  closes is forgotten on every seat, in both views and under a shorter message (`forget_home`), before anything else is said.
+  A new place for such words belongs there.
+- As a board closes under the list, and as another seat shows, what the mouse began and a key that waits for its frame are let
+  go (`drop_input`): they were for rows that are gone.
+- A project on the list is clicked by `project_row_id` and never by its place, which is another one's after a refresh.
+- A Home without a board to show has a closed seat: an empty model that takes no draft
+  (`BoardModel::set_home_closed`), so its board can take that place at any time.
+- A Home that says no closes its seat at once, whatever is open on it (`Failure::closes_the_board`, for a code that nobody
+  knows too). Only a file, a queue or a length in the way does not. A draft that began empty is kept by itself, to the
+  letter (`BoardModel::typed_text`). A field that the board had filled in goes with the board, edits and all. Never compare
+  the two to keep what was typed: parts of the board's words would stay on the screen and get to the clipboard. A new place for typed text belongs there.
+- A link that was refused stays so until its Home lets the device in, also when nobody answers after that or a store is busy
+  (`Shared::failed`, `Failure::holds_the_board_closed`). Else the kept board would come back with the end of the network, and
+  nobody may have looked in between. Only what a network in between can say ends with it. It is in memory only.
+- An open link that is refused, as it looks or gets the board, is let go: only a new one tells whether the device is let in.
+- The pane that a board was opened from may be about another Home. Its selected text is a title only for a seat with that
+  directory, and for a quick capture, which is of that text.
+- The switcher searches names alone. How a Home is doing changes under the cursor, which stays on its Home.
+- The shell never waits for a Home once it is on the screen. All links open at once, and each has `OPEN_PATIENCE` before its
+  kept copy shows.
+- An open board asks once more before it tells of its directory (`Guard`), and the picker compares the slot
+  and the id of what it showed: names and claims change while they are open.
+- `approve` and `sync resolve` need a Home that somebody named (`Needs::Said`). On a board it is the one whose name
+  the header or the page shows, the palette and the answer say it too, and it signs with the key in that seat's `home_dir`. Each Home has its own
+  `owner-key.json`, and the text that is signed begins with the Home and its id: the digest of one is
+  never that of another.
+- `--all-homes` runs one session for each Home, and none is told of another or of where the command was
+  given. One that failed is an error in the answer, never an empty list.
+- A plan is read once, before its Home is looked for: its projects say which that is, and whoever pipes it may
+  take their time. It is refused whole when it is for two Homes.
+- Every change to the Homes goes through `ClientRoot::locked`. It writes `homes/pending.json` first, and
+  replaces `home.json` in one step. That file alone says which Homes there are: `settle` finishes or takes
+  back what was noted by it. Without the note nothing of a Home is ever removed. With it a slot goes only
+  when it was never listed, or once its own `home.json` is gone or the list leaves it out. Nothing goes
+  while `home.json` is of a newer tsk, nor for a note that the list contradicts.
+- A Home that goes (`forget`, or `--replace` by another one) loses its `home.json` first, while its send,
+  spool and key locks are held. Whoever waits for those then finds no Home, and keeps nothing there that
+  would be deleted. For the same reason `OwnerKey::read_or_make_of` never makes the directory again.
+- Another Home by the same name gets a new `homes/<slot>/`, also when nobody can read which Home it was. In
+  the old one it would sign with the key of the one before.
+- The entries of `homes/` are synced before `home.json` lists a slot. On Windows `homes/` and each slot
+  have an access list of their own (`fsperm::ensure_owner_only_dir`).
+- Giving the unnamed Home a name copies its files under the send, spool and key locks, so a change is
+  in the copy or is refused, never in an outbox that nobody reads.
+- `TaskStore` makes no `tsk.json` on a joined machine, under the lock that `tsk join` holds as it writes
+  `home.json`. Of a machine with named Homes `backup::run` pushes nothing.
+- A machine with `runner.json` has one Home, without a name: its approvals and dispatches are of that one.
 - `tsk join` writes `home.json` under the store's lock and only while there is no `tsk.json`
   (`TaskStore::while_there_is_no_board`): the code may take minutes to type.
 - Whoever only ran out of time waiting for a board on its way never ends the link (`Shared::fetch`).

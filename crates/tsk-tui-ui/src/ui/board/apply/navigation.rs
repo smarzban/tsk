@@ -150,6 +150,17 @@ pub(super) fn apply_list_navigation(
             }
             Ok(ArmResult::Handled(IntentOutcome::None))
         }
+        BoardIntent::GoToRow(id) => {
+            if let Some(index) = model.visible_ids().position(id) {
+                model.select_index(index);
+            }
+            Ok(ArmResult::Handled(IntentOutcome::None))
+        }
+        // Whoever has the boards of all Homes answers these. On one board they mean nothing.
+        BoardIntent::PressHomeRow(..)
+        | BoardIntent::PressHomeProject(..)
+        | BoardIntent::UndoDeleteIn(_)
+        | BoardIntent::OpenSyncCardOf(_) => Ok(ArmResult::Handled(IntentOutcome::None)),
         BoardIntent::ListScrollTo(offset) => {
             if model.focused_surface() != FocusedSurface::Board {
                 return Ok(ArmResult::Handled(IntentOutcome::None));

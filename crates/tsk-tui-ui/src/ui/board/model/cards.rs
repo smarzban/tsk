@@ -12,6 +12,7 @@ use super::super::cleanup_card::CleanupChoice;
 use super::super::dispatch_card::DispatchChoice;
 use super::super::selector::{CardCursor, OptionCard, OptionSelector};
 use super::super::sync_card::{SyncChoice, SyncPrompt, SyncTrouble};
+use super::super::typed_card::{TypedCard, TypedText};
 use super::*;
 
 /// One dispatched task on a cleanup card, captured before the modal opens.
@@ -703,6 +704,7 @@ impl BoardModel {
             Some(ActiveModal::Dispatch(prompt)) => (&mut prompt.scroll, &mut prompt.follow),
             Some(ActiveModal::LaunchCard(prompt)) => (&mut prompt.scroll, &mut prompt.follow),
             Some(ActiveModal::Sync(prompt)) => (&mut prompt.scroll, &mut prompt.follow),
+            Some(ActiveModal::Typed(card)) => (&mut card.scroll, &mut false),
             _ => return,
         };
         // A page key takes over from the painter's scroll to the `▸` option.
@@ -867,6 +869,33 @@ impl BoardModel {
                 self.ui.modal = other;
                 None
             }
+        }
+    }
+
+    /// Keep `text`, which was typed on the board that closed here, on a card of its own. Nothing is
+    /// shown where nothing was typed.
+    pub fn keep_typed_text(&mut self, text: TypedText) {
+        if text.is_empty() {
+            return;
+        }
+        self.cleanup_max_scroll.set(usize::MAX);
+        self.cleanup_layout.take();
+        self.ui.modal = Some(ActiveModal::Typed(TypedCard { text, scroll: 0 }));
+    }
+
+    /// The card of what was typed on a board that closed, while it is up.
+    pub fn typed_card(&self) -> Option<&TypedCard> {
+        match self.ui.modal.as_ref() {
+            Some(ActiveModal::Typed(card)) => Some(card),
+            _ => None,
+        }
+    }
+
+    /// Discard what was typed on a board that closed.
+    pub fn discard_typed_text(&mut self) {
+        if self.typed_card().is_some() {
+            self.ui.modal = None;
+            self.clear_message();
         }
     }
 

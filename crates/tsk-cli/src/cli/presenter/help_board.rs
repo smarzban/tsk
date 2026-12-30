@@ -1,8 +1,8 @@
 //! Help screens for board, backup, setup, update, capture, and guide commands.
 
 use super::help::{
-    exit_line, group, help, lines, HelpDoc, BACKUP_USAGE, CAPTURE_USAGE, GUIDE_USAGE,
-    PROJECT_USAGE, RESTORE_USAGE, TRASH_USAGE,
+    exit_line, group, help, home_refusals, lines, HelpDoc, BACKUP_USAGE, CAPTURE_USAGE,
+    GUIDE_USAGE, HOME_OPTION, PROJECT_USAGE, RESTORE_USAGE, TRASH_USAGE,
 };
 use crate::cli::CliOutput;
 
@@ -153,7 +153,7 @@ pub fn archive_help(verb: &str) -> CliOutput {
     };
     help(HelpDoc {
         usage: vec![format!(
-            "tsk {verb} <task>... [--json] [--compact] [--state-dir <dir>]"
+            "tsk {verb} <task>... [--json] [--compact] [--home <name>] [--state-dir <dir>]"
         )],
         purpose: purpose.into(),
         groups: vec![
@@ -166,7 +166,10 @@ pub fn archive_help(verb: &str) -> CliOutput {
             ),
             group(
                 "Options",
-                &[("--state-dir <dir>", "use another board store")],
+                &[
+                    HOME_OPTION,
+                    ("--state-dir <dir>", "use another board store"),
+                ],
             ),
             group(
                 "Output",
@@ -181,7 +184,7 @@ pub fn archive_help(verb: &str) -> CliOutput {
             format!("tsk {verb} T12 T205"),
             format!("tsk {antiverb} T12"),
         ],
-        refusals: vec!["unknown-task, soft-deleted-task".into()],
+        refusals: vec!["unknown-task, soft-deleted-task".into(), home_refusals()],
         exit: exit_line(success, Some("unknown or deleted task"), true),
     })
 }
@@ -220,6 +223,7 @@ pub fn project_help() -> CliOutput {
                 "Options",
                 &[
                     ("--clear", "with title: remove the title"),
+                    HOME_OPTION,
                     ("--state-dir <dir>", "use another board store"),
                 ],
             ),
@@ -235,8 +239,7 @@ pub fn project_help() -> CliOutput {
             "project <name> is ambiguous: <paths>".into(),
             "title: unknown-project, title-taken, invalid-title".into(),
             "link: unknown-project, invalid-path, checkout-taken".into(),
-            "add: invalid-path, checkout-taken, title-taken, invalid-title".into(),
-        ],
+            "add: invalid-path, checkout-taken, title-taken, invalid-title".into(), home_refusals()],
         exit: exit_line(
             "project archived, unarchived, titled, linked, or added, or already was",
             Some("no project of that name has tasks, the name is ambiguous, or a value refuses"),
@@ -354,12 +357,12 @@ pub fn update_help() -> CliOutput {
 pub fn capture_help() -> CliOutput {
     help(HelpDoc {
         usage: lines(CAPTURE_USAGE),
-        purpose: "Open quick capture in this terminal. A save or a discard exits.".into(),
+        purpose: "Open quick capture in this terminal. A save or a discard exits. With several Homes it goes to the one that has this directory, or asks which.".into(),
         groups: vec![group(
             "Options",
-            &[("--state-dir <dir>", "use another board store")],
+            &[HOME_OPTION, ("--state-dir <dir>", "use another board store")],
         )],
-        examples: vec!["tsk capture".into()],
+        examples: vec!["tsk capture".into(), "tsk capture --home work".into()],
         refusals: Vec::new(),
         exit: exit_line(
             "saved or discarded",

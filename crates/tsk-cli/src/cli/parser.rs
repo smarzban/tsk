@@ -7,6 +7,7 @@ use uuid::Uuid;
 use super::args::ArgCursor;
 use super::artifacts::ArtifactsAction;
 use super::checks::ChecksAction;
+use super::home::words::HomeWords;
 use super::steps::{StepPlacement, StepsAction};
 use crate::domain::{normalize_thread, thread_refusal_message, CheckState, Handle, HumanStatus};
 
@@ -238,6 +239,8 @@ pub struct FlagProject {
     pub action: Option<ProjectAction>,
     pub state_dir: Option<PathBuf>,
     pub help: bool,
+    /// Which Home it is for, as far as it says.
+    pub homes: HomeWords,
 }
 
 /// Parse `tsk project <action> <name>` arguments, including argv0. Mirrors the
@@ -248,6 +251,7 @@ pub fn parse_flag_project(args: &[String]) -> Result<FlagProject, String> {
     let mut parsed = FlagProject {
         action: None,
         state_dir: None,
+        homes: HomeWords::default(),
         help: false,
     };
     let mut clear = false;
@@ -255,6 +259,9 @@ pub fn parse_flag_project(args: &[String]) -> Result<FlagProject, String> {
     while let Some(flag) = cursor.peek() {
         if let Some(dir) = cursor.take_state_dir()? {
             parsed.state_dir = Some(dir);
+            continue;
+        }
+        if cursor.take_home()? {
             continue;
         }
         match flag {
@@ -330,6 +337,7 @@ pub fn parse_flag_project(args: &[String]) -> Result<FlagProject, String> {
         }
         _ => unreachable!("positionals are capped at three"),
     }
+    parsed.homes = cursor.homes;
     Ok(parsed)
 }
 
@@ -345,6 +353,8 @@ pub struct FlagArchive {
     pub json: bool,
     /// `--compact`: with `--json`, leave out null and empty fields.
     pub compact: bool,
+    /// Which Home it is for, as far as it says.
+    pub homes: HomeWords,
 }
 
 /// Parse `tsk archive <task>` / `tsk unarchive <task>` arguments, including argv0.
@@ -355,6 +365,7 @@ pub fn parse_flag_archive(args: &[String], verb: &str) -> Result<FlagArchive, St
         task: None,
         more: Vec::new(),
         state_dir: None,
+        homes: HomeWords::default(),
         help: false,
         json: false,
         compact: false,
@@ -364,13 +375,16 @@ pub fn parse_flag_archive(args: &[String], verb: &str) -> Result<FlagArchive, St
             parsed.state_dir = Some(dir);
             continue;
         }
+        if cursor.take_home()? {
+            continue;
+        }
         match flag {
             "--json" => parsed.json = true,
             "--compact" => parsed.compact = true,
             "--help" => parsed.help = true,
             flag if flag.starts_with('-') => return Err(format!("unknown {verb} argument {flag}")),
             flag => {
-                let task = parse_task_address(flag)?;
+                let task = cursor.task(flag)?;
                 if parsed.task.is_some() {
                     parsed.more.push(task);
                 } else {
@@ -380,6 +394,7 @@ pub fn parse_flag_archive(args: &[String], verb: &str) -> Result<FlagArchive, St
         }
         cursor.advance();
     }
+    parsed.homes = cursor.homes;
     Ok(parsed)
 }
 
@@ -460,6 +475,8 @@ pub struct FlagStatus {
     pub compact: bool,
     /// Block reason flags, accepted only with `blocked`.
     pub block: BlockFlags,
+    /// Which Home it is for, as far as it says.
+    pub homes: HomeWords,
 }
 
 /// `--why`, `--needs`, `--option` (repeatable) and `--on` for `status <task> blocked`;
@@ -510,6 +527,7 @@ pub fn parse_flag_status(args: &[String]) -> Result<FlagStatus, String> {
         no_dispatch: false,
         force: false,
         state_dir: None,
+        homes: HomeWords::default(),
         help: false,
         json: false,
         compact: false,
@@ -520,6 +538,9 @@ pub fn parse_flag_status(args: &[String]) -> Result<FlagStatus, String> {
         let mut matched_block = false;
         for name in BLOCK_FLAGS {
             if let Some(value) = cursor.take_value_flag(name)? {
+                if name == "--on" {
+                    cursor.note_on(&value);
+                }
                 set_block_flag(&mut parsed.block, name, value)?;
                 matched_block = true;
                 break;
@@ -534,6 +555,9 @@ pub fn parse_flag_status(args: &[String]) -> Result<FlagStatus, String> {
         }
         if let Some(dir) = cursor.take_state_dir()? {
             parsed.state_dir = Some(dir);
+            continue;
+        }
+        if cursor.take_home()? {
             continue;
         }
         match flag {
@@ -561,12 +585,12 @@ pub fn parse_flag_status(args: &[String]) -> Result<FlagStatus, String> {
     match positionals.as_slice() {
         [] => {}
         [task] => {
-            parsed.task = Some(parse_task_address(task)?);
+            parsed.task = Some(cursor.task(task)?);
         }
         [tasks @ .., status] => {
-            parsed.task = Some(parse_task_address(tasks[0])?);
+            parsed.task = Some(cursor.task(tasks[0])?);
             for task in &tasks[1..] {
-                parsed.more.push(parse_task_address(task)?);
+                parsed.more.push(cursor.task(task)?);
             }
             parsed.status = Some(parse_human_status("status", status)?);
         }
@@ -639,6 +663,7 @@ pub fn parse_flag_status(args: &[String]) -> Result<FlagStatus, String> {
             return Err("--artifact requires blocked or review status".into());
         }
     }
+    parsed.homes = cursor.homes;
     Ok(parsed)
 }
 
@@ -692,6 +717,8 @@ pub struct FlagReply {
     pub json: bool,
     /// `--compact`: with `--json`, leave out null and empty fields.
     pub compact: bool,
+    /// Which Home it is for, as far as it says.
+    pub homes: HomeWords,
 }
 
 /// Parse `tsk reply <task> <text>` arguments, including argv0. A text that begins with `-`
@@ -702,6 +729,7 @@ pub fn parse_flag_reply(args: &[String]) -> Result<FlagReply, String> {
         task: None,
         text: None,
         state_dir: None,
+        homes: HomeWords::default(),
         send: false,
         help: false,
         json: false,
@@ -722,6 +750,9 @@ pub fn parse_flag_reply(args: &[String]) -> Result<FlagReply, String> {
             parsed.state_dir = Some(dir);
             continue;
         }
+        if cursor.take_home()? {
+            continue;
+        }
         match arg {
             "--" => literal = true,
             "--help" => parsed.help = true,
@@ -736,9 +767,10 @@ pub fn parse_flag_reply(args: &[String]) -> Result<FlagReply, String> {
         return Ok(parsed);
     }
     if let Some(task) = positionals.first() {
-        parsed.task = Some(parse_task_address(task)?);
+        parsed.task = Some(cursor.task(task)?);
     }
     parsed.text = positionals.get(1).map(|text| text.to_string());
+    parsed.homes = cursor.homes;
     Ok(parsed)
 }
 
@@ -792,6 +824,8 @@ pub struct FlagEdit {
     pub json: bool,
     /// `--compact`: with `--json`, leave out null and empty fields.
     pub compact: bool,
+    /// Which Home it is for, as far as it says.
+    pub homes: HomeWords,
 }
 
 /// Parse one `--assignee` value: a name by the thread rules, with or without a leading `@`.
@@ -841,6 +875,7 @@ pub fn parse_flag_edit(args: &[String]) -> Result<FlagEdit, String> {
         clear_after: false,
         on: None,
         state_dir: None,
+        homes: HomeWords::default(),
         help: false,
         json: false,
         compact: false,
@@ -879,15 +914,19 @@ pub fn parse_flag_edit(args: &[String]) -> Result<FlagEdit, String> {
             continue;
         }
         if let Some(after) = cursor.take_value_flag("--after")? {
-            parsed.after.push(parse_after(&after)?);
+            parsed.after.push(cursor.after(&after)?);
             continue;
         }
         if let Some(on) = cursor.take_value_flag("--on")? {
+            cursor.note_on(&on);
             parsed.on = Some(on);
             continue;
         }
         if let Some(dir) = cursor.take_state_dir()? {
             parsed.state_dir = Some(dir);
+            continue;
+        }
+        if cursor.take_home()? {
             continue;
         }
         match flag {
@@ -902,7 +941,7 @@ pub fn parse_flag_edit(args: &[String]) -> Result<FlagEdit, String> {
             "--help" => parsed.help = true,
             flag if flag.starts_with('-') => return Err(format!("unknown edit argument {flag}")),
             flag => {
-                let task = parse_task_address(flag)?;
+                let task = cursor.task(flag)?;
                 if parsed.task.is_some() {
                     parsed.more.push(task);
                 } else {
@@ -959,6 +998,7 @@ pub fn parse_flag_edit(args: &[String]) -> Result<FlagEdit, String> {
             ));
         }
     }
+    parsed.homes = cursor.homes;
     Ok(parsed)
 }
 
@@ -1069,6 +1109,7 @@ mod tests {
                 no_dispatch: false,
                 force: false,
                 state_dir: Some(std::path::PathBuf::from("/tmp/dir")),
+                homes: super::HomeWords::default(),
                 help: false,
                 json: false,
                 compact: false,
@@ -1264,6 +1305,7 @@ mod tests {
                 clear_after: false,
                 on: None,
                 state_dir: None,
+                homes: super::HomeWords::default(),
                 help: false,
                 json: false,
                 compact: false,
@@ -1781,6 +1823,27 @@ pub struct FlagAdd {
     pub help: bool,
     /// `--compact`: with `--json`, leave out null and empty fields.
     pub compact: bool,
+    /// Which Home it is for, as far as it says.
+    pub homes: HomeWords,
+}
+
+impl FlagAdd {
+    /// The command that gives the same plan. One with a plan takes no other words than these.
+    pub(crate) fn plan_words(&self) -> Vec<String> {
+        let mut words = vec!["tsk".to_string(), "add".into()];
+        let flags = [("--json", self.json), ("--compact", self.compact)];
+        words.extend(
+            flags
+                .iter()
+                .filter(|(_, is_set)| *is_set)
+                .map(|(flag, _)| flag.to_string()),
+        );
+        let dirs = [("--file", &self.file), ("--state-dir", &self.state_dir)];
+        for (flag, dir) in dirs {
+            words.extend(dir.iter().map(|dir| format!("{flag}={}", dir.display())));
+        }
+        words
+    }
 }
 
 /// Parse one `--status` value for a new task: only `open` or `ready`. A start goes through
@@ -1817,6 +1880,7 @@ pub fn parse_flag_add(args: &[String]) -> Result<FlagAdd, String> {
         global: false,
         json: false,
         state_dir: None,
+        homes: HomeWords::default(),
         file: None,
         has_item_flags: false,
         help: false,
@@ -1869,7 +1933,7 @@ pub fn parse_flag_add(args: &[String]) -> Result<FlagAdd, String> {
             continue;
         }
         if let Some(after) = cursor.take_value_flag("--after")? {
-            parsed.after.push(parse_after(&after)?);
+            parsed.after.push(cursor.after(&after)?);
             parsed.has_item_flags = true;
             continue;
         }
@@ -1880,6 +1944,9 @@ pub fn parse_flag_add(args: &[String]) -> Result<FlagAdd, String> {
         }
         if let Some(dir) = cursor.take_state_dir()? {
             parsed.state_dir = Some(dir);
+            continue;
+        }
+        if cursor.take_home()? {
             continue;
         }
         match flag {
@@ -1929,6 +1996,7 @@ pub fn parse_flag_add(args: &[String]) -> Result<FlagAdd, String> {
     if parsed.has_item_flags && parsed.file.is_some() {
         return Err("item flags cannot be used with --file".into());
     }
+    parsed.homes = cursor.homes;
     Ok(parsed)
 }
 
@@ -1944,6 +2012,8 @@ pub struct FlagSteps {
     pub json: bool,
     /// `--compact`: with `--json`, leave out null and empty fields.
     pub compact: bool,
+    /// Which Home it is for, as far as it says.
+    pub homes: HomeWords,
 }
 
 /// Parse `tsk steps` arguments, including argv0 and the `steps` subcommand.
@@ -1957,6 +2027,7 @@ pub fn parse_flag_steps(args: &[String]) -> Result<FlagSteps, String> {
         task: None,
         action: None,
         state_dir: None,
+        homes: HomeWords::default(),
         help: false,
         json: false,
         compact: false,
@@ -2008,6 +2079,9 @@ pub fn parse_flag_steps(args: &[String]) -> Result<FlagSteps, String> {
             parsed.state_dir = Some(dir);
             continue;
         }
+        if cursor.take_home()? {
+            continue;
+        }
         match flag {
             "--" => literal = true,
             "--json" => parsed.json = true,
@@ -2034,7 +2108,7 @@ pub fn parse_flag_steps(args: &[String]) -> Result<FlagSteps, String> {
                 .copied()
                 .map(|positional| format!("unexpected steps argument {positional}"))
         };
-        let task = parse_task_address(positionals[0])?;
+        let task = cursor.task(positionals[0])?;
         let action = positionals[1];
         if let Some((flag, _)) = &placement {
             if !matches!(action, "add" | "move") {
@@ -2126,6 +2200,7 @@ pub fn parse_flag_steps(args: &[String]) -> Result<FlagSteps, String> {
         });
         parsed.task = Some(task);
     }
+    parsed.homes = cursor.homes;
     Ok(parsed)
 }
 
@@ -2140,6 +2215,8 @@ pub struct FlagArtifacts {
     pub json: bool,
     /// `--compact`: with `--json`, leave out null and empty fields.
     pub compact: bool,
+    /// Which Home it is for, as far as it says.
+    pub homes: HomeWords,
 }
 
 /// Parse `tsk artifacts` arguments, including argv0 and the `artifacts` subcommand. A task
@@ -2151,6 +2228,7 @@ pub fn parse_flag_artifacts(args: &[String]) -> Result<FlagArtifacts, String> {
         task: None,
         action: None,
         state_dir: None,
+        homes: HomeWords::default(),
         help: false,
         json: false,
         compact: false,
@@ -2171,6 +2249,9 @@ pub fn parse_flag_artifacts(args: &[String]) -> Result<FlagArtifacts, String> {
         }
         if let Some(dir) = cursor.take_state_dir()? {
             parsed.state_dir = Some(dir);
+            continue;
+        }
+        if cursor.take_home()? {
             continue;
         }
         match arg {
@@ -2196,7 +2277,7 @@ pub fn parse_flag_artifacts(args: &[String]) -> Result<FlagArtifacts, String> {
         return Err("--label only applies to add".into());
     }
     let operand = positionals.get(2).copied();
-    parsed.task = Some(parse_task_address(task)?);
+    parsed.task = Some(cursor.task(task)?);
     parsed.action = Some(match action {
         None => ArtifactsAction::List,
         Some("add") => ArtifactsAction::Add {
@@ -2219,6 +2300,7 @@ pub fn parse_flag_artifacts(args: &[String]) -> Result<FlagArtifacts, String> {
         }
         Some(other) => return Err(format!("unknown artifacts action {other}")),
     });
+    parsed.homes = cursor.homes;
     Ok(parsed)
 }
 
@@ -2233,6 +2315,8 @@ pub struct FlagChecks {
     pub json: bool,
     /// `--compact`: with `--json`, leave out null and empty fields.
     pub compact: bool,
+    /// Which Home it is for, as far as it says.
+    pub homes: HomeWords,
 }
 
 /// Parse `tsk checks` arguments, including argv0 and the `checks` subcommand. Flags may appear
@@ -2244,6 +2328,7 @@ pub fn parse_flag_checks(args: &[String]) -> Result<FlagChecks, String> {
         task: None,
         action: None,
         state_dir: None,
+        homes: HomeWords::default(),
         help: false,
         json: false,
         compact: false,
@@ -2257,6 +2342,9 @@ pub fn parse_flag_checks(args: &[String]) -> Result<FlagChecks, String> {
         }
         if let Some(dir) = cursor.take_state_dir()? {
             parsed.state_dir = Some(dir);
+            continue;
+        }
+        if cursor.take_home()? {
             continue;
         }
         match arg {
@@ -2296,8 +2384,9 @@ pub fn parse_flag_checks(args: &[String]) -> Result<FlagChecks, String> {
             }
             pairs.push((position, state));
         }
-        parsed.task = Some(parse_task_address(task)?);
+        parsed.task = Some(cursor.task(task)?);
         parsed.action = Some(ChecksAction::SetMany(pairs));
+        parsed.homes = cursor.homes;
         return Ok(parsed);
     }
     if let Some(extra) = positionals.get(4) {
@@ -2311,8 +2400,9 @@ pub fn parse_flag_checks(args: &[String]) -> Result<FlagChecks, String> {
         .ok_or_else(|| "check state is required".to_owned())?;
     let position = parse_check_position(position)?;
     let state = parse_check_state(state)?;
-    parsed.task = Some(parse_task_address(task)?);
+    parsed.task = Some(cursor.task(task)?);
     parsed.action = Some(ChecksAction::Set { position, state });
+    parsed.homes = cursor.homes;
     Ok(parsed)
 }
 

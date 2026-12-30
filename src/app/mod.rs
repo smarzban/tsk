@@ -2,12 +2,16 @@
 
 use std::env;
 use std::error::Error;
-use std::path::PathBuf;
+use std::io::{self, IsTerminal};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 pub mod backend;
 mod bootstrap;
 mod cleanup;
 mod dispatch_flow;
+mod home_picker;
+mod home_shell;
 mod orchestrator;
 mod persistence;
 mod routing;
@@ -40,6 +44,12 @@ pub use runtime::{
 pub use selection_drag::{drag_content_area, tick_drag_autoscroll};
 
 // Internal re-exports consumed by `session.rs` and `crate::app::ClosingSummary`.
+use crate::cli::home::place::Launch;
+use crate::cli::home::route::{boards, route, Boards, Needs, Routed, Unrouted, ALL, UNKNOWN};
+use crate::cli::home::words::HomeWords;
+use crate::cli::home::HomeError;
+use crate::cli::router::{board_home, is_board_flag, FlagCapture};
+use crate::homes::{self, ClientRoot};
 use crate::store::default_state_dir;
 use backend::BoardBackend;
 use bootstrap::{hold_board_presence, load_board_inner};
@@ -53,7 +63,7 @@ use routing::{
     board_key_intent, board_paste_intent, board_takes_key, dispatch_board_intent_in,
     BoardDispatchRoute, BoardIntentTarget, RoutedBoardIntent,
 };
-use runtime::{board_background_step, run_board_loop};
+use runtime::{board_background_step, run_board_loop, run_loop};
 use selection_drag::{clamp_position_to_area, copy_drag_selection};
 use terminal::{redraw_on_request, sync_frame_presentation, terminal_area};
 
@@ -81,14 +91,16 @@ pub fn resolve_mode_from<S: AsRef<str>>(
     mode_env: Option<&str>,
     args: impl IntoIterator<Item = S>,
 ) -> AppMode {
+    // Without the program name.
+    let args: Vec<S> = args.into_iter().skip(1).collect();
+    // A Home may be called `capture`.
+    if is_board_flag(&args) {
+        return AppMode::Board;
+    }
     if mode_env.is_some_and(|v| v.eq_ignore_ascii_case("capture")) {
         return AppMode::Capture;
     }
-
-    let mut iter = args.into_iter();
-    // Skip program name when present.
-    let _argv0 = iter.next();
-    for arg in iter {
+    for arg in args {
         if arg.as_ref().eq_ignore_ascii_case("capture") {
             return AppMode::Capture;
         }
@@ -111,24 +123,95 @@ pub fn run(args: impl IntoIterator<Item = impl AsRef<str>>) -> Result<(), Box<dy
         .map(|arg| arg.as_ref().to_owned())
         .collect();
     let quick_capture = resolve_mode(&args) == AppMode::Capture;
-    let state_dir = match quick_capture {
-        // The router already refused any other argument after `capture`.
-        true => {
-            let tail = args.iter().skip_while(|arg| *arg != "capture").skip(1);
-            let chosen = crate::cli::router::capture_state_dir(tail).ok().flatten();
-            chosen.unwrap_or_else(default_state_dir)
-        }
-        false => default_state_dir(),
+    // The router already refused any other argument after `capture`.
+    let tail = args.iter().skip_while(|arg| *arg != "capture").skip(1);
+    let flags = match quick_capture {
+        true => crate::cli::router::capture_flags(tail).unwrap_or_default(),
+        false => FlagCapture {
+            home: board_home(args.get(1..).unwrap_or_default())?,
+            state_dir: None,
+        },
     };
+    let state_dir = flags.state_dir.unwrap_or_else(default_state_dir);
     // A device of another machine's board opens no store of its own, not even an empty one.
-    let joined = crate::cli::home::joined(&state_dir);
-    if let Some(credentials) = joined.map_err(|error| error.message().to_string())? {
-        return run_elsewhere(credentials, state_dir, quick_capture);
+    match board_of(&state_dir, flags.home, quick_capture)? {
+        Whose::Own => {}
+        Whose::Home(routed) => return run_elsewhere(*routed, quick_capture),
+        Whose::Homes(boards, launch) => {
+            return run_homes(&ClientRoot::new(&state_dir), boards, launch);
+        }
+        Whose::Nobodys => return Ok(()),
     }
     match quick_capture {
         true => run_capture(state_dir),
         false => run_board(),
     }
+}
+
+/// Whose board a session opens.
+enum Whose {
+    /// The one of this machine.
+    Own,
+    Home(Box<Routed>),
+    /// Those of all Homes here, and the directory they are opened in.
+    Homes(Boards, Option<Launch>),
+    /// They were asked which, and discarded it.
+    Nobodys,
+}
+
+/// Which board it is on this machine: a Home's where it joined one. A quick capture goes where the
+/// directory it was opened in belongs, and asks at a terminal where that says nothing. With several
+/// Homes a board opens for each, unless `TSK_HOME` names one.
+fn board_of(
+    state_dir: &Path,
+    home: Option<String>,
+    quick_capture: bool,
+) -> Result<Whose, Box<dyn Error>> {
+    let told = |error: HomeError| error.message().to_string();
+    let root = ClientRoot::new(state_dir);
+    let is_joined = root.is_joined().map_err(|error| told(error.into()))?;
+    let launch = is_joined.then(Launch::here).flatten();
+    let pin = homes::pinned();
+    if !quick_capture {
+        let all = boards(&root, home.as_deref(), pin.as_deref(), launch.as_ref()).map_err(told)?;
+        if let Some(all) = all {
+            return Ok(Whose::Homes(all, launch));
+        }
+    }
+    // Each of the one there is, or of the board of this machine.
+    let home = home.filter(|home| quick_capture || home != ALL);
+    let find = |home: Option<String>| {
+        let words = HomeWords {
+            flag: home,
+            ..HomeWords::default()
+        };
+        route(&root, &words, pin.as_deref(), launch.clone(), Needs::Any)
+    };
+    let routed = match find(home) {
+        Err(Unrouted::Unclear {
+            homes, code, why, ..
+        }) if quick_capture && io::stdin().is_terminal() && io::stdout().is_terminal() => {
+            let mut said = vec![why];
+            if code == UNKNOWN {
+                said.push(home_picker::IS_TOLD.into());
+            }
+            match home_picker::pick(said, homes)? {
+                None => return Ok(Whose::Nobodys),
+                Some(offered) => {
+                    let found = find(Some(offered.name.to_string()));
+                    match &found {
+                        Ok(Some(found)) if !home_picker::is_offered(&offered, &found.home) => {
+                            return Err(home_picker::CHANGED.into());
+                        }
+                        _ => found,
+                    }
+                }
+            }
+        }
+        routed => routed,
+    };
+    let routed = routed.map_err(|why| told(why.into()))?;
+    Ok(routed.map_or(Whose::Own, |routed| Whose::Home(Box::new(routed))))
 }
 
 /// Quick capture: the board session seeded onto the expanded quick-add page.
@@ -144,19 +227,49 @@ fn run_capture(state_dir: PathBuf) -> Result<(), Box<dyn Error>> {
 }
 
 /// The board of Home, or a quick capture onto it.
-fn run_elsewhere(
-    credentials: crate::devices::HomeCredentials,
-    state_dir: PathBuf,
-    quick_capture: bool,
-) -> Result<(), Box<dyn Error>> {
+fn run_elsewhere(mut routed: Routed, quick_capture: bool) -> Result<(), Box<dyn Error>> {
     crate::scope::with_projects_elsewhere(true, || {
-        let mut board = backend::open_elsewhere(credentials, state_dir)?;
+        let mut board = backend::open_elsewhere(&mut routed)?;
+        // A quick capture is of what is selected, and somebody said for which Home. A board is not.
+        if !quick_capture && routed.withheld.is_some() {
+            board.backend = board.backend.beside_others();
+        }
         let mut model = bootstrap::model_elsewhere(&board, !quick_capture);
+        if let Some(why) = routed.withheld_from_board() {
+            model.set_message(crate::ui::terminal_text(&why));
+        }
         if quick_capture {
             let snapshot = board.backend.snapshot(&board.domain);
-            seed_quick_capture(&mut board.domain, &mut model, &snapshot);
+            backend::as_owner_of(&board.backend, || {
+                seed_quick_capture(&mut board.domain, &mut model, &snapshot);
+            });
         }
         run_board_loop(board.backend, board.domain, model, quick_capture)
+    })
+}
+
+/// The boards of several Homes, in one terminal.
+fn run_homes(
+    root: &ClientRoot,
+    boards: Boards,
+    launch: Option<Launch>,
+) -> Result<(), Box<dyn Error>> {
+    let (first, is_all) = (boards.first, boards.is_all);
+    let opening = home_shell::begin(root, boards);
+    // Most often they are there by then. Any other opens behind those that are.
+    let until = Instant::now() + backend::QUIET;
+    let shown = opening.iter();
+    for shown in shown.filter(|opening| is_all || opening.home.slot == first) {
+        let left = until.saturating_duration_since(Instant::now());
+        shown.backend.opened_within(left);
+    }
+    let env = session::SessionEnv::detect();
+    let from = home_shell::AddsFrom {
+        root: root.clone(),
+        launch,
+    };
+    run_loop(|area| {
+        home_shell::HomeShell::new(opening, first, is_all, &env, area).adding_from(from)
     })
 }
 

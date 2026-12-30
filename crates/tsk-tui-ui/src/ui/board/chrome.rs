@@ -146,6 +146,7 @@ fn edit_chrome_legends(mode: BoardInputMode, review: bool) -> [&'static str; 3] 
         | BoardInputMode::SaveRecovery
         | BoardInputMode::LaunchCard
         | BoardInputMode::SyncCard
+        | BoardInputMode::TypedCard
         | BoardInputMode::CleanupConfirm
         | BoardInputMode::CleanupDirtyConfirm
         | BoardInputMode::DispatchConfirm

@@ -314,6 +314,18 @@ pub fn backup_usage(reason: &str) -> CliOutput {
     usage_error("backup", reason, BACKUP_USAGE)
 }
 
+/// `tsk --home` that opens no board.
+pub fn board_usage(reason: &str) -> CliOutput {
+    CliOutput {
+        stdout: String::new(),
+        stderr: format!(
+            "tsk: {}\nusage: tsk [--home <name> | --home all]\n",
+            human_reason(reason)
+        ),
+        code: 2,
+    }
+}
+
 pub fn capture_usage(reason: &str) -> CliOutput {
     usage_error("capture", reason, CAPTURE_USAGE)
 }

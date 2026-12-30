@@ -114,6 +114,7 @@ impl BoardModel {
             group: layout.group,
             sort: layout.sort,
             project_sort: self.project_sort,
+            is_on_all: self.is_on_all(),
         }
     }
 
@@ -131,9 +132,19 @@ impl BoardModel {
     }
 
     pub(super) fn build_queue_view(&self) -> QueueView {
+        // What tsk itself says on a board is not said once for each Home.
+        let told: Vec<_>;
+        let tasks = match self.is_on_all() {
+            true => {
+                let all = self.snapshot.tasks().iter();
+                told = all.filter(|task| !task.is_notice()).cloned().collect();
+                told.as_slice()
+            }
+            false => self.snapshot.tasks(),
+        };
         let mut view = if self.projects_overview() {
             queue::query_board_in(
-                self.snapshot.tasks(),
+                tasks,
                 self.snapshot.archived_projects(),
                 self.this_repo.as_deref(),
                 self.effective_lens(),
@@ -146,7 +157,7 @@ impl BoardModel {
             )
         } else {
             queue::query_board_in(
-                self.snapshot.tasks(),
+                tasks,
                 self.snapshot.archived_projects(),
                 self.this_repo.as_deref(),
                 self.effective_lens(),

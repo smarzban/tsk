@@ -6,12 +6,14 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::cli::context::InvocationContext;
+use crate::cli::home::words::HomeWords;
 use crate::cli::parser::{parse_task_address, TaskAddress};
 use crate::cli::{args, common};
 use crate::domain::{
     normalize_thread, thread_refusal_message, DomainState, EnvId, EnvironmentWordError,
     HumanStatus, TargetEnv, TaskName, TaskScope,
 };
+use crate::homes::HomeName;
 use crate::queue::{arrange_rows, GroupBy, SortBy, ThreadFilter};
 use crate::scope::{ArchivedProjects, PathIdentityCache, ProjectNames};
 use crate::store::{TaskStore, TrashLine};
@@ -44,6 +46,8 @@ pub struct ListInput {
     /// Tasks addressed by UUID or human number, in the order given: each in full detail.
     pub tasks: Vec<TaskAddress>,
     pub state_dir: Option<PathBuf>,
+    /// Which Home it is for, or that it is for all of them.
+    pub homes: HomeWords,
     pub help: bool,
     /// `--status a,b`: only these statuses, done included when named.
     pub statuses: Option<Vec<HumanStatus>>,
@@ -76,6 +80,8 @@ pub struct ListOutput {
     pub count: bool,
     /// `--summary`: only the per-status counts of matching tasks.
     pub summary: bool,
+    /// The Home that the tasks are of, where several are listed: a name goes before each number.
+    pub home: Option<HomeName>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -114,6 +120,8 @@ pub enum OnFilter {
     Other(String),
     /// A bare name: an agent profile of that name, or other text equal to it.
     Name(String),
+    /// A task of another Home. Nothing on this board waits on that, whatever text looks like it.
+    Elsewhere,
 }
 
 impl OnFilter {
@@ -145,6 +153,9 @@ impl OnFilter {
 
     fn admits(&self, on: &crate::domain::BlockOn, typed: &str) -> bool {
         use crate::domain::BlockOn;
+        if *self == Self::Elsewhere {
+            return false;
+        }
         // Text typed at block time stays other text, so `--on task:32` also finds it.
         if matches!(on, BlockOn::Other(text) if text == typed.trim()) {
             return true;
@@ -156,6 +167,22 @@ impl OnFilter {
             (Self::Other(want) | Self::Name(want), BlockOn::Other(text)) => want == text,
             _ => false,
         }
+    }
+}
+
+impl ListInput {
+    /// The same, where `--on work:T12` is T12 of the Home at work.
+    pub(crate) fn on_own_task(mut self, context: &InvocationContext) -> Self {
+        let typed = self.on.as_ref().map(|(_, typed)| typed);
+        // What names no task of it stays what it was read as.
+        let own = typed.map(|typed| (typed, context.own_task(typed)));
+        let own = own.filter(|(typed, own)| typed != own);
+        if let Some(own) = own.map(|(_, own)| own.to_string()) {
+            if let Ok(filter) = OnFilter::parse(&own) {
+                self.on = Some((filter, own));
+            }
+        }
+        self
     }
 }
 
@@ -372,6 +399,7 @@ pub(crate) fn parse_verb(
         sort: None,
         tasks: Vec::new(),
         state_dir: None,
+        homes: HomeWords::default(),
         help: false,
         statuses: None,
         needs_you: false,
@@ -434,6 +462,9 @@ pub(crate) fn parse_verb(
             input.state_dir = cursor.take_state_dir()?;
             continue;
         }
+        if cursor.take_home()? {
+            continue;
+        }
         match flag {
             "--json" => {
                 json = true;
@@ -467,11 +498,17 @@ pub(crate) fn parse_verb(
                 && VALUE_FLAGS.contains(&flag.split_once('=').expect("has =").0) =>
             {
                 let (name, inline) = flag.split_once('=').expect("has =");
+                if name == "--on" {
+                    cursor.note_on(inline);
+                }
                 set_value_flag(&mut input, &mut format, &mut once, name, inline)?;
                 cursor.advance();
             }
             flag if VALUE_FLAGS.contains(&flag) => {
                 let value = cursor.next_value(flag)?;
+                if flag == "--on" {
+                    cursor.note_on(&value);
+                }
                 set_value_flag(&mut input, &mut format, &mut once, flag, &value)?;
             }
             "--no-thread" => {
@@ -484,6 +521,10 @@ pub(crate) fn parse_verb(
             }
             "--all" => {
                 input.all = true;
+                cursor.advance();
+            }
+            "--all-homes" => {
+                cursor.homes.all = true;
                 cursor.advance();
             }
             "--done" => {
@@ -511,7 +552,7 @@ pub(crate) fn parse_verb(
                 cursor.advance();
             }
             flag if !flag.starts_with('-') => {
-                let task = parse_task_address(flag)?;
+                let task = cursor.task(flag)?;
                 if !input.tasks.contains(&task) {
                     input.tasks.push(task);
                 }
@@ -520,7 +561,21 @@ pub(crate) fn parse_verb(
             _ => return Err(format!("unknown {verb} argument {flag}")),
         }
     }
+    input.homes = cursor.homes;
 
+    if input.homes.all {
+        if input.homes.flag.is_some() {
+            return Err("--all-homes cannot be used with --home".into());
+        }
+        if !input.tasks.is_empty() {
+            return Err(
+                "task operand cannot be used with --all-homes: each Home numbers its own tasks"
+                    .into(),
+            );
+        }
+        // The directory it is given in belongs to one of them at most.
+        input.all |= !input.global && input.project.is_none();
+    }
     if !input.tasks.is_empty()
         && (input.all
             || input.global
@@ -985,6 +1040,7 @@ fn parse_sort(value: &str) -> Result<SortBy, String> {
 /// Load tasks in the requested scope and view, ordered by their displayed status groups: one
 /// result for a listing, or one per addressed task, in the order given.
 pub fn run(input: ListInput, context: &InvocationContext) -> Result<Vec<ListResult>, ListError> {
+    let input = input.on_own_task(context);
     let store = context.store(input.state_dir.clone());
     let domain = context.load(&store).map_err(ListError::Store)?;
     // Read-only from here: every row's `after` and `before` lookups share one index.

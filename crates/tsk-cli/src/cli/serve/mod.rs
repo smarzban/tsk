@@ -7,10 +7,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::cli::args::ArgCursor;
 use crate::cli::common;
-use crate::cli::home::joined;
 use crate::device::{Role, Secret};
 use crate::devices::{Device, Devices, Revoked};
 use crate::domain::{normalize_thread, thread_refusal_message, EnvId};
+use crate::homes::ClientRoot;
 use crate::store::TaskStore;
 use crate::transport::{AuthError, PairingCode};
 
@@ -228,7 +228,7 @@ pub(super) fn unix_now() -> u64 {
 /// none, and its files must not make one.
 pub fn own_board(state_dir: Option<PathBuf>) -> Result<PathBuf, HomeError> {
     let state_dir = common::state_dir_or_default(state_dir);
-    if joined(&state_dir)?.is_some() {
+    if ClientRoot::new(&state_dir).is_joined()? {
         return Err(HomeError::refused(
             "not-the-home",
             "this machine works on another machine's board; run it there",

@@ -466,6 +466,18 @@ pub(crate) fn lock_until(
     }
 }
 
+/// Run `body` holding the lock file `name` in `dir`, which is not made when it is gone.
+pub(crate) fn with_lock_file_in<T>(
+    dir: &Path,
+    name: &str,
+    body: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    let file = open_lock(dir, name)?;
+    file.lock()?;
+    let _guard = LockGuard(file);
+    body()
+}
+
 /// Run `body` holding the lock file `name` in `state_dir`, or fail when it is taken and `wait`
 /// is false.
 pub(crate) fn with_lock_file<T>(

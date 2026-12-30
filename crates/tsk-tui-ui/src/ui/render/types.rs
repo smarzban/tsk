@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::domain::Task;
 use crate::ui::capture::CaptureField;
 use crate::ui::envs::EnvPaint;
-use crate::ui::queue::{NavTab, ProjectRow, QueueView};
+use crate::ui::queue::{AllQueue, HomeRow, NavTab, ProjectRow, QueueView};
 
 use super::overlays::{AfterPickerPaint, CleanupCardLine, CleanupLayout, CleanupTitle};
 
@@ -415,11 +415,46 @@ pub struct QueueFrameModel<'a> {
     pub folded_groups: BTreeSet<Uuid>,
     /// What the frame says about other machines. The default says nothing.
     pub env: EnvPaint<'a>,
+    /// The list is that of all Homes. Everything else in the frame is of the one that has the cursor.
+    pub all: Option<&'a AllFrame<'a>>,
+}
+
+/// The list of all Homes. Its rows are built one by one, each from the frame of its own Home: a number,
+/// a name or a link means something else in every other one.
+#[derive(Debug, Clone)]
+pub struct AllFrame<'a> {
+    pub homes: Vec<HomeFrame<'a>>,
+    pub queue: &'a AllQueue,
+    /// The Home with the cursor.
+    pub own: Uuid,
+    /// How the Homes are doing that are not as usual, as it goes behind what else the status row says.
+    pub standing: String,
+}
+
+/// One Home of [`AllFrame`].
+#[derive(Debug, Clone)]
+pub struct HomeFrame<'a> {
+    pub home: Uuid,
+    /// What it is called, fit to be painted.
+    pub name: &'a str,
+    /// What the owner goes by there.
+    pub owner: Option<String>,
+    /// Its own board. No `all` in it.
+    pub frame: QueueFrameModel<'a>,
+}
+
+impl HomeFrame<'_> {
+    /// Do `work` with the owner's name as it is there.
+    pub(super) fn scoped<T>(&self, work: impl FnOnce() -> T) -> T {
+        crate::domain::with_owner_name(self.owner.clone(), work)
+    }
 }
 
 /// Persistent navigation row paint: three fixed tabs plus the destination control.
 #[derive(Debug, Clone)]
 pub struct NavPaint {
+    /// The Home whose board this is, where there are several.
+    pub home: Option<HomePaint>,
     /// Which tab is active (reverse-bold).
     pub active: NavTab,
     /// Slot 2's label: the selected project's name, `name · archived` in read-only
@@ -432,6 +467,15 @@ pub struct NavPaint {
     /// The group and sort controls, beside the chip. The projects index sorts its projects
     /// and has no group control.
     pub layout: Option<LayoutPaint>,
+}
+
+/// The Home whose board shows, for the header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HomePaint {
+    /// Its name, and what is not as usual about it.
+    pub label: String,
+    /// There is no board of it here: only its place.
+    pub is_closed: bool,
 }
 
 /// The current group and sort words the header's layout controls paint.
@@ -517,6 +561,17 @@ pub enum QueueHitTarget {
     Task(Uuid),
     /// Dim presentation-only identifier on a persisted task.
     TaskNumber(Uuid),
+    /// A task in the list of all Homes. Never [`Self::Task`]: another Home may have that very id.
+    HomeTask(HomeRow),
+    /// Its number, there.
+    HomeTaskNumber(HomeRow),
+    /// The header of a sub-group of one Home, there.
+    HomeGroupHeader(HomeRow),
+    /// A project in the list of all Homes, by [`project_row_id`]: its place there may be another one's by the
+    /// time that the button comes up.
+    ///
+    /// [`project_row_id`]: crate::ui::queue::project_row_id
+    HomeProject(HomeRow),
     Verb(usize),
     /// The DONE section header (painted only while the drawer is open): toggles it shut,
     /// the mouse path onto the same [`BoardIntent::ToggleDoneDrawer`] `z` dispatches
@@ -538,6 +593,8 @@ pub enum QueueHitTarget {
     NavGroup,
     /// The header's `sort: …` control: opens the sort picker.
     NavSort,
+    /// The header's Home, where there are several: opens the switcher.
+    NavHome,
     /// One painted row of the open palette, indexed exactly as
     /// `BoardModel::visible_commands()` orders them, so a click resolves straight to that
     /// command's own intent ( residual: mapped through the model's command list, never
@@ -608,11 +665,11 @@ pub enum QueueHitTarget {
     /// The `ctrl+u undo` control inside the delete-recovery notice on the status line,
     /// positioned wherever [`paint_status_line`] actually put it -- which shifts with the
     /// deleted title's length and with whether a later message is composed after it --
-    /// rather than a fixed column. Dispatches the same [`BoardIntent::Undo`] the `ctrl+u`
-    /// key does; only painted (and so only ever pushed) while `model.input_mode()` is
+    /// rather than a fixed column. Dispatches [`BoardIntent::UndoDelete`], which is what the
+    /// `ctrl+u` key does on a board of this machine; only painted (and so only ever pushed) while `model.input_mode()` is
     /// `Normal`, the one mode `map_board_mouse` reads this target in.
     ///
-    /// [`BoardIntent::Undo`]: crate::ui::input::BoardIntent::Undo
+    /// [`BoardIntent::UndoDelete`]: crate::ui::input::BoardIntent::UndoDelete
     DeleteNoticeUndo,
     /// The command surface's own painted chrome -- its `command` header row, the query
     /// row, and the gap rows between command rows -- that is *not* one of its rows. A

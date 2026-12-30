@@ -6,11 +6,12 @@ use crate::ui::board::BoardModel;
 use crate::ui::mouse::{enable_terminal_input, keyboard_enhancement_supported};
 use crate::ui::scheduler;
 use crossterm::event::Event;
+use ratatui_core::layout::Rect;
 use std::error::Error;
 use std::io;
 use std::time::{Duration, Instant};
 
-use crate::app::backend::{BoardBackend, BoardStamp};
+use crate::app::backend::{as_owner_of, BoardBackend, BoardStamp};
 use crate::app::cleanup::checks::land_cleanup_checks_with_host;
 use crate::app::cleanup::confirm::land_cleanup_merges_with_host;
 use crate::app::cleanup::land_workspace_closes;
@@ -137,6 +138,14 @@ pub(in crate::app) fn run_board_loop(
     model: BoardModel,
     quick_capture: bool,
 ) -> Result<(), Box<dyn Error>> {
+    let env = board_session_env(&store, session::SessionEnv::detect());
+    run_loop(|area| session::BoardSession::new(store, domain, model, quick_capture, env, area))
+}
+
+/// Step what `open` makes for the size of the terminal, until it quits.
+pub(in crate::app) fn run_loop<T: session::Turns>(
+    open: impl FnOnce(Rect) -> T,
+) -> Result<(), Box<dyn Error>> {
     // Every idle tick revalidates the store -- a `stat` on tsk.json, and only when its
     // mtime/size changed does it pay for `store.load()` + `merge_tasks_from_disk` +
     // `sync_from_domain` (see [`revalidate_board_from_store`]) -- so a quick-capture popup
@@ -150,8 +159,7 @@ pub(in crate::app) fn run_board_loop(
     let mut terminal_session = TerminalSession::enter_live()?;
     let mut input = enable_terminal_input(keyboard_enhancement)?;
     let area = terminal_area(terminal_session.terminal_mut())?;
-    let env = board_session_env(&store, session::SessionEnv::detect());
-    let mut session = session::BoardSession::new(store, domain, model, quick_capture, env, area);
+    let mut session = open(area);
     let mut events = session::TerminalEvents;
     while session.step(terminal_session.terminal_mut(), &mut input, &mut events)?
         == session::Step::Continue
@@ -293,7 +301,8 @@ pub(in crate::app) fn revalidate_board_at(
     save_recovery: &SaveRecovery<DomainState>,
     now: Instant,
 ) -> bool {
-    if !board_background_work_allowed(save_recovery) {
+    // A Home whose board is not open gets one whole, with its place, and not by a merge.
+    if !board_background_work_allowed(save_recovery) || model.is_home_closed() {
         return false;
     }
     // Work that landed on the preview seat read the store for its own board.
@@ -331,8 +340,11 @@ pub(in crate::app) fn revalidate_board_at(
     };
     model.set_store_trouble(None);
     store.adopt_settings(model);
-    domain.merge_tasks_from_disk(&disk);
-    model.sync_from_domain(domain);
+    // By the name that came with that board, which may be another one than before.
+    as_owner_of(store, || {
+        domain.merge_tasks_from_disk(&disk);
+        model.sync_from_domain(domain);
+    });
     watch.record(signature);
     true
 }
