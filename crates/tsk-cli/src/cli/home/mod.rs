@@ -86,6 +86,11 @@ impl Failure {
         !matches!(self, Self::Refused { .. })
     }
 
+    /// Whether Home lets this device in no more. Nothing of its board is shown after that.
+    pub fn is_the_end(&self) -> bool {
+        matches!(self, Self::Refused { code, .. } if offline::ENDED.contains(&code.as_str()))
+    }
+
     pub fn message(&self) -> &str {
         match self {
             Self::Away(message) | Self::Refused { message, .. } | Self::Unanswered(message) => {

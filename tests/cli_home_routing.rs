@@ -636,6 +636,91 @@ fn a_quick_capture_opens_the_home_that_was_shown() {
     routes.nobody_was_called(&"capture");
 }
 
+/// The board of every Home in one terminal, by the real binary: which one shows first, how to get to
+/// the others, and that a directory of one stays with it.
+#[test]
+fn one_terminal_has_the_board_of_every_home() {
+    let routes = Routes::new();
+    let (ledger, outside) = (routes.ledger.as_str(), routes.outside());
+    routes.listen();
+    let mut board = routes.on_a_terminal(ledger, &[], &[]);
+    let shown = board.output_until("close the books");
+    assert!(shown.contains(" work \u{25be}"), "{shown}");
+    board.send(b"H");
+    board.output_until("personal \u{b7} online");
+    board.send(b"personal\r");
+    board.output_until("at home");
+    board.send(b"+");
+    board.output_until("add to desk");
+    board.send(b"buy milk\r");
+    eventually("saved", || {
+        routes.two.titles("board").contains(&"buy milk".to_string())
+    });
+    // A line that is not saved holds the end and the switch.
+    board.send(b"+");
+    board.output_until("add to desk");
+    board.send(b"half a line");
+    board.output_until("half a line");
+    board.send(b"\x11");
+    board.send(b"\x1b");
+    board.output_until(": commands");
+    board.send(b":switch home\r");
+    board.output_until("work \u{b7} online");
+    board.send(b"work\r");
+    board.output_until("close the books");
+    board.send(b"\x11");
+    assert!(board.wait_exit(WAIT).success());
+    assert!(!routes
+        .two
+        .titles("board")
+        .contains(&"half a line".to_string()));
+    let heard = routes.world().words_to("board");
+    assert!(
+        heard.contains("buy milk") && !heard.contains("ledger"),
+        "{heard}"
+    );
+
+    // One of them is gone, and there is no copy of it: the other one is as it was.
+    let slot = routes.two.slot("personal");
+    std::fs::remove_file(slot.join("mirror.json")).expect("a copy");
+    routes.world().reachable_at("board", false);
+    let mut board = routes.on_a_terminal(&outside, &["--home", "personal"], &[]);
+    board.output_until("no board to show here");
+    board.send(b"Hwork\r");
+    board.output_until("at work");
+    board.send(b"\x11");
+    assert!(board.wait_exit(WAIT).success());
+    routes.world().reachable_at("board", true);
+
+    // `TSK_HOME` is a fence here too: that board is alone, and says nothing of another one.
+    let pinned = [("TSK_HOME", "work")];
+    let mut board = routes.on_a_terminal(&outside, &[], &pinned);
+    let shown = board.output_until("at work");
+    assert!(!shown.contains("work \u{25be}"), "{shown}");
+    board.send(b"H?");
+    board.output_until("help");
+    board.send(b"switch home");
+    board.output_until("no shortcuts match");
+    board.send(b"\x11");
+    assert!(board.wait_exit(WAIT).success());
+    for args in [&["--home", "personal"][..], &["--home=all"]] {
+        let mut command = routes.world().ready("laptop", args);
+        command.current_dir(&outside).env("TSK_HOME", "work");
+        let refused = command.stdin(Stdio::null()).output().expect("run tsk");
+        assert_eq!(refused.status.code(), Some(1), "{args:?}");
+        assert!(
+            text(&refused.stderr).contains("TSK_HOME is work"),
+            "{refused:?}"
+        );
+    }
+    let wrong = routes.at(&outside, &["--home", "wrok"]);
+    assert!(text(&wrong.stderr).contains("no Home here is called wrok"));
+    let before_a_command = routes.at(&outside, &["--home", "work", "list"]);
+    assert_eq!(before_a_command.status.code(), Some(2));
+    assert!(text(&before_a_command.stderr).contains("tsk list --home work"));
+    routes.two.no_store_here();
+}
+
 /// A board of this machine is no Home, and has no name that one could be meant by.
 #[test]
 fn a_machine_that_joined_none_takes_no_home() {

@@ -551,6 +551,16 @@ pub(super) fn section_title(section: &QueueSection, surface: BoardSurface) -> St
     }
 }
 
+/// The one row of a Home without a board: nothing can be done there but leave.
+pub(super) fn paint_closed_hint(width: u16) -> Line<'static> {
+    let spans = vec![
+        Span::styled("    no board to show here — ".to_string(), style_dim()),
+        Span::styled("shift+H".to_string(), style_bold()),
+        Span::styled(" switch Home".to_string(), style_dim()),
+    ];
+    bound_line(Line::from(spans), width as usize)
+}
+
 pub(super) fn paint_empty_hint(width: u16) -> Line<'static> {
     // " no open tasks here — p choose project or + add task"
     let spans = vec![

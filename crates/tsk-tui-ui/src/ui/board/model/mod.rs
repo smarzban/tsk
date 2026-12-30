@@ -7,6 +7,7 @@ mod envs;
 mod filter_pickers;
 mod form;
 mod gesture;
+mod homes;
 mod navigation;
 mod project_picker;
 mod quick_add;
@@ -60,6 +61,8 @@ pub(super) use self::filter_pickers::{
 use self::form::PreviewForm;
 pub(super) use self::form::{BoardForm, TaskEditSave};
 pub(super) use self::gesture::MouseGestureState;
+use self::homes::Homes;
+pub use self::homes::{HomeEntry, HomeStatus};
 pub(super) use self::navigation::{BoardLocation, DIRTY_TASK_SWITCH_REFUSAL};
 pub use self::navigation::{FilterTab, ProjectsView};
 pub(super) use self::project_picker::ProjectPickerState;
@@ -274,6 +277,8 @@ pub struct BoardModel {
     /// A preview seat's request for the outer board (a sub-header opening a thread view
     /// that only the outer board can show). Drained by the dispatcher after each intent.
     pub(super) outer_request: Option<BoardIntent>,
+    /// The Homes whose boards are open in this terminal, when there are several.
+    pub(super) homes: Homes,
     /// Furthest cleanup-card scroll the last painted card could show (renderer-recorded).
     pub(super) cleanup_max_scroll: Cell<usize>,
     /// The painted cleanup card's option rows, so `↑`/`↓` scroll the selection into view.
@@ -423,6 +428,7 @@ impl BoardModel {
             mark_mode: false,
             marked_ids: BTreeSet::new(),
             outer_request: None,
+            homes: Homes::default(),
             cleanup_max_scroll: Cell::new(usize::MAX),
             cleanup_layout: std::cell::RefCell::default(),
             form: None,

@@ -14,8 +14,8 @@ pub use self::capture::{
     primary_capture_action_sample_focus, primary_capture_action_sample_key,
 };
 pub use self::forms::{map_board_form_key, map_edit_paste, map_quick_add_key, map_task_form_key};
-pub(crate) use self::help_catalog::help_card_lines_shared;
 pub use self::help_catalog::{help_card_lines, help_card_lines_for_query};
+pub(crate) use self::help_catalog::{help_card_lines_shared, HelpFor};
 pub use self::intent::{
     intent_repeats, BoardIntent, CaptureIntent, MarkDirection, PrimaryCaptureAction,
     CAPTURE_HELP_LINE, CAPTURE_NOTES_HELP_LINE, CAPTURE_SAVE_RECOVERY_HELP_LINE,

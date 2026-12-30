@@ -270,6 +270,7 @@ impl BoardModel {
         right.cleanup_run = self.cleanup_run.clone();
         right.linked_branches = self.linked_branches.clone();
         right.env_links = self.env_links.clone();
+        right.homes = self.homes.clone();
         right.of_the_owner = self.of_the_owner;
         right.attach_worker_waker(self.worker_waker.clone());
         right.seed_selection();

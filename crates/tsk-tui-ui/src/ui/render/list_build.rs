@@ -14,7 +14,7 @@ use super::list::{
 };
 use super::primitives::paint_bounded_line;
 use super::projects_index::{
-    paint_empty_hint, paint_group_header, paint_index_header, paint_project_row,
+    paint_closed_hint, paint_empty_hint, paint_group_header, paint_index_header, paint_project_row,
     paint_rail_row_lines, paint_section_header, rail_row_layout,
 };
 use super::row::{
@@ -510,7 +510,11 @@ pub(super) fn build_list_rows_inner(
         ));
         out.push(ListRow::Blank);
         if section.empty_hint {
-            out.push(ListRow::Hint(paint_empty_hint(geo.row_width)));
+            let closed = model.nav.home.as_ref().is_some_and(|home| home.is_closed);
+            out.push(ListRow::Hint(match closed {
+                true => paint_closed_hint(geo.row_width),
+                false => paint_empty_hint(geo.row_width),
+            }));
             continue;
         }
         // Row labels omit whatever the surface, its filter, or its grouping already says

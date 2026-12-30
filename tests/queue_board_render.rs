@@ -404,6 +404,7 @@ fn fixture_model_on_tab<'a>(
         selection_id: Some(Uuid::from_u128(1)),
         marked_ids: std::collections::BTreeSet::new(),
         nav: NavPaint {
+            home: None,
             active,
             slot2_label: "tsk".to_string(),
             slot2_project: true,
@@ -3317,6 +3318,7 @@ fn compact_paints_no_takeover_for_a_detail_open_task_excluded_by_the_current_sco
         detail_open: Some(excluded_id),
         surface: tsk_tui::ui::render::BoardSurface::Project,
         nav: NavPaint {
+            home: None,
             active: NavTab::ProjectBoard,
             slot2_label: "tsk".to_string(),
             slot2_project: true,

@@ -17,7 +17,7 @@ pub use crate::store::TaskStore as LocalBoardBackend;
 #[cfg(test)]
 pub(in crate::app) use remote::open_over;
 pub use remote::RemoteBoardBackend;
-pub(in crate::app) use remote::{open_elsewhere, BoardElsewhere};
+pub(in crate::app) use remote::{open_elsewhere, BoardElsewhere, OPEN_PATIENCE, QUIET};
 
 /// Names one state of a board, cheap to read: while it stays the same there is nothing to load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +27,18 @@ pub enum BoardStamp {
     /// The copies that came over a link, whether it is open, and what is kept here for while it is
     /// not.
     Link(u64, u64),
+}
+
+/// What the owner's handle reads as on a board. `None` for `you`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnerName(pub Option<String>);
+
+/// Do `work` with the owner's handle as the board of `store` has it, whatever it is on another one.
+pub(in crate::app) fn as_owner_of<T>(store: &dyn BoardBackend, work: impl FnOnce() -> T) -> T {
+    match store.owner_name() {
+        Some(OwnerName(name)) => crate::domain::with_owner_name(name, work),
+        None => work(),
+    }
 }
 
 /// The board a session works on.
@@ -44,6 +56,12 @@ pub trait BoardBackend {
 
     /// This machine's id, when it has one.
     fn env_id(&self) -> Option<EnvId>;
+
+    /// What the owner goes by at the board's own machine, as it said last. `None` for the board of
+    /// this machine, whose name is the one of the whole process.
+    fn owner_name(&self) -> Option<OwnerName> {
+        None
+    }
 
     /// Moves whenever [`Self::latest`] may answer differently.
     fn stamp(&self) -> BoardStamp;

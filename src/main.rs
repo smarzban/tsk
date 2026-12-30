@@ -111,7 +111,15 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Surface::Board => board_main(args),
+        Surface::Board => {
+            match tsk_tui::cli::router::board_home(args.get(1..).unwrap_or_default()) {
+                Ok(_) => board_main(args),
+                Err(reason) => {
+                    eprint!("{}", tsk_tui::cli::presenter::board_usage(&reason).stderr);
+                    ExitCode::from(2)
+                }
+            }
+        }
     }
 }
 
@@ -129,7 +137,7 @@ fn board_main(args: Vec<String>) -> ExitCode {
 }
 
 fn usage_exit() -> ExitCode {
-    eprintln!("usage: tsk [capture] | <command> [args] | help [<command>] | --help | --version");
+    eprintln!("usage: tsk [--home <name>] | [capture] | <command> [args] | help [<command>] | --help | --version");
     ExitCode::from(2)
 }
 

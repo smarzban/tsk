@@ -15,9 +15,14 @@ use crate::homes::{
 };
 use crate::scope::{resolve_project_path, with_projects_elsewhere, ProjectResolveError};
 use crate::text::terminal_text;
+use std::sync::Arc;
+use uuid::Uuid;
 
 /// No Home is known by that name, or has that repository.
 pub const UNKNOWN: &str = "unknown-home";
+
+/// What `--home` says for every Home. None can be called that.
+pub const ALL: &str = "all";
 
 /// It is about something of another Home than the one it is for.
 const OTHER: &str = "other-home";
@@ -37,6 +42,8 @@ pub enum By {
     Place,
     /// It is the default one, and the directory is in no repository.
     Default,
+    /// Its board is open beside the one that was asked for.
+    Beside,
 }
 
 /// Whether a command may be for a Home that nobody named.
@@ -93,7 +100,7 @@ fn refused(code: &'static str, message: impl Into<String>) -> Unrouted {
 #[derive(Debug, Clone)]
 struct Copy {
     name: HomeName,
-    board: Result<Box<HomeBoard>, String>,
+    board: Result<Arc<HomeBoard>, String>,
 }
 
 impl Copy {
@@ -104,7 +111,7 @@ impl Copy {
         });
         Self {
             name: home.name.clone(),
-            board: found.and_then(|home| copy_of(&home)).map(Box::new),
+            board: found.and_then(|home| copy_of(&home)).map(Arc::new),
         }
     }
 
@@ -436,6 +443,110 @@ pub fn route(
         routed.check_is_own(name)?;
     }
     Ok(Some(routed))
+}
+
+/// The boards of all Homes of this machine, for one terminal.
+#[derive(Debug)]
+pub struct Boards {
+    /// Each Home with what its board may be told of, or why its files here cannot be read.
+    pub homes: Vec<(HomeSlot, Result<Routed, HomeError>)>,
+    /// The one that shows first.
+    pub first: Uuid,
+}
+
+/// The Homes whose boards open together, with `--home` as `flag` and while `TSK_HOME` is `pin`. `None`
+/// where that is one at most, which [`route`] finds.
+///
+/// Which one shows first is what nobody may be asked for here: the one that is named, else the one
+/// that has the directory of `launch`, else the default one, else the first. That says nothing of who
+/// is told of the directory. Only one that is named may hear of a repository that no Home has.
+pub fn boards(
+    root: &ClientRoot,
+    flag: Option<&str>,
+    pin: Option<&str>,
+    launch: Option<&Launch>,
+) -> Result<Option<Boards>, HomeError> {
+    let registry = match root.paired()? {
+        Paired::Named(registry) if registry.homes.len() > 1 => registry,
+        _ => return Ok(None),
+    };
+    if let Some(pin) = pin {
+        return match flag {
+            Some(ALL) => Err(HomeError::refused(
+                "home-pinned",
+                format!(
+                    "{HOME_ENV} is {pin} for every command here, and --home {ALL} is for each Home"
+                ),
+            )),
+            _ => Ok(None),
+        };
+    }
+    let find = |name: &str| registry.find(name).ok_or_else(|| registry.unknown(name));
+    let named = flag.filter(|name| *name != ALL).map(find).transpose()?;
+    let copies = registry.homes.iter().map(|home| Copy::of(root, home));
+    let looked = Looked {
+        copies: copies.collect(),
+        launch,
+        registry: &registry,
+    };
+    // Whether it is the one that shows for the sake of the directory.
+    let (first, for_place) = match (named, looked.home_of(&[])) {
+        (Some(named), _) => (named, true),
+        (None, Ok((name, by))) => (find(name.as_str())?, by == By::Place),
+        (None, Err(_)) => {
+            let default = registry.default.as_ref();
+            let default = default.and_then(|name| registry.find(name.as_str()));
+            (default.unwrap_or(&registry.homes[0]), false)
+        }
+    };
+    let names: Vec<HomeName> = registry
+        .homes
+        .iter()
+        .map(|home| home.name.clone())
+        .collect();
+    let routed = |home: &HomeSlot| {
+        let is_first = home.slot == first.slot;
+        let (own, others): (Vec<_>, Vec<_>) = looked
+            .copies
+            .iter()
+            .cloned()
+            .partition(|copy| copy.name == home.name);
+        let others = Others(others);
+        let withheld = launch.and_then(|launch| {
+            let claim = own.first().map(|own| own.claim(&launch.place));
+            let claim = claim.and_then(Result::ok).unwrap_or(Claim::No);
+            let objection = others.objection(launch, claim);
+            let may_hear = claim == Claim::Here || is_first && for_place;
+            let nobodys = || format!("no Home here has {}", launch.place.path);
+            objection.or_else(|| (!may_hear).then(nobodys))
+        });
+        let (told, doubted) = match withheld {
+            None => (launch.cloned(), None),
+            Some(_) => (None, launch.cloned()),
+        };
+        Ok(Routed {
+            home: root.at(home)?,
+            by: match (is_first, named, for_place) {
+                (false, ..) => By::Beside,
+                (true, Some(_), _) => By::Flag,
+                (true, None, true) => By::Place,
+                (true, None, false) => By::Default,
+            },
+            launch: told,
+            withheld,
+            doubted,
+            others,
+            names: names.clone(),
+        })
+    };
+    Ok(Some(Boards {
+        homes: registry
+            .homes
+            .iter()
+            .map(|home| (home.clone(), routed(home)))
+            .collect(),
+        first: first.slot,
+    }))
 }
 
 /// Refuse a command that would tell a Home of a directory or a file of another one, before that hears

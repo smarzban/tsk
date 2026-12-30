@@ -99,6 +99,30 @@ On a board that [other machines have joined](/docs/environments/), each surface 
 
 Press `e` to choose where the selected task or the marked set runs. The first choice, such as **default (local)**, leaves it to the project. One `ctrl+u` undoes the choice. A task with a live dispatch refuses: `clean up the active dispatch before changing where this task runs`.
 
+## Switch Home
+
+On a machine with [several Homes](/docs/environments/#several-homes), one board window holds the board of each Home. The header names the Home that shows.
+
+1. Press `shift+H`, click the Home in the header, or choose **switch Home…** in the palette.
+2. Pick a Home with `↑` / `↓`, or type part of its name.
+3. Press `Enter`.
+
+| The switcher says | Means |
+| --- | --- |
+| `online` | The board is live |
+| `offline` | The Home is out of reach; its last board shows, and changes wait |
+| `opening` | No answer yet |
+| `closed` | There is no board to show. Switch there to read why |
+| `2 waiting` | That many changes are still to be sent |
+
+- Each Home keeps its own tab, selection, search, filters, and open task page while another one shows.
+- Your name and the agents you can assign are those of the Home that shows.
+- A closed board opens by itself once its Home answers. A Home that [removed this device](/docs/environments/#remove-a-device) shows nothing of its board.
+- An unsaved draft, a failed save, or an open card holds the switch. Quitting checks the board of every Home.
+- With one Home there is nothing to switch, and `shift+H` does nothing.
+
+[Which board shows first](/docs/cli/#the-board) depends on where you open it.
+
 ## Search
 
 Press `/` to filter the rows the current tab shows. Typing filters at once: empty sections disappear, and section counts show only matches.
@@ -308,6 +332,7 @@ After an upgrade, one `What's new in tsk` notice can appear in NEEDS YOU, in rev
 | Action | Result |
 | --- | --- |
 | Click a tab, selector, or the `group:` or `sort:` control | Change view, or open its choices |
+| Click the Home in the header, with several Homes | [Switch Home](#switch-home) |
 | Click the search field | Focus search |
 | Click a task | Peek it in a narrow pane; open its details beside the board in a wide one |
 | Click the same task again, in a narrow pane | Close its peek |
@@ -401,6 +426,7 @@ Press `:` on the board or a task page and type to find an action. Matching takes
 | Set assignee, set base, set after (wait for)… | A task is selected |
 | Set environment | A task is selected and other machines have joined |
 | Approve launch | The selected task needs your approval to launch, and no task is marked |
+| Switch Home… | This machine has [several Homes](#switch-home) |
 | Settle sync conflict… | A change waits for you to settle it |
 | Set waiting on… | A task with an open block or review is selected or marked |
 | Dispatch again | A task with a dispatch record is selected |

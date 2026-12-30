@@ -500,6 +500,8 @@ pub enum BoardIntent {
     OpenGroupPicker,
     /// `s` — open the sort-by picker (recent · project · thread · title).
     OpenSortPicker,
+    /// `H` — choose the Home whose board shows, where there are several.
+    OpenHomePicker,
     /// `f` — fold / unfold the group the cursor is in (a sub-group, the inbox, or archived).
     FoldGroup,
     /// `F` — fold every group in view, or unfold them all when all are folded.

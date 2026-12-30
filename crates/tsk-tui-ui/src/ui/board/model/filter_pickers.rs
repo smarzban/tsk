@@ -39,6 +39,8 @@ pub enum ListPickerKind {
     GroupBy,
     /// The sort-by picker (bare `s`).
     SortBy,
+    /// The Home whose board shows (`shift+H`), where there are several.
+    Home,
 }
 
 /// One choice inside a searchable list picker.
@@ -89,6 +91,8 @@ pub enum ListPickerValue {
     Group(GroupBy),
     Sort(SortBy),
     ProjectSort(ProjectSort),
+    /// Show the board of this Home.
+    Home(Uuid),
 }
 
 /// A task that another runs after, as a task keeps it: by its number, or by its id while it has

@@ -1152,6 +1152,7 @@ pub fn map_board_mouse(
             Some(QueueHitTarget::GroupHeader(id)) => Some(BoardIntent::ClickHeader(id)),
             Some(QueueHitTarget::NavGroup) => Some(BoardIntent::OpenGroupPicker),
             Some(QueueHitTarget::NavSort) => Some(BoardIntent::OpenSortPicker),
+            Some(QueueHitTarget::NavHome) => Some(BoardIntent::OpenHomePicker),
             Some(QueueHitTarget::TaskNumber(id))
                 if model.mark_mode_active() && mouse.modifiers.is_empty() =>
             {

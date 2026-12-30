@@ -22,11 +22,12 @@ mod tests;
 pub use approve::{approve_help, approve_rejected, approve_usage, approved, owner_key};
 pub use error::{
     archive_rejected, archive_usage, artifacts_rejected, artifacts_usage, backup_usage,
-    capture_usage, checks_rejected, checks_usage, clean_rejected, clean_usage, dispatch_rejected,
-    dispatch_usage, edit_rejected, edit_usage, guide_usage, help_usage, list_rejected, list_usage,
-    merge_rejected, project_title_rejected, project_usage, rejected, reply_rejected, reply_usage,
-    restore_usage, setup_error, setup_herdr_error, status_rejected, status_usage, steps_rejected,
-    steps_usage, trash_rejected, trash_usage, usage, watch_rejected, watch_usage,
+    board_usage, capture_usage, checks_rejected, checks_usage, clean_rejected, clean_usage,
+    dispatch_rejected, dispatch_usage, edit_rejected, edit_usage, guide_usage, help_usage,
+    list_rejected, list_usage, merge_rejected, project_title_rejected, project_usage, rejected,
+    reply_rejected, reply_usage, restore_usage, setup_error, setup_herdr_error, status_rejected,
+    status_usage, steps_rejected, steps_usage, trash_rejected, trash_usage, usage, watch_rejected,
+    watch_usage,
 };
 pub use help::{add_help, list_help, top_level_help, watch_help};
 pub use help_board::{

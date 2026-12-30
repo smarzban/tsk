@@ -302,6 +302,7 @@ fn narrow_selector_reserves_desk_and_projects_tabs() {
         selection_id: None,
         marked_ids: BTreeSet::new(),
         nav: NavPaint {
+            home: None,
             active: NavTab::ProjectBoard,
             slot2_label: "x".repeat(32),
             slot2_project: true,
@@ -374,6 +375,7 @@ fn selector_model(active: NavTab) -> QueueFrameModel<'static> {
         selection_id: None,
         marked_ids: BTreeSet::new(),
         nav: NavPaint {
+            home: None,
             active,
             slot2_label: "tsk".to_string(),
             slot2_project: true,
@@ -511,6 +513,7 @@ fn index_status_path_is_escaped_and_rows_carry_only_the_basename() {
         selection_id: None,
         marked_ids: BTreeSet::new(),
         nav: NavPaint {
+            home: None,
             active: NavTab::Projects,
             slot2_label: "select project".into(),
             slot2_project: false,
@@ -828,4 +831,39 @@ fn frame_escape_scan_finds_no_sgr_color_codes_only_bold_dim_underline_reverse() 
     assert!(cleaned.fg.is_none());
     assert!(cleaned.bg.is_none());
     assert_eq!(cleaned.add_modifier, Modifier::BOLD);
+}
+
+/// Whose board it is, and what is left out of it, are both told at any width.
+#[test]
+fn the_home_and_the_filter_each_keep_a_place_in_the_header() {
+    let mut model = selector_model(NavTab::Desk);
+    model.nav.home = Some(HomePaint {
+        label: "personal-office1".into(),
+        is_closed: false,
+    });
+    model.nav.chip = Some(NavChipPaint {
+        label: "#thread-of-the-year @assignee".into(),
+        kind: NavChipKind::ThreadFilter,
+        optional: false,
+    });
+    for width in [40, 60, 100, 140] {
+        let row = paint_selector_row(&model, &tier::resolve(width, 24));
+        let wraps = selector_chip_wraps(&model, width);
+        let rows: Vec<_> = match wraps {
+            true => paint_selector_chip(&model, width),
+            false => vec![row],
+        };
+        for target in [QueueHitTarget::NavHome, QueueHitTarget::NavChip] {
+            let hits = rows.iter().flat_map(|(_, hits)| hits);
+            let hit = hits.filter(|(hit, ..)| *hit == target).count();
+            assert!(hit > 0, "{width}: no {target:?}");
+        }
+        let text: String = rows.iter().map(|(line, _)| line.to_string()).collect();
+        for word in ["personal-office1", "#thread-of-the-year", "@assignee"] {
+            assert!(text.contains(word), "{width}: {word} not in {text}");
+        }
+        for (line, _) in &rows {
+            assert!(line.width() <= usize::from(width), "{width}: {line}");
+        }
+    }
 }

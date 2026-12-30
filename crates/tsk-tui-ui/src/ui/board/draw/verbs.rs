@@ -4,7 +4,9 @@ use std::path::Path;
 
 use crate::domain::{HumanStatus, TaskScope};
 use crate::ui::capture::CaptureField;
-use crate::ui::render::{self, BoardSurface, NavChipKind, NavChipPaint, NavPaint, VerbEntry};
+use crate::ui::render::{
+    self, BoardSurface, HomePaint, NavChipKind, NavChipPaint, NavPaint, VerbEntry,
+};
 use crate::ui::tier;
 
 use super::super::chrome::{notice_framed, row_width, DELETE_NOTICE_UNDO};
@@ -493,6 +495,14 @@ pub(super) fn nav_paint(model: &BoardModel) -> NavPaint {
         _ => None,
     };
     NavPaint {
+        // The preview is a column of the board that says it.
+        home: model
+            .home_chip()
+            .filter(|_| !model.preview_seat)
+            .map(|label| HomePaint {
+                label,
+                is_closed: model.is_home_closed(),
+            }),
         active: model.nav_tab(),
         slot2_label,
         slot2_project: model.selected_project().is_some() || model.focus_is_archived(),

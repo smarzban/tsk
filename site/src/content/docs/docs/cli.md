@@ -21,7 +21,7 @@ tsk list
 
 | Command | Does |
 | --- | --- |
-| `tsk` | Open the board |
+| [`tsk [--home <name>]`](#the-board) | Open the board. Any other argument before a command is a usage error, exit 2 |
 | `tsk capture [--home <name>] [--state-dir <dir>]` | Open [quick capture](/docs/capture/#in-the-terminal); saving or discarding exits. Any other argument is a usage error, exit 2 |
 | [`tsk add`](#add) | Add a task, or every task in a JSON plan |
 | [`tsk list`](#list) | Read tasks |
@@ -135,9 +135,21 @@ tsk status work:T12 done
 | `unknown-home` | No Home here has that name, this repository, or the project you named |
 | `ambiguous-home` | More than one Home has this checkout, its `origin`, or a project of that name |
 | `home-mismatch` | `--home` and the task name different Homes |
-| `home-pinned` | `TSK_HOME` is another Home than the one the command names, or the command has `--all-homes` |
+| `home-pinned` | `TSK_HOME` is another Home than the one the command names, or the command has `--all-homes` or `--home all` |
 | `other-home` | The command is about tasks of two Homes, or tells one Home of another one's directory |
 | `home-unreadable` | The copy of a Home's board is missing or damaged, so nobody can tell. `tsk list --home <name>` gets it again |
+
+### The board
+
+With several Homes, `tsk` opens the board of each one in one window. `shift+H` [switches between them](/docs/board/#switch-home). The first of these that applies shows first:
+
+1. The Home in `tsk --home work`.
+2. The Home that this directory leads to, as in steps 4 and 5 above.
+3. The default Home, else the first one that `tsk home list` prints.
+
+- `tsk --home all` names none, so steps 2 and 3 decide.
+- With `TSK_HOME` set, the board opens for that Home alone. `--home` with another name, or with `all`, refuses with `home-pinned`.
+- On a machine with one Home or none, `tsk --home all` opens the one board there is.
 
 ## add
 

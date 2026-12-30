@@ -13,7 +13,7 @@ use ratatui_core::terminal::Frame;
 use crate::domain::TaskScope;
 use crate::ui::capture::CaptureField;
 use crate::ui::edit::{escaped_line_window, wrapped_edit_rows, EditBuffer};
-use crate::ui::input::help_card_lines_shared;
+use crate::ui::input::{help_card_lines_shared, HelpFor};
 use crate::ui::mouse::BoardPopup;
 use crate::ui::present_line;
 use crate::ui::render::{
@@ -115,7 +115,13 @@ pub(super) struct OverlayPayloads {
 impl OverlayPayloads {
     pub(super) fn collect(model: &BoardModel) -> Self {
         let help_lines = if model.input_mode() == BoardInputMode::Help {
-            help_card_lines_shared(model.help_query(), model.env_choice(&[]))
+            help_card_lines_shared(
+                model.help_query(),
+                HelpFor {
+                    environments: model.env_choice(&[]),
+                    homes: model.has_several_homes(),
+                },
+            )
         } else {
             std::sync::Arc::from([])
         };
@@ -369,6 +375,7 @@ impl OverlayPayloads {
                 Some(crate::ui::board::ListPickerKind::Env) => "run on",
                 Some(crate::ui::board::ListPickerKind::GroupBy) => "group by",
                 Some(crate::ui::board::ListPickerKind::SortBy) => "sort by",
+                Some(crate::ui::board::ListPickerKind::Home) => "Home",
                 _ => "filter",
             };
             return Some(QueueOverlay::ScopeDropdown {

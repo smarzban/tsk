@@ -65,6 +65,17 @@ impl BoardModel {
             ];
         }
         let mut commands = Vec::new();
+        if self.has_several_homes() {
+            commands.push(command("switch Home…", BoardIntent::OpenHomePicker));
+        }
+        // There is no board to do anything on.
+        if self.is_home_closed() {
+            commands.extend([
+                command("show all keys", BoardIntent::OpenHelp),
+                command("quit", BoardIntent::Quit),
+            ]);
+            return commands;
+        }
         // Only while there is something to settle.
         if self.chrome.sync_trouble.is_some() {
             commands.push(command("settle sync conflict…", BoardIntent::OpenSyncCard));

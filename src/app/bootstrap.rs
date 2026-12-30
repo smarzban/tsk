@@ -1,4 +1,4 @@
-use crate::app::backend::{BoardBackend, BoardElsewhere};
+use crate::app::backend::{as_owner_of, BoardBackend, BoardElsewhere, RemoteBoardBackend};
 use crate::context::{build_snapshot, InvocationSnapshot, RawHostContext};
 use crate::domain::DomainState;
 use crate::store::{default_state_dir, TaskStore};
@@ -131,7 +131,23 @@ pub(in crate::app) fn record_notice_dismissals_without_blocking_persist(
 /// The view-model of a board on another machine. Nothing is seeded, backed up or written: all
 /// that belongs to the machine with the store.
 pub(in crate::app) fn model_elsewhere(board: &BoardElsewhere, full_board_open: bool) -> BoardModel {
-    let BoardElsewhere { backend, domain } = board;
+    model_of(&board.backend, &board.domain, full_board_open)
+}
+
+/// [`model_elsewhere`] for the board `domain` of `backend`.
+pub(in crate::app) fn model_of(
+    backend: &RemoteBoardBackend,
+    domain: &DomainState,
+    full_board_open: bool,
+) -> BoardModel {
+    as_owner_of(backend, || read_model_of(backend, domain, full_board_open))
+}
+
+fn read_model_of(
+    backend: &RemoteBoardBackend,
+    domain: &DomainState,
+    full_board_open: bool,
+) -> BoardModel {
     let snapshot = backend.snapshot(domain);
     let mut model = BoardModel::from_domain_for_snapshot(domain, &snapshot);
     backend.adopt_settings(&mut model);

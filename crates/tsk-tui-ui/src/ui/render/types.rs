@@ -420,6 +420,8 @@ pub struct QueueFrameModel<'a> {
 /// Persistent navigation row paint: three fixed tabs plus the destination control.
 #[derive(Debug, Clone)]
 pub struct NavPaint {
+    /// The Home whose board this is, where there are several.
+    pub home: Option<HomePaint>,
     /// Which tab is active (reverse-bold).
     pub active: NavTab,
     /// Slot 2's label: the selected project's name, `name · archived` in read-only
@@ -432,6 +434,15 @@ pub struct NavPaint {
     /// The group and sort controls, beside the chip. The projects index sorts its projects
     /// and has no group control.
     pub layout: Option<LayoutPaint>,
+}
+
+/// The Home whose board shows, for the header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HomePaint {
+    /// Its name, and what is not as usual about it.
+    pub label: String,
+    /// There is no board of it here: only its place.
+    pub is_closed: bool,
 }
 
 /// The current group and sort words the header's layout controls paint.
@@ -538,6 +549,8 @@ pub enum QueueHitTarget {
     NavGroup,
     /// The header's `sort: …` control: opens the sort picker.
     NavSort,
+    /// The header's Home, where there are several: opens the switcher.
+    NavHome,
     /// One painted row of the open palette, indexed exactly as
     /// `BoardModel::visible_commands()` orders them, so a click resolves straight to that
     /// command's own intent ( residual: mapped through the model's command list, never

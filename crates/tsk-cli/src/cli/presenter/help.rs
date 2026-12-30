@@ -235,7 +235,7 @@ pub(super) fn exit_line(success: &str, refusal: Option<&str>, store_io: bool) ->
 
 pub fn top_level_help() -> String {
     concat!(
-        "usage: tsk [capture] | <command> [args] | help [<command>] | --help | --version\n\n",
+        "usage: tsk [--home <name>] | [capture] | <command> [args] | help [<command>] | --help | --version\n\n",
         "Tasks\n",
         "  add       create a task, or every task in a JSON plan\n",
         "  list      read tasks\n",

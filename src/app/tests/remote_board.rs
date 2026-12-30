@@ -12,7 +12,7 @@ use super::*;
 use crate::app::backend::{open_over, BoardBackend, BoardElsewhere, RemoteBoardBackend};
 use crate::app::bootstrap::model_elsewhere;
 use crate::app::runtime::board_session_env;
-use crate::app::session::{BoardEvents, BoardSession, SessionEnv, Step};
+use crate::app::session::{BoardEvents, BoardSession, SessionEnv, Step, Turns};
 use crate::cli::home::link::HomeLink;
 use crate::cli::home::place::Launch;
 use crate::cli::home::route::Guard;
@@ -29,6 +29,8 @@ use crate::open::Opener;
 use crate::ui::mouse::{enable_terminal_input_on, TerminalInputGuard};
 use crate::ui::queue::NavTab;
 use crate::ui::text_select::frame_rows;
+
+mod home_shell;
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -59,14 +61,19 @@ impl HomeMachine {
 
     /// The same, reached at `url`: two Homes of one device have two addresses.
     fn at(url: &str, titles: &[&str]) -> Self {
-        let dir = temp_dir("home");
         let mut state = DomainState::new();
         for title in titles {
             let origin = ProvenanceOrigin::Manual;
             let created = state.create(*title, None, TaskScope::Global, origin, None);
             created.expect("task");
         }
-        TaskStore::new(&dir).save(&state).expect("save");
+        Self::serving(url, &state)
+    }
+
+    /// The same, with `state` for its board.
+    fn serving(url: &str, state: &DomainState) -> Self {
+        let dir = temp_dir("home");
+        TaskStore::new(&dir).save(state).expect("save");
         let way = TestHome::open_at(url, &dir);
         Self { dir, way }
     }
