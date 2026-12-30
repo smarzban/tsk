@@ -518,22 +518,26 @@ impl Session {
     /// Read until one whole frame shows all of `texts` together, whenever each of them came.
     #[allow(dead_code)]
     pub fn read_until_shown(&mut self, texts: &[&str]) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        let shows = |screen: &Screen| {
+        let shows = |rows: &[String]| {
             let mut texts = texts.iter();
-            screen.is_whole && texts.all(|text| !screen.places(text).is_empty())
+            texts.all(|text| rows.iter().any(|row| row.contains(text)))
         };
-        while !shows(&self.screen) {
-            let screen = || {
-                let rows = self.screen.rows.iter();
-                let rows = rows.map(|row| row.iter().filter(|cell| **cell != COVERED).collect());
-                rows.collect::<Vec<String>>().join("\n")
-            };
-            assert!(
-                Instant::now() < deadline,
-                "never: {texts:?} on\n{}",
-                screen()
-            );
+        self.read_until_screen(&format!("{texts:?}"), shows);
+    }
+
+    /// Read until the rows of one whole frame are as `is_it` says.
+    #[allow(dead_code)]
+    pub fn read_until_screen(&mut self, what: &str, is_it: impl Fn(&[String]) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let rows = self.screen.rows.iter();
+            let rows = rows.map(|row| row.iter().filter(|cell| **cell != COVERED).collect());
+            let rows: Vec<String> = rows.collect();
+            if self.screen.is_whole && is_it(&rows) {
+                return;
+            }
+            let late = Instant::now() >= deadline;
+            assert!(!late, "never: {what} on\n{}", rows.join("\n"));
             if self.read_tty(&mut [0; 8192]) == 0 {
                 std::thread::sleep(Duration::from_millis(20));
             }

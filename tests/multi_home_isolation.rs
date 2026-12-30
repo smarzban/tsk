@@ -26,6 +26,8 @@ struct Side {
     machine: &'static str,
     /// What the laptop calls it.
     name: &'static str,
+    /// What a leak calls it here: two Homes may have had one name.
+    title: &'static str,
     /// In no text, path or key of anybody else. Letters and digits alone, so that nothing escapes it.
     canary: &'static str,
     /// The machine that runs its agents.
@@ -35,12 +37,14 @@ struct Side {
 const PERSONAL: Side = Side {
     machine: "board",
     name: "personal",
+    title: "personal",
     canary: "heronp7q2",
     runner: "board-runner",
 };
 const WORK: Side = Side {
     machine: "office",
     name: "work",
+    title: "work",
     canary: "ospreyw8k3",
     runner: "office-runner",
 };
@@ -57,8 +61,15 @@ const TWIN: &str = "Fix login timeout";
 
 struct Isles {
     homes: Homes,
-    /// What nobody but that Home may have, for each of [`SIDES`].
-    marks: [Vec<String>; 2],
+    /// Every Home that the laptop ever joined.
+    joined: Vec<Joined>,
+}
+
+struct Joined {
+    side: Side,
+    id: String,
+    /// What nobody else may have.
+    marks: Vec<String>,
 }
 
 impl Side {
@@ -86,7 +97,7 @@ impl Isles {
         let homes = Homes::new();
         let mut isles = Self {
             homes,
-            marks: SIDES.map(|side| vec![side.canary.to_string()]),
+            joined: Vec::new(),
         };
         isles.boards();
         for side in SIDES {
@@ -150,17 +161,21 @@ impl Isles {
         let code = self.homes.code_at(side.machine, "laptop", "owner");
         let args = ["join", "--ssh", side.machine, "--home", side.name];
         said(&self.typing("laptop", &args, &code), &args);
-        let mine = [
+        self.knows(side);
+    }
+
+    /// From now on `side` is one that nothing may get to, nor anything of it to another.
+    fn knows(&mut self, side: Side) {
+        let slot = self.slot(side);
+        let marks = vec![
+            side.canary.to_string(),
             format!("{}/", self.root(side.machine)),
             format!("{}/", self.root(side.runner)),
             self.home_id(side),
-            self.slot(side)
-                .file_name()
-                .expect("a slot")
-                .to_string_lossy()
-                .into(),
+            slot.file_name().expect("a slot").to_string_lossy().into(),
         ];
-        self.marks[side.at()].extend(mine);
+        let id = self.home_id(side);
+        self.joined.push(Joined { side, id, marks });
     }
 
     fn world(&self) -> &World {
@@ -334,12 +349,13 @@ impl Isles {
     fn leaks(&self) -> Vec<String> {
         let world = self.world();
         let mut leaks = Vec::new();
-        for side in SIDES {
+        for home in &self.joined {
+            let (side, title) = (home.side, home.side.title);
             let mut places = vec![
                 ("wire", world.words_to(side.machine).into_bytes()),
                 ("disk", everything(&world.state(side.machine))),
             ];
-            if side.at() == PERSONAL.at() {
+            if side.machine == PERSONAL.machine {
                 places.push(("backup", self.history(&self.backup())));
                 let clones = world.state(side.machine).join("backup-repos");
                 let clones = std::fs::read_dir(clones).expect("clones").flatten();
@@ -349,21 +365,23 @@ impl Isles {
             }
             for (place, found) in &places {
                 if !has(found, side.canary) {
-                    leaks.push(format!("the {place} of {} says nothing", side.name));
+                    leaks.push(format!("the {place} of {title} says nothing"));
                 }
             }
             // They need not be there any more, or yet.
             let runner = world.0.join(side.runner);
-            for (place, dir) in [("runner", runner), ("slot", self.slot_if_any(side))] {
-                if dir.is_dir() {
-                    places.push((place, everything(&dir)));
-                }
+            if runner.is_dir() {
+                places.push(("runner", everything(&runner)));
             }
-            let theirs = &self.marks[side.other().at()];
+            if let Some(slot) = self.slot_of(&home.id) {
+                places.push(("slot", everything(&slot)));
+            }
+            let others = self.joined.iter().filter(|other| other.id != home.id);
+            let theirs: Vec<_> = others.flat_map(|other| &other.marks).collect();
             for (place, found) in &places {
-                for word in theirs.iter().map(String::as_str).chain([NOBODYS]) {
+                for word in theirs.iter().map(|word| word.as_str()).chain([NOBODYS]) {
                     if has(found, word) {
-                        leaks.push(format!("the {place} of {} has {word}", side.name));
+                        leaks.push(format!("the {place} of {title} has {word}"));
                     }
                 }
             }
@@ -371,7 +389,8 @@ impl Isles {
         // What the laptop keeps beside its Homes is of none, and is no board.
         let is_beside = |path: &Path| path.file_name() != Some("homes".as_ref());
         let beside = tree_of(&self.state(), &is_beside);
-        for word in [PERSONAL.canary, WORK.canary, NOBODYS] {
+        let canaries = self.joined.iter().map(|home| home.side.canary);
+        for word in canaries.chain([NOBODYS]) {
             if has(&beside, word) {
                 leaks.push(format!("the laptop has {word} beside its Homes"));
             }
@@ -385,12 +404,14 @@ impl Isles {
         leaks
     }
 
-    fn slot_if_any(&self, side: Side) -> PathBuf {
-        let list = std::fs::read_to_string(self.state().join("home.json")).unwrap_or_default();
-        match list.contains(&format!("\"{}\"", side.name)) {
-            true => self.slot(side),
-            false => self.state().join("no such slot"),
-        }
+    /// Where the laptop keeps what it has of the Home `id`, whatever that is called by now.
+    fn slot_of(&self, id: &str) -> Option<PathBuf> {
+        let list = std::fs::read(self.state().join("home.json")).ok()?;
+        let list: Value = serde_json::from_slice(&list).expect("JSON");
+        let mut homes = list["homes"].as_array().expect("Homes").iter();
+        let home = homes.find(|home| home["home_id"] == id)?;
+        let slot = home["slot"].as_str().expect("a slot");
+        Some(self.state().join("homes").join(slot))
     }
 
     /// Every commit, tree and file that was ever in the repository at `path`, and its refs.
@@ -502,15 +523,32 @@ impl Isles {
     }
 }
 
-/// Have the list of all Homes show T12 of `side` alone, with the cursor on it.
+/// Have the list of all Homes show T12 of `side` alone, with the cursor on it, and see that it does.
 fn finds_the_twin_of(all: &mut Session, side: Side) {
     all.send(format!("/T12 {}\r", side.canary).as_bytes());
+    let row = format!("T12 {TWIN}  app \u{b7} {}", side.name);
+    all.read_until_screen("one of the two", |rows| {
+        is_filtered(rows)
+            && rows.iter().filter(|it| it.contains(TWIN)).count() == 1
+            && rows.iter().any(|it| it.contains(&row))
+    });
 }
 
-/// Back to every row. What follows an escape at once would be one key with it.
+/// Back to every row, from a screen that was seen without them: else those would still be the ones of
+/// before the search, and what is typed next would be one key with the escape.
 fn ends_the_search(all: &mut Session) {
+    all.read_until_screen("a search", is_filtered);
     all.send(b"\x1b");
-    all.read_until_shown(&BOTH_DESKS);
+    all.read_until_screen("both desks and no search", |rows| {
+        let has = |text: &str| rows.iter().any(|row| row.contains(text));
+        BOTH_DESKS.iter().all(|row| has(row)) && !has("/T12 ")
+    });
+}
+
+/// Neither desk shows, though both have more than what was looked for.
+fn is_filtered(rows: &[String]) -> bool {
+    let shows = |text: &&str| rows.iter().any(|row| row.contains(*text));
+    !BOTH_DESKS.iter().any(|row| shows(row))
 }
 
 /// The first row of either desk on the list of all Homes, as it ends.
@@ -646,7 +684,23 @@ fn case_02_offline_each_checkout_leads_to_its_own_home() {
     let heard = SIDES.map(|side| isles.world().words_to(side.machine));
     for side in SIDES {
         let checkout = isles.checkout(side);
-        assert!(isles.ok_at(&checkout, &["list"]).contains(TWIN));
+        // T12 has one title in both, so what tells them apart is in the notes.
+        let read = |args: &[&str]| -> Value {
+            let read = isles.ok_at(&checkout, args);
+            assert!(!read.contains(side.other().canary), "{args:?}: {read}");
+            serde_json::from_str(&read).expect("one JSON value")
+        };
+        let shown = read(&["list", "T12", "--json"]);
+        assert_eq!(shown[0]["title"], TWIN);
+        assert_eq!(shown[0]["notes"], json!(side.says("only")));
+        let listed = read(&["list", "--json"]);
+        let there = json!(isles.path(side.machine, &app(side)));
+        assert_eq!(
+            (&listed[0]["number"], &listed[0]["project"]),
+            (&json!(12), &there)
+        );
+        let desk = read(&["list", "--desk", "--json"]);
+        assert_eq!(desk[0]["title"], json!(side.says("errand 1")));
         let title = side.says("on a train");
         let added = isles.ok_at(&checkout, &["add", "-t", &title]);
         assert!(added.contains("added L-"), "{added}");
@@ -858,7 +912,20 @@ fn case_06_the_list_of_all_homes_has_both_and_changes_one() {
 
     // The projects are two as well, by one name.
     all.send(b"3");
-    all.read_until_shown(&["personal", "work", "app"]);
+    all.read_until_screen("the projects of each Home", |rows| {
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|row| row.trim_matches([' ', '\u{25b8}']))
+            .collect();
+        let has_its_app = |home: &str| {
+            let at = rows.iter().position(|row| *row == home);
+            at.is_some_and(|at| rows[at + 1].starts_with("app "))
+        };
+        let is_a_task = |row: &&str| row.contains(" errand ") || row.contains(TWIN);
+        rows.iter().any(|row| row.starts_with("PROJECT "))
+            && !rows.iter().any(is_a_task)
+            && SIDES.iter().all(|side| has_its_app(side.name))
+    });
     quit(all);
     isles.sealed();
 }
@@ -1127,9 +1194,10 @@ fn case_12_a_revoked_home_closes_alone() {
 /// what it had.
 #[test]
 fn case_13_a_home_in_the_place_of_another_gets_nothing_of_it() {
-    let isles = Isles::new();
+    let mut isles = Isles::new();
     let annex = Side {
         machine: "annex",
+        title: "the annex",
         canary: "wrenz6v4",
         runner: "annex-runner",
         ..WORK
@@ -1161,23 +1229,11 @@ fn case_13_a_home_in_the_place_of_another_gets_nothing_of_it() {
     isles.ok(&["sync", "--home", WORK.name]);
     said(&isles.homes.join(&join, &code()), &join);
 
+    // From here on the search knows three Homes.
+    isles.knows(annex);
+    let world = isles.world();
     let new = isles.slot(annex);
     assert!(new != old && !old.exists());
-    let has_now = [
-        ("slot", everything(&new)),
-        ("wire", world.words_to(annex.machine).into_bytes()),
-        ("disk", everything(&world.state(annex.machine))),
-    ];
-    let marks = isles.marks.concat();
-    for (place, found) in &has_now {
-        assert!(has(found, annex.canary) || *place == "wire", "{place}");
-        for word in &marks {
-            assert!(
-                !has(found, word),
-                "{word} got into the {place} of the new one"
-            );
-        }
-    }
     assert!(!new.join("owner-key.json").exists());
     assert_ne!(isles.ok(&["approve", "--key", "--home", "work"]), keys[1]);
     assert_eq!(
@@ -1185,6 +1241,9 @@ fn case_13_a_home_in_the_place_of_another_gets_nothing_of_it() {
         keys[0]
     );
     assert!(isles.ok(&["list", "work:T12"]).contains(annex.canary));
+    let title = annex.says("for the new one");
+    isles.ok(&["add", "--home", "work", "-t", &title]);
+    assert!(isles.has(annex, &title) && !isles.has(WORK, &title));
     // Where Work's clone is, this one has no more of a claim than Personal has.
     let there = isles.checkout(WORK);
     isles.refused_unheard(&there, &["add", "-t", NOBODYS], "ambiguous-home");
@@ -1195,6 +1254,15 @@ fn case_13_a_home_in_the_place_of_another_gets_nothing_of_it() {
     let title = PERSONAL.says("on a train");
     assert_eq!(isles.task(PERSONAL, 12).title, title);
     isles.sealed();
+
+    // It would have been found, in the backup too, and what is Personal's at the new one.
+    isles.there(PERSONAL, &["add", "--desk", "-t", annex.canary]);
+    isles.there(annex, &["add", "--desk", "-t", PERSONAL.canary]);
+    isles.backs_up();
+    let places = ["disk", "backup", "clone of the backup"];
+    let told = places.map(|place| format!("the {place} of personal has {}", annex.canary));
+    let back = format!("the disk of the annex has {}", PERSONAL.canary);
+    assert_eq!(isles.leaks(), [&told[..], &[back]].concat());
 }
 
 /// Case 14. A Home that is forgotten leaves nothing on the laptop, and what waits for it is not lost.
@@ -1212,7 +1280,7 @@ fn case_14_a_forgotten_home_leaves_nothing_behind() {
     let before = everything(&personal);
     isles.ok(&forget);
     let kept = everything(&isles.state());
-    for word in &isles.marks[WORK.at()] {
+    for word in &isles.joined[WORK.at()].marks {
         assert!(!has(&kept, word), "{word} is still on the laptop");
     }
     assert_eq!(everything(&personal), before);
@@ -1268,7 +1336,24 @@ fn case_15_a_machine_with_named_homes_is_no_runner() {
 #[test]
 fn case_16_the_backup_of_personal_has_nothing_of_work() {
     let isles = Isles::new();
+    // It is there and takes a push, so that only the laptop can be why it stays empty.
     let target = isles.world().0.join("laptop.git");
+    std::fs::create_dir_all(&target).expect("a directory");
+    let bare = ["init", "--quiet", "--bare", "--initial-branch=trunk"];
+    let world = isles.world();
+    world.git("laptop", target.to_str().expect("utf-8"), &bare);
+    let got_nothing = || {
+        for args in [
+            &["rev-list", "--all"][..],
+            &["for-each-ref"],
+            &["cat-file", "--batch-all-objects", "--batch-check"],
+        ] {
+            let mut git = world.command("laptop", "git");
+            let output = git.arg("-C").arg(&target).args(args).output().expect("git");
+            assert!(output.status.success(), "{}", text(&output.stderr));
+            assert_eq!(text(&output.stdout), "", "the laptop made a backup");
+        }
+    };
     let settings = format!("[[backup]]\nurl = {:?}\nevery = \"save\"\n", target);
     std::fs::write(isles.state().join("config.toml"), settings).expect("write");
     for side in SIDES {
@@ -1280,6 +1365,7 @@ fn case_16_the_backup_of_personal_has_nothing_of_work() {
             let named = |home: &str| {
                 let mut command = isles.world().ready("laptop", args);
                 let output = command.env("TSK_HOME", home).output();
+                got_nothing();
                 refused(&output.expect("run tsk"), "home-only");
             };
             named(side.name);
@@ -1318,7 +1404,7 @@ fn case_16_the_backup_of_personal_has_nothing_of_work() {
     quit(all);
     isles.sealed();
 
-    assert!(!target.exists(), "the laptop made no backup");
+    got_nothing();
     let pushed = text(&isles.history(&backup));
     let commits = pushed
         .lines()

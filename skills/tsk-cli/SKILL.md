@@ -52,18 +52,18 @@ agent). `tsk checks T12 set 1=passed 2=failed` only on a review that is on you.
 
 ## Reading the board
 
-Needs-you rows first. Add to `tsk list --json --compact`:
+Needs-you first. Add to `tsk list --json --compact`:
 
 | The user asks | Add |
 | --- | --- |
 | what needs me / in motion | `--needs-you` / `--in-motion` |
 | what's next, inbox | `--on-deck`, `--open` |
 | how many | `--summary`, `--count` |
-| elsewhere | `--all`, `--desk`, `-p <project>`, `--all-homes` |
+| elsewhere | `--all`, `--desk`, `-p <project>` |
 | a thread, a person, words | `--thread X`, `--assignee <name>`, `-q <words>` |
 | done, archived, deleted | `--done`, `--archived`, `--deleted` |
 
-Many rows: `--format tsv` (no `--json`), `--limit`. Wait with these filters on
+Many: `--format tsv` (no `--json`), `--limit`. Wait with these filters on
 `tsk watch --once --json`, never a `list` loop.
 
 ## Exit codes
@@ -81,14 +81,15 @@ On a paired device `tsk` uses its Home's board. `home-only`, `role-refused`: ski
 `1 change to be sent`: saved, never repeat it. `L-a3f2`: no number yet.
 `no-answer`: read before retry. `home-unreachable`, `revoked`, a conflict: tell the user.
 
-**Several Homes:** name one, `work:T12` or `--home work`. A command is for one Home.
-`home-required`, `unknown-home`, `ambiguous-home`: ask which; a wrong one hears of this repo.
+**Several Homes:** name one, `work:T12` or `--home work`. One per command;
+only `list` and `sync` take `--all-homes`.
+`home-required`, `unknown-home`, `ambiguous-home`: ask which. A wrong one hears of this repo.
 `home-pinned`, `other-home`: tell the user.
 
 ## Dispatch and cleanup
 
 Only when asked, merges too. Run `tsk guide dispatch` first. Never clean your own worktree.
-`already-dispatched` can be a launch still under way: wait, then read it; `--again` only if
+`already-dispatched` can be a launch still under way: wait, reread it; `--again` only if
 asked. `no_launch`, `not-approved`: tell the user. Never run `tsk approve`.
 
 ## Refine a task
