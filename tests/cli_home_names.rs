@@ -101,7 +101,7 @@ impl Two {
     }
 
     /// Where the Home called `name` is on the laptop.
-    fn slot(&self, name: &str) -> PathBuf {
+    pub(crate) fn slot(&self, name: &str) -> PathBuf {
         let list = std::fs::read(self.state().join("home.json")).expect("a list");
         let list: Value = serde_json::from_slice(&list).expect("JSON");
         let homes = list["homes"].as_array().expect("Homes");

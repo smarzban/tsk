@@ -160,8 +160,9 @@ impl Launch {
         })
     }
 
-    /// The places that the name of `file` tells of: its repository, and each directory that it is
-    /// below. None for a URL, and for what is no whole path here.
+    /// The places that the name of `file` tells of, the nearest first: its repository, and each
+    /// directory that it is below. Those above a repository are among them, as it may be a submodule
+    /// or lie in a directory that is a project. None for a URL, and for what is no whole path here.
     pub fn around(file: &str) -> Vec<Self> {
         let file = Path::new(file.trim());
         if !file.has_root() {
@@ -185,10 +186,6 @@ impl Launch {
             if let Some(launch) = launch.filter(|launch| !around.contains(launch)) {
                 around.push(launch);
             }
-            // What is above a repository is not what it is in.
-            if around.last().is_some_and(|it: &Self| it.in_git) {
-                break;
-            }
         }
         around
     }
@@ -203,15 +200,12 @@ impl Launch {
     }
 }
 
-/// Whether `token` names a directory and not a project. A title may have a `/` in it, so between the
-/// two only a directory that is there says that it is one.
+/// Whether `token` names a directory and not a project: a whole path, or one that begins with `~`,
+/// `.` or `..`. What lies about where a command is run never makes a directory of a name.
 pub fn is_path(token: &str) -> bool {
     let is_separator = |c: char| c == '/' || (cfg!(windows) && c == '\\');
     let first = token.split(is_separator).next();
-    token.starts_with('~')
-        || Path::new(token).is_absolute()
-        || matches!(first, Some("." | ".."))
-        || token.contains(is_separator) && Path::new(token).is_dir()
+    token.starts_with('~') || Path::new(token).is_absolute() || matches!(first, Some("." | ".."))
 }
 
 /// The directory `path` that a person named, from the root on, also when it is not there.

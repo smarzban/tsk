@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::offline::{needs_home, Keeper, Kept};
-use super::place::{absolute, is_path, Claim, Known, Launch, Place};
+use super::place::{absolute, is_path, Known, Launch, Place};
 use super::route::{By, Others, Routed};
 use super::translate::{translate, Untranslated};
 use super::{joined, name_of, Client, Failure, HomeBoard, HomeError, ANSWER};
@@ -203,20 +203,15 @@ impl HomeSession {
     }
 
     /// For the one command that `routed` is for.
-    pub(super) fn for_command(self, routed: Routed) -> Self {
-        // The copy that was looked at may be older than what this Home has by now. Then it is told
-        // nothing that it does not say itself: it has that very checkout, and no other one has.
-        let doubted = routed.doubted.filter(|launch| {
-            let board = self.board.borrow();
-            let known = launch.place.known(&board.state, board.machine());
-            known.claim() == Claim::Here && !routed.others.may_have(&launch.place)
-        });
-        let withheld = routed.withheld.filter(|_| doubted.is_none());
+    pub(super) fn for_command(self, mut routed: Routed) -> Self {
+        let board = self.board.borrow();
+        routed.hear(&board.state, board.machine());
+        drop(board);
         Self {
             called: routed.home.name,
             is_flagged: routed.by == By::Flag,
-            launch: routed.launch.or(doubted),
-            withheld,
+            launch: routed.launch,
+            withheld: routed.withheld,
             others: routed.others,
             ..self
         }

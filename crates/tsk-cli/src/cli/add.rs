@@ -8,7 +8,7 @@ use crate::agents::AgentProfiles;
 use crate::cli::common;
 use crate::cli::context::InvocationContext;
 use crate::cli::home::words::split_home;
-use crate::cli::parser::{FlagAdd, TaskAddress};
+use crate::cli::parser::{parse_after, FlagAdd, TaskAddress};
 use crate::dispatch::exec::BaseChecks;
 use crate::domain::{
     normalize_thread, thread_refusal_message, Assignee, DomainState, HumanStatus, ProvenanceOrigin,
@@ -372,28 +372,98 @@ pub fn run(input: FlagAdd, context: &InvocationContext) -> Result<FlagAddResult,
 }
 
 /// The Homes that tasks in the `after` of a plan's items are said to be of, each once.
-pub(crate) fn homes_in_plan(values: &[Value]) -> Vec<HomeName> {
+pub(crate) fn homes_in_plan(values: &[&Value]) -> Vec<HomeName> {
     let after = values.iter().filter_map(|item| item["after"].as_array());
     let named = after.flatten().filter_map(|task| {
         let (home, rest) = split_home(task.as_str()?)?;
-        crate::cli::parser::parse_after(rest).ok().map(|_| home)
+        parse_after(rest).ok().map(|_| home)
     });
     let named: std::collections::BTreeSet<HomeName> = named.collect();
     named.into_iter().collect()
 }
 
-/// Have the tasks in the `after` of `item` that are said to be of the Home at work go without it.
-/// Any other stays, and is no task here.
-fn without_own_home(mut item: Value, context: &InvocationContext) -> Value {
+/// `item` with each text in its `after` as `named` has it.
+fn with_after(mut item: Value, named: impl Fn(&str) -> &str) -> Value {
     if let Some(after) = item.get_mut("after").and_then(Value::as_array_mut) {
         for task in after {
-            let own = task.as_str().map(|text| context.own_task(text).to_string());
-            if let Some(own) = own {
-                *task = Value::String(own);
+            let name = task.as_str().map(|text| named(text).to_string());
+            if let Some(name) = name {
+                *task = Value::String(name);
             }
         }
     }
     item
+}
+
+/// The items of a plan that [`run_plan`] goes on with, whichever Home it is run for: a task of any
+/// Home may be the one that an item runs after.
+pub(crate) fn sound_items(values: &[Value]) -> Vec<&Value> {
+    fn bare(text: &str) -> &str {
+        let named = split_home(text).filter(|(_, rest)| parse_after(rest).is_ok());
+        named.map_or(text, |(_, rest)| rest)
+    }
+    let items = values.iter().map(|item| with_after(item.clone(), bare));
+    let sound = Sorted::of(items).valid;
+    sound.iter().map(|item| &values[item.i]).collect()
+}
+
+/// The items of a plan, each looked at by itself.
+struct Sorted {
+    valid: Vec<PlanItem>,
+    failed: Vec<Failed>,
+    /// Every `ref` that one of them has.
+    refs: Vec<String>,
+}
+
+impl Sorted {
+    fn of(values: impl Iterator<Item = Value>) -> Self {
+        let mut valid = Vec::new();
+        let mut failed = Vec::new();
+        for (i, value) in values.enumerate() {
+            match parse_plan_item(i, value) {
+                Ok(item) => valid.push(item),
+                Err(item_failure) => failed.push(item_failure),
+            }
+        }
+        // A ref two items share names neither: both fail, and so does what runs after it.
+        let mut seen: Vec<String> = Vec::new();
+        let mut shared: Vec<String> = Vec::new();
+        for plan_ref in valid
+            .iter()
+            .filter_map(|item| item.plan_ref.as_ref())
+            .chain(
+                failed
+                    .iter()
+                    .filter_map(|failure| failure.plan_ref.as_ref()),
+            )
+        {
+            if seen.contains(plan_ref) {
+                if !shared.contains(plan_ref) {
+                    shared.push(plan_ref.clone());
+                }
+            } else {
+                seen.push(plan_ref.clone());
+            }
+        }
+        let (valid, duplicated): (Vec<PlanItem>, Vec<PlanItem>) = valid
+            .into_iter()
+            .partition(|item| item.plan_ref.as_ref().is_none_or(|r| !shared.contains(r)));
+        for item in duplicated {
+            let plan_ref = item.plan_ref.clone().expect("a duplicated item has a ref");
+            failed.push(Failed {
+                i: item.i,
+                plan_ref: Some(plan_ref.clone()),
+                title: Some(item.title),
+                code: "invalid-ref",
+                error: format!("ref {plan_ref} is used by more than one item"),
+            });
+        }
+        Self {
+            valid,
+            failed,
+            refs: seen,
+        }
+    }
 }
 
 /// Create every valid item from a parsed JSON plan in one durable write. An item runs after
@@ -404,48 +474,13 @@ pub fn run_plan(
     state_dir: Option<std::path::PathBuf>,
     context: &InvocationContext,
 ) -> Result<PlanResult, AddError> {
-    let mut valid = Vec::new();
-    let mut failed = Vec::new();
-    for (i, value) in values.into_iter().enumerate() {
-        match parse_plan_item(i, without_own_home(value, context)) {
-            Ok(item) => valid.push(item),
-            Err(item_failure) => failed.push(item_failure),
-        }
-    }
-    // A ref two items share names neither: both fail, and so does what runs after it.
-    let mut seen: Vec<String> = Vec::new();
-    let mut shared: Vec<String> = Vec::new();
-    for plan_ref in valid
-        .iter()
-        .filter_map(|item| item.plan_ref.as_ref())
-        .chain(
-            failed
-                .iter()
-                .filter_map(|failure| failure.plan_ref.as_ref()),
-        )
-    {
-        if seen.contains(plan_ref) {
-            if !shared.contains(plan_ref) {
-                shared.push(plan_ref.clone());
-            }
-        } else {
-            seen.push(plan_ref.clone());
-        }
-    }
-    let (valid, duplicated): (Vec<PlanItem>, Vec<PlanItem>) = valid
-        .into_iter()
-        .partition(|item| item.plan_ref.as_ref().is_none_or(|r| !shared.contains(r)));
-    for item in duplicated {
-        let plan_ref = item.plan_ref.clone().expect("a duplicated item has a ref");
-        failed.push(Failed {
-            i: item.i,
-            plan_ref: Some(plan_ref.clone()),
-            title: Some(item.title),
-            code: "invalid-ref",
-            error: format!("ref {plan_ref} is used by more than one item"),
-        });
-    }
-    let all_refs = seen;
+    // The tasks of the Home at work go without its name. One of any other Home is no task here.
+    let own = |item| with_after(item, |text| context.own_task(text));
+    let Sorted {
+        valid,
+        mut failed,
+        refs: all_refs,
+    } = Sorted::of(values.into_iter().map(own));
 
     if valid.is_empty() {
         failed.sort_by_key(|failure| failure.i);
@@ -1042,9 +1077,7 @@ fn parse_plan_fields(i: usize, value: &Value) -> Result<PlanItem, Failed> {
                     Value::String(text) => match text.strip_prefix('@') {
                         Some(name) if valid_ref(name) => Some(AfterRef::Ref(name.to_string())),
                         Some(_) => None,
-                        None => crate::cli::parser::parse_after(text)
-                            .ok()
-                            .map(AfterRef::Task),
+                        None => parse_after(text).ok().map(AfterRef::Task),
                     },
                     _ => None,
                 };

@@ -416,7 +416,12 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   `None`, for the board and quick capture too. A session gets its place from there, never from the process.
   Only a relative path that a person typed, and `project link` without one, go by the directory of the process.
   Only a person who names both, the directory and the Home, has it told (`check_out`). `check_told` refuses
-  before the first dial, for directories, files and every project of a plan.
+  before the first dial, for directories, files and every project of a plan. The name of a file tells of every
+  directory above it, so `Launch::around` goes on above a repository.
+- What a plan is about is read from the items that `add::sound_items` leaves, by the rules of `run_plan`
+  itself. It takes a task of any Home for one: were it stricter than the run, a directory would pass unseen.
+- The kept copy of a Home may be older than its checkout. `Routed::hear` looks again on the board that came,
+  for a command, a quick capture and a board alike.
 - An open board asks once more before it tells of its directory (`Guard`), and the picker compares the slot
   and the id of what it showed: names and claims change while they are open.
 - `approve` and `sync resolve` need a Home that somebody named (`Needs::Said`). Each Home has its own

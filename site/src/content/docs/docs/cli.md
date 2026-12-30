@@ -95,7 +95,7 @@ Rows the board paints as `N1`, `N2`… are notices: starter tasks and release no
 | `--all` (`list` and `watch` only) | Every project and the desk |
 
 - A bare name for `add` must match exactly one project the board knows: one with tasks, an archived one, or the repository you are in. Otherwise it refuses with `unknown-project`.
-- Only an absolute path to an existing directory creates a new project. Relative and missing paths refuse. On a [paired device](/docs/environments/#work-on-a-device), a relative path to an existing directory works too.
+- Only an absolute path to an existing directory creates a new project. Relative and missing paths refuse. On a [paired device](/docs/environments/#work-on-a-device), a path that starts with `./` or `../` works too.
 - `tsk list -p <name>` lists nothing for an unknown name. When two or more projects share a name, it refuses with `unknown-project` and prints their paths (`Title (path)` when titled); pass a path instead.
 - A title matches before a basename, so `-p atlas` names the project titled `atlas` even when another project's folder is `atlas`.
 
@@ -116,11 +116,11 @@ A machine with [several Homes](/docs/environments/#several-homes) finds the Home
 **`TSK_HOME` is a fence.** While it is set, a command that names another Home refuses with `home-pinned`: by `--home`, by `work:T12`, or by `--all-homes` on a machine with several.
 
 - It goes by the copies of the boards on this machine, so it works offline too. While it looks, no Home hears of your directory.
-- `-p <path>` stands in for the directory you are in, also a path such as `../atlas`. In a JSON plan each `project` does, and all of them have to lead to one Home.
+- `-p <path>` stands in for the directory you are in, also a path such as `../atlas`. In a JSON plan each `project` does, and all of them have to lead to one Home. An item with a mistake in it does not count: it fails alone.
 - A repository that no Home has refuses with `unknown-home`, also when there is a default. Add one task with `--home work`, and `work` has it from then on.
 - A Home is not told of a directory that is another Home's. `tsk add --home work` there adds to the desk of `work`, and a line on stderr says so. The same `origin` does not change that.
 - To have two Homes share a directory, say it to the second one: `tsk project link atlas ~/code/atlas --home work`.
-- A file of a repository that is another Home's refuses as an artifact with `other-home`.
+- A file in a directory that is another Home's refuses as an artifact with `other-home`, also when it is in a repository inside of that directory.
 - One command changes tasks of one Home. `--after work:T12` on a task of another Home refuses with `other-home`, and so does a plan with tasks of two. Nothing is saved then.
 - `approve` and `sync resolve` never go by the directory. Name the Home, or set `TSK_HOME`.
 - `tsk list --all-homes` and [`tsk sync --all-homes`](#sync) ask every Home.

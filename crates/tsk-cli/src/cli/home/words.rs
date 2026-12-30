@@ -96,15 +96,17 @@ impl HomeWords {
         Self { about, ..self }
     }
 
-    /// The same, for the plan `items`: their projects, and the Homes of the tasks they run after.
+    /// The same, for the plan `items`: their projects, and the Homes of the tasks they run after. One
+    /// that is refused by itself is made nowhere, so what it names says nothing.
     pub(super) fn of_plan(mut self, items: &[Value]) -> Self {
+        let items = crate::cli::add::sound_items(items);
         let about = items.iter().map(|item| match item["project"].as_str() {
             Some(project) => About::of(project.to_string()),
             None => About::Here,
         });
         let about: std::collections::BTreeSet<About> = about.collect();
         self.about = about.into_iter().collect();
-        for home in crate::cli::add::homes_in_plan(items) {
+        for home in crate::cli::add::homes_in_plan(&items) {
             self.of_after(home);
         }
         self
@@ -333,11 +335,12 @@ mod tests {
             let line = ["add", "-t", "x", "-p", near];
             assert_eq!(about(&line).0, path(near), "{near}");
         }
-        // A title may look like a path that is not there.
-        for title in ["app", "CI/CD"] {
+        // The tests run in a directory that has the last one.
+        for title in ["app", "CI/CD", "src/cli"] {
             let line = ["add", "-t", "x", "-p", title];
             assert_eq!(about(&line).0, name(title), "{title}");
         }
+        assert!(std::path::Path::new("src/cli").is_dir());
         for line in [
             &["list", "-p", app][..],
             &["watch", "--once", "-p", app],

@@ -9,7 +9,7 @@ use super::offline::copy_of;
 use super::place::{Claim, Launch, Place};
 use super::words::{About, HomeWords, Told};
 use super::{Failure, HomeBoard, HomeError};
-use crate::domain::EnvId;
+use crate::domain::{DomainState, EnvId};
 use crate::homes::{
     ClientRoot, HomeName, HomeSlot, HomesError, Paired, Registry, ResolvedHome, HOME_ENV,
 };
@@ -169,7 +169,7 @@ impl Others {
     }
 
     /// Whether one of them has that very checkout, or nobody can tell.
-    pub(super) fn may_have(&self, place: &Place) -> bool {
+    fn may_have(&self, place: &Place) -> bool {
         let mut claims = self.0.iter().map(|other| other.claim(place));
         claims.any(|claim| !matches!(claim, Ok(Claim::No | Claim::Origin)))
     }
@@ -227,9 +227,8 @@ pub struct Routed {
     pub launch: Option<Launch>,
     /// Why not.
     pub withheld: Option<String>,
-    /// That place, for whoever finds that the kept copy of this Home was too old to say that it has
-    /// it. Nobody else looks at it.
-    pub(super) doubted: Option<Launch>,
+    /// That place, for [`Self::hear`] alone.
+    doubted: Option<Launch>,
     pub(super) others: Others,
     /// The names of all Homes here.
     names: Vec<HomeName>,
@@ -245,6 +244,20 @@ impl Routed {
             withheld: None,
             doubted: None,
             others: Others::default(),
+        }
+    }
+
+    /// What this Home says of itself: `board`, on which this machine is `here`. The copy that was
+    /// looked at may be older. Then it is told of no more than it says there: it has that very
+    /// checkout, and no other Home has.
+    pub fn hear(&mut self, board: &DomainState, here: &EnvId) {
+        let is_its_own = |launch: &Launch| {
+            launch.place.known(board, here).claim() == Claim::Here
+                && !self.others.may_have(&launch.place)
+        };
+        if self.doubted.as_ref().is_some_and(is_its_own) {
+            self.launch = self.doubted.take();
+            self.withheld = None;
         }
     }
 

@@ -687,6 +687,64 @@ fn a_plan_goes_where_all_of_its_projects_are() {
     assert_eq!(two.heard()[0], before[0]);
 }
 
+/// What is wrong with an item is told of that item. It is made nowhere, so what it names is no
+/// reason to keep the others.
+#[test]
+fn an_item_that_is_none_does_not_stop_the_others() {
+    let two = Two::new();
+    let (ours, theirs) = (two.repository("ours", None), two.repository("theirs", None));
+    let unknown = two.repository("unknown", Some("unknown"));
+    two.give("personal", &ours);
+    two.give("work", &theirs);
+    let from = Some(&*ours);
+    let wrong = [
+        (json!({"project": unknown}), "empty-title"),
+        (json!({"title": " ", "project": theirs}), "empty-title"),
+        (
+            json!({"title": "x", "project": "nobodys", "nots": 1}),
+            "invalid-item",
+        ),
+        (json!({"after": ["work:T1"]}), "empty-title"),
+        (
+            json!({"title": "x", "after": ["nobody:T1"], "due": "x"}),
+            "invalid-due",
+        ),
+        (json!(["x"]), "invalid-item"),
+    ];
+    let before = two.way("work").heard().len();
+    for (at, (wrong, code)) in wrong.into_iter().enumerate() {
+        let title = format!("good {at}");
+        let plan = json!([wrong, {"title": title}]).to_string();
+        let output = two.run(from, None, &["add"], &plan);
+        let said: Value =
+            serde_json::from_str(&output.stdout).unwrap_or_else(|_| panic!("{plan}: {output:?}"));
+        assert_eq!(output.code, 1, "{said}");
+        assert_eq!(said["created"][0]["title"], json!(title), "{said}");
+        assert_eq!(said["failed"][0]["code"], json!(code), "{said}");
+        assert_eq!(two.titles("personal").last(), Some(&title));
+    }
+    // Two items with one ref are both made nowhere.
+    let twice = json!({"title": "x", "ref": "a", "project": unknown});
+    let plan = json!([twice, twice, {"title": "good"}]).to_string();
+    let output = two.run(from, None, &["add"], &plan);
+    assert!(output.stdout.contains("invalid-ref"), "{output:?}");
+    assert_eq!(two.titles("personal").last(), Some(&"good".to_string()));
+    assert_eq!(two.way("work").heard().len(), before);
+    assert!(!two.way("personal").heard().contains("unknown-"));
+
+    // Every one that would be made still counts. A task of the plan's own Home is a good word.
+    let good = json!({"title": "x"});
+    for (item, code) in [
+        (json!({"title": "x", "project": unknown}), "unknown-home"),
+        (json!({"title": "x", "project": theirs}), "other-home"),
+        (json!({"title": "x", "after": ["work:T1"]}), "other-home"),
+    ] {
+        two.refuses_plan(from, &[], &json!([good, item]), code);
+    }
+    let after = json!([{"title": "x", "after": ["work:T1"], "project": ours}]);
+    two.refuses_plan(None, &["--home", "work"], &after, "other-home");
+}
+
 /// Whoever pipes a plan may take their time. What another Home got meanwhile is that one's.
 #[test]
 fn a_plan_is_read_before_anyone_is_looked_for() {
@@ -850,6 +908,53 @@ fn a_file_of_another_home_is_no_artifact() {
             .len(),
         2
     );
+}
+
+/// The name of a file tells of every directory above it, also of those above its repository.
+#[test]
+fn a_repository_inside_of_a_directory_of_another_home_hides_nothing() {
+    let two = Two::new();
+    let notes = two.root.join(format!("notes-{CANARY}"));
+    let nested = notes.join("nested");
+    std::fs::create_dir_all(&nested).expect("directory");
+    git(&nested, &["init", "-q"]);
+    two.give("personal", &notes);
+    let source = two.root.join("source");
+    std::fs::create_dir_all(&source).expect("directory");
+    git(&source, &["init", "-q"]);
+    let who = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
+    let commit = ["commit", "-q", "--allow-empty", "-m", "x"];
+    git(&source, &[&who[..], &commit].concat());
+    let ours = two.repository("ours", None);
+    let source = source.to_str().expect("utf-8");
+    let add = ["submodule", "add", "-q", source, "sub"];
+    git(
+        &ours,
+        &[&["-c", "protocol.file.allow=always"][..], &add].concat(),
+    );
+    two.give("personal", &ours);
+    let submodule = ours.join("sub");
+    let add = |home: &str, directory: &Path| {
+        let file = directory.join("a.png").to_str().expect("utf-8").to_string();
+        [
+            "artifacts".to_string(),
+            format!("{home}:T1"),
+            "add".into(),
+            file,
+        ]
+    };
+    for directory in [&nested, &submodule] {
+        let args = add("work", directory);
+        let args = args.each_ref().map(String::as_str);
+        two.refused(None, None, &args, "other-home");
+        let args = add("personal", directory);
+        two.ok(None, &args.each_ref().map(String::as_str));
+    }
+    assert!(!two.way("work").heard().contains(CANARY));
+    // One that work has is a path that it knows, wherever that is.
+    two.give("work", &nested);
+    let args = add("work", &nested);
+    two.ok(None, &args.each_ref().map(String::as_str));
 }
 
 /// One task of one Home. The others have a T1 as well, and text that only looks like it.

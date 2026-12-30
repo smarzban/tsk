@@ -530,6 +530,95 @@ fn a_directory_nearby_is_looked_up_like_any_other() {
     assert_eq!(routes.world().words_to("board"), "");
 }
 
+/// What lies about where a command is run makes no directory of a name. tsk gives no project a title
+/// with a `/`, and one that is in the file all the same is found.
+#[test]
+fn a_title_with_a_slash_is_no_directory() {
+    let routes = Routes::new();
+    let outside = routes.outside();
+    routes.world().change("board", |state| {
+        state.add_neutral_project("CI|CD").expect("a project");
+    });
+    let store = routes.world().state("board").join("tsk.json");
+    let titled = std::fs::read_to_string(&store).expect("a store");
+    std::fs::write(&store, titled.replace("CI|CD", "CI/CD")).expect("write");
+    routes.two.ok(&["list", "--desk", "--home", "personal"]);
+    let beside = std::path::Path::new(&outside).join("CI/CD");
+    std::fs::create_dir_all(&beside).expect("directory");
+    let beside = beside.to_str().expect("utf-8");
+    let given = ["project", "add", "Pipes", beside, "--home", "work"];
+    routes.ok(&outside, &given);
+    routes.listen();
+    routes.ok(&outside, &["add", "-t", "by title", "-p", "CI/CD"]);
+    assert_eq!(routes.world().words_to("office"), "");
+    assert_ne!(routes.scope("board", "by title"), TaskScope::Global);
+    let heard = routes.world().words_to("board");
+    routes.ok(&outside, &["add", "-t", "by path", "-p", "./CI/CD"]);
+    assert_eq!(routes.world().words_to("board"), heard);
+    assert_ne!(routes.scope("office", "by path"), TaskScope::Global);
+    // Nor is it one where no project is called that.
+    std::fs::create_dir_all(format!("{outside}/sub/dir")).expect("directory");
+    let bare = ["add", "-t", "x", "-p", "sub/dir"];
+    refused(&routes.at(&outside, &bare), "unknown-home");
+}
+
+/// The copy of `work` here is older than its checkout, and `personal` has a project with the same
+/// origin. Once `work` says itself that it has this one, it is no secret to it.
+#[test]
+fn a_home_that_got_the_checkout_since_has_it_through_every_door() {
+    let routes = Routes::new();
+    let canary = routes.canary.as_str();
+    let there = routes.world().repository("board", "canary", Some(NOBODYS));
+    routes.world().change("board", |state| {
+        add(state, "a clone of it", project(&there));
+    });
+    routes.ok(canary, &["list", "--desk", "--home", "personal"]);
+    routes.ok(canary, &["list", "--desk", "--home", "work"]);
+    let mirror = routes.two.slot("work").join("mirror.json");
+    let old = std::fs::read(&mirror).expect("a copy");
+    let given = ["project", "add", "Canary", canary, "--home", "work"];
+    routes.ok(canary, &given);
+    let stale = || std::fs::write(&mirror, &old).expect("write");
+
+    stale();
+    routes.ok(canary, &["add", "--home", "work", "-t", "by command"]);
+    let by_command = routes.scope("office", "by command");
+    assert_ne!(by_command, TaskScope::Global);
+
+    stale();
+    let mut capture = routes.on_a_terminal(canary, &["capture", "--home", "work"], &[]);
+    capture.output_until("cancel");
+    capture.send(b"by capture\x1b[13;2u");
+    assert!(capture.wait_exit(WAIT).success());
+    assert_eq!(routes.scope("office", "by capture"), by_command);
+
+    stale();
+    let mut board = routes.on_a_terminal(canary, &[], &[("TSK_HOME", "work")]);
+    board.output_until("Canary");
+    board.send(b"+");
+    board.output_until("add to");
+    board.send(b"by board\r");
+    let saved = || {
+        routes
+            .two
+            .titles("office")
+            .contains(&"by board".to_string())
+    };
+    eventually("saved", saved);
+    board.send(b"\x11");
+    assert!(board.wait_exit(WAIT).success());
+    assert_eq!(routes.scope("office", "by board"), by_command);
+
+    // While nobody says so, it is told nothing.
+    stale();
+    routes.reachable(false);
+    let added = routes.at(canary, &["add", "--home", "work", "-t", "offline"]);
+    assert!(
+        text(&added.stderr).contains("work is not told of it"),
+        "{added:?}"
+    );
+}
+
 /// While somebody looks at the names, one of them became another Home's.
 #[test]
 fn a_quick_capture_opens_the_home_that_was_shown() {

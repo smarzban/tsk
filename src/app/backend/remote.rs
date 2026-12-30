@@ -273,20 +273,26 @@ pub(in crate::app) struct BoardElsewhere {
 }
 
 /// Open the board of the Home that `routed` leads to, or the one that is kept here when it is out of
-/// reach. Refuses when there is none.
-pub(in crate::app) fn open_elsewhere(routed: Routed) -> Result<BoardElsewhere, Box<dyn Error>> {
+/// reach. Refuses when there is none. `routed` then knows what that board says of where it is opened.
+pub(in crate::app) fn open_elsewhere(
+    routed: &mut Routed,
+) -> Result<BoardElsewhere, Box<dyn Error>> {
     let ResolvedHome {
         machine_dir,
         home_dir,
         credentials,
         ..
-    } = routed.home;
+    } = routed.home.clone();
     let here = credentials.machine();
     let guard = Guard::new(ClientRoot::new(&machine_dir), credentials.home_id.clone());
     let name = name_of(&credentials);
     let link = HomeLink::keeping(credentials.clone(), &name, &home_dir, &credentials);
-    let BoardElsewhere { backend, domain } =
-        open_over(link, here, home_dir, routed.launch, OPEN_PATIENCE)?;
+    let BoardElsewhere {
+        mut backend,
+        domain,
+    } = open_over(link, here.clone(), home_dir, None, OPEN_PATIENCE)?;
+    routed.hear(&domain, &here);
+    backend.place = routed.launch.clone();
     Ok(BoardElsewhere {
         backend: backend.with_settings_in(machine_dir).guarded_by(guard),
         domain,
