@@ -908,7 +908,6 @@ impl BoardSession<RemoteBoardBackend> {
     pub(super) fn undo_only(&mut self, entry: &str) -> Result<String, Failure> {
         self.scoped(|it| {
             it.model.clear_marks();
-            it.model.take_said();
             let undone = it.store.undo_only(&mut it.domain, entry);
             if undone.is_ok() {
                 it.model.sync_from_domain(&it.domain);

@@ -344,6 +344,17 @@ fn marked_tasks_are_of_one_home() {
     assert_eq!(done.count(), marked[0], "{}", here.screen());
     assert_eq!(both.home("personal").load().tasks(), before.tasks());
     assert_eq!(here.marked(), [0, 0]);
+
+    // They end with the list, and so does the mode.
+    here.select("personal", id);
+    here.press(KeyCode::Char('M'));
+    here.press(KeyCode::Char(' '));
+    assert_eq!(here.marked(), [0, 1]);
+    here.go_to("personal");
+    here.go_to(ALL);
+    assert_eq!(here.marked(), [0, 0]);
+    let model = &here.shell.session("personal").model;
+    assert!(!model.mark_mode_active(), "{}", here.screen());
 }
 
 /// `ctrl+u` goes back through what was done here, each time in the Home where that was. After a delete the

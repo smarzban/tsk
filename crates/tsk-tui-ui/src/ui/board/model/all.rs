@@ -434,9 +434,11 @@ impl BoardModel {
         }
     }
 
-    /// What it said of something that was done, and not how its Home is doing.
+    /// What it said of something that was done, and not how its Home is doing. Nor what the list of all
+    /// Homes said here, of this one or of another.
     pub fn message_of_its_own(&self) -> Option<String> {
-        self.chrome.message.clone()
+        let is_own = self.chrome.message_of.is_none();
+        self.chrome.message.clone().filter(|_| is_own)
     }
 
     /// Say here what another board said, unless there was nothing.

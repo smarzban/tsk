@@ -280,6 +280,39 @@ fn undo_waits_for_a_save_that_failed() {
     assert_eq!(work.status(1), HumanStatus::Ready, "{}", here.screen());
 }
 
+/// Chosen on the palette, it closes that, and ends the marks of that Home like any verb.
+#[test]
+fn undo_from_the_palette_leaves_the_list_as_a_key_does() {
+    let (both, mut here, [id, _]) = one_each("at work", "at home");
+    here.select("work", id);
+    here.ctrl('n');
+    here.press(KeyCode::Char('M'));
+    here.press(KeyCode::Char(' '));
+    assert_eq!(here.marked(), [1, 0], "{}", here.screen());
+    here.press(KeyCode::Char(':'));
+    here.write("undo in work");
+    here.press(KeyCode::Enter);
+    here.shows("work · undone");
+    assert_eq!(both.home("work").status(1), HumanStatus::Open);
+    assert_eq!(here.marked(), [0, 0]);
+    let mode = here.shell.session("work").model.input_mode();
+    assert_eq!(mode, BoardInputMode::Normal);
+}
+
+/// What went wrong shows, and not what was said of the deleted task before.
+#[test]
+fn an_undo_that_failed_is_said_in_the_place_of_the_delete() {
+    let (both, mut here, [id, _]) = one_each("at work", "at home");
+    let work = both.home("work");
+    here.select("work", id);
+    here.ctrl('x');
+    here.ctrl('x');
+    here.shows("Deleted work:T1");
+    work.way.cut(Cut::BeforeTheSave);
+    here.ctrl('u');
+    here.shows("retry is safe");
+}
+
 /// A change made without its Home has no entry there that anybody here knows of.
 #[test]
 fn a_change_that_waits_is_not_what_undo_is_for() {

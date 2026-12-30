@@ -266,6 +266,31 @@ fn the_list_is_looked_at_as_before_once_any_board_is_there_again() {
     }
 }
 
+/// The board of one Home by itself is looked at in its own way, also when it opens after the list closed it.
+#[test]
+fn how_the_list_was_looked_at_is_not_for_the_board_of_one_home() {
+    let both = Both::new(&TITLES, &TITLES);
+    let mut here = both.open(None, None);
+    here.select("personal", both.home("personal").task(1).id);
+    look_closer(&mut here);
+    both.refuse("revoked");
+    here.until("it is closed", |it| !it.shell.is_open("personal"));
+    here.go_to("personal");
+    both.leave();
+    both.home("personal").way.come_back();
+    here.until("it is back", |it| it.shell.is_open("personal"));
+    here.shows("other");
+    assert!(!here.screen().contains("sort: title"), "{}", here.screen());
+    here.go_to(ALL);
+    is_looked_at_closer(&here);
+    // The list said that on the row of the other one. It is no word of that one, and past.
+    assert!(
+        !here.screen().contains("personal closed"),
+        "{}",
+        here.screen()
+    );
+}
+
 /// So does a search that is being written.
 #[test]
 fn a_search_goes_on_as_the_home_under_the_cursor_closes() {

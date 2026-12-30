@@ -38,6 +38,8 @@ pub(super) struct AllHomes {
     pub(super) shows: bool,
     pub(super) adds_from: Option<AddsFrom>,
     view: Option<Rc<AllView>>,
+    /// How the list was looked at as somebody went to the board of one Home.
+    lens: Option<Lens>,
     /// The row under the cursor, with the rows around it as it was last there.
     cursor: Option<(HomeRow, Rc<[HomeRow]>)>,
     /// The cursor went to its row by itself, as the one before it went away. Nobody chose that one.
@@ -107,6 +109,10 @@ impl HomeShell {
         for seat in &mut self.seats {
             seat.turn_over(true);
         }
+        if let Some(lens) = self.all.lens.take() {
+            // The board that shows may have opened since, and knows nothing of it.
+            self.with(|it| it.look_through(&lens));
+        }
         self.keep_list(None);
     }
 
@@ -116,6 +122,11 @@ impl HomeShell {
 
     /// Show the board of the Home at `at`, by itself.
     pub(super) fn show_one(&mut self, at: usize) {
+        if self.all.shows {
+            // Marks end with the list.
+            self.with(|it| it.clear_marks());
+            self.all.lens = Some(self.lens().on_the_list());
+        }
         self.with(|it| it.set_all_view(None));
         self.all.shows = false;
         for seat in &mut self.seats {
@@ -136,9 +147,7 @@ impl HomeShell {
                 // It may be the answer to something that was asked while the cursor was there.
                 let said = seat.with(|it| {
                     let said = it.message_of_its_own();
-                    if said.is_some() {
-                        it.clear_message();
-                    }
+                    it.clear_message();
                     // The board may have found itself a row as it was brought up to date.
                     it.rest();
                     it.look_through(&lens);
@@ -439,7 +448,7 @@ impl HomeShell {
             }
             For::Project(project) => {
                 // It may have another place by now than where it was clicked.
-                let at = self.at(project.home).filter(|at| self.seats[*at].is_open);
+                let at = self.at(project.home);
                 let index = at.and_then(|at| self.seats[at].with(|it| it.project_at(project)));
                 let Some(index) = index else {
                     self.with(|it| it.set_message("that project is no longer here"));
