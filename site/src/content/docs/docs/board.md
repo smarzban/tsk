@@ -152,8 +152,17 @@ On a machine with [several Homes](/docs/environments/#several-homes), one board 
 ### Mark and undo
 
 - Marks stay in one Home. The first one decides which, and marking a row of another Home refuses: `the marked tasks are in work · one verb works on one Home`.
-- `ctrl+u` undoes your last change from this window, in the Home where you made it, wherever the cursor is. The status row says which: `work · undone`.
+- `ctrl+u` undoes your last change from this window, in the Home where you made it, wherever the cursor is. The status row says which, `work · undone`, and the palette says it before: **undo in work**.
 - `ctrl+u` on an archived row restores that row.
+
+`ctrl+u` undoes nothing, and says why, in these cases:
+
+| The status row says | Do this |
+| --- | --- |
+| `something else was done in work since; switch to work to undo it` | `shift+H` to `work`, whose own `ctrl+u` undoes its last change |
+| `work is closed · nothing undone` | Wait until `work` opens. Your earlier changes in other Homes wait too |
+
+It skips a change that waits for its Home, and one in a Home where this device is not an `owner`.
 
 ### When a Home is away
 

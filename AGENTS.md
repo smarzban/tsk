@@ -441,11 +441,22 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - A verb there is for the task that was seen, or for none (`NO_LONGER_HERE`). What comes to its place may be another Home's:
   a click compares what was under it as the button went down, and a save what the store has by then.
 - Marks are in one Home. Each way to mark asks `other_marks`, and a verb looks again (`marked_at`).
-- `ctrl+u` on the list goes to the Home where this terminal did something last (`AllHomes::done`), never to the one with the
-  cursor: a deleted row takes that along. An archived row is restored by it only when a person went there (`is_led`).
+- `ctrl+u` on the list takes back the very entry that this terminal made last (`AllHomes::done`: a slot and the name that
+  Home gave the entry), never what that Home has last by then. `undo_target` alone says what it is for, for the key and
+  the palette. An entry that nobody can tell from another terminal's is kept without a name, and refuses.
+- What may pass keeps that entry, and only what Home refuses for good drops it (`link::ends_an_undo`). One of a closed Home
+  stays the last: an older one, of another Home, is not what a person means then.
+- An archived row is restored by `ctrl+u` only when a person went there (`is_led`; a press is going there), and only while
+  the store still has it archived. The cursor of a deleted row goes on to one that nobody chose.
 - A new task on the list is for the Home that `route::add_to` says, or a person is asked before anything is typed. The
   default one is never told of, nor gets a task for, a repository that no Home has.
 - A `SyncTrouble` has the slot, the `Link` and the number of its change, and is compared whole: two Homes have a change 5.
+- What one board says on the row of another has the slot of its Home (`say_of`, `Said`, `DeleteNotice::of`). A Home that
+  closes is forgotten on every seat, in both views and under a shorter message (`forget_home`), before anything else is said.
+  A new place for such words belongs there.
+- As a board closes under the list, and as another seat shows, what the mouse began and a key that waits for its frame are let
+  go (`drop_input`): they were for rows that are gone.
+- A project on the list is clicked by `project_row_id` and never by its place, which is another one's after a refresh.
 - A Home without a board to show has a closed seat: an empty model that takes no draft
   (`BoardModel::set_home_closed`), so its board can take that place at any time.
 - A Home that says no closes its seat at once, whatever is open on it (`Failure::closes_the_board`, for a code that nobody
