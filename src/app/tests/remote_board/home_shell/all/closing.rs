@@ -41,6 +41,26 @@ fn nothing_that_was_said_of_a_closed_home_is_heard_again() {
     }
 }
 
+/// The same for what the closed Home said by itself, while the cursor was in another one.
+#[test]
+fn nothing_that_a_closed_home_said_by_itself_is_heard_again() {
+    let (both, mut here, [own, _]) = one_each("at work", "at home");
+    here.select("work", own);
+    let session = here.shell.session("personal");
+    session.model.set_message("canary");
+    here.step();
+    here.shows("personal · canary");
+    assert_eq!(here.shell.shown(), "work");
+    here.go_to("personal");
+    here.closed_says = Some("canary");
+    // The list is back before the message would go by itself.
+    both.refuse("revoked");
+    here.until("it is closed", |it| !it.shell.is_open("personal"));
+    here.go_to(ALL);
+    assert_eq!(here.shell.shown(), "work");
+    here.step();
+}
+
 /// The same for what is on the list of a board that does not show then: the list goes on with it later.
 #[test]
 fn nothing_that_was_said_behind_another_board_is_heard_again() {

@@ -2341,6 +2341,51 @@ fn a_message_that_went_on_is_forgotten_with_the_home_it_is_of() {
     }
 }
 
+/// What waits under a shorter message is of its own Home too: as that goes on to another board, as the shorter
+/// one's time is up, and as the shorter one is forgotten.
+#[test]
+fn what_a_message_covers_is_forgotten_with_the_home_it_is_of() {
+    let [own, other, third] = [1, 2, 3].map(Uuid::from_u128);
+    let hour = Some(std::time::Duration::from_secs(3600));
+    let carried = || {
+        let (mut here, mut there) = (board_of(own), board_of(other));
+        there.set_message("canary");
+        there.say_of(other, "short", hour);
+        here.say_too(there.take_said());
+        here
+    };
+    let covered = |by: Uuid| {
+        let mut here = board_of(own);
+        here.say_of(other, "canary", None);
+        here.say_of(by, "short", hour);
+        here
+    };
+    for (closed, left) in [(own, Some("canary")), (other, None)] {
+        for (at, mut here) in [carried(), covered(own)].into_iter().enumerate() {
+            if at == 1 && closed == own {
+                continue;
+            }
+            here.forget_home(closed);
+            here.end_message_ttl();
+            here.expire_ephemeral_message();
+            assert_eq!(here.message(), left, "{at}");
+        }
+        // The other way round: it is up by itself first.
+        let mut here = carried();
+        here.end_message_ttl();
+        here.expire_ephemeral_message();
+        assert_eq!(here.message(), Some("canary"));
+        here.forget_home(closed);
+        assert_eq!(here.message(), left);
+        // What covered it went with its own Home before.
+        let mut here = covered(third);
+        here.forget_home(third);
+        assert_eq!(here.message(), Some("canary"));
+        here.forget_home(closed);
+        assert_eq!(here.message(), left);
+    }
+}
+
 /// A notice of another Home waits behind a save that failed here. That Home closes meanwhile: the save goes
 /// through, and nothing brings the notice back.
 #[test]
