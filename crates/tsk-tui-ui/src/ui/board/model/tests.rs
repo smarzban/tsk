@@ -2315,18 +2315,39 @@ fn the_desk_filter_groups_the_spellings_of_a_project_without_comparing_every_pai
     std::fs::remove_dir_all(&root).expect("clean up");
 }
 
+fn board_of(slot: Uuid) -> BoardModel {
+    let mut model = BoardModel::from_domain(&DomainState::new(), None);
+    model.homes.shown = slot;
+    model
+}
+
+/// What a board says of itself is still of its own Home once another board says it, also in the project beside
+/// the list.
+#[test]
+fn a_message_that_went_on_is_forgotten_with_the_home_it_is_of() {
+    let (own, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    for closed in [own, other] {
+        let (mut here, mut there) = (board_of(own), board_of(other));
+        here.right_seat = Some(Box::new(board_of(own)));
+        there.set_message("canary");
+        let said = there.take_said();
+        here.say_too(said.clone());
+        let right = here.right_seat.as_deref_mut().expect("the project");
+        right.say_too(said);
+        here.forget_home(closed);
+        let left = (closed == own).then_some("canary");
+        assert_eq!(here.message(), left);
+        assert_eq!(here.right_seat().and_then(BoardModel::message), left);
+    }
+}
+
 /// A notice of another Home waits behind a save that failed here. That Home closes meanwhile: the save goes
 /// through, and nothing brings the notice back.
 #[test]
 fn a_notice_that_waits_is_forgotten_with_its_home() {
     let (own, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
-    let board = |slot| {
-        let mut model = BoardModel::from_domain(&DomainState::new(), None);
-        model.homes.shown = slot;
-        model
-    };
     for closed in [own, other] {
-        let (mut here, mut there) = (board(own), board(other));
+        let (mut here, mut there) = (board_of(own), board_of(other));
         there.arm_delete_notice(Some("T1"), "canary");
         here.say_too(there.take_said());
         here.begin_save_recovery("no room");
