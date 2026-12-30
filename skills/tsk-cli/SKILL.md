@@ -8,7 +8,7 @@ version: 1.10.0
 
 Tasks have a status (`open` · `ready` · `started` · `blocked` · `review` · `done`) and live on the
 **desk** or in a **project** (a Git repo). Never open the TUI. Address a task as
-`T12`. The commands below are exact: run `tsk help <command>` only for a flag not here. If
+`T12`. Run `tsk help <command>` only for a flag not here. If
 `tsk --version` fails, give the user https://gettsk.sh/docs/install.md and stop.
 
 ## Workflow
@@ -32,14 +32,14 @@ agent). `tsk checks T12 set 1=passed 2=failed` only on a review that is on you.
 
 ## Rules
 
-1. **Human status is the user's.** Set `review` when done, `done` only when the user says so:
-   it also starts ready tasks waiting on it.
+1. **Human status is the user's.** `done` only when they say so: it also starts ready tasks
+   waiting on it.
 2. **Read JSON, not presentation.** Always add `--json` to `tsk list`. Prefer `--compact`, or
    `--fields number,title,status,block.why`. Add `--json` to writes and read the receipt.
 3. **Never blind-retry** `reply`, `dispatch`, `edit --append-notes`, `steps add|toggle|remove`.
 4. **Projects.** `-p <project>`: a title or folder name; unknown or ambiguous names refuse. Only
    an existing absolute directory creates a project.
-5. Never pass `--state-dir` unless asked. Ignore `N1`… notice rows.
+5. No `--state-dir` unless asked.
 6. A value starting with `-` needs `=`: `--title="-x"`. Before `reply` or `steps` text, put `--`.
 7. `--assignee`: a `config.toml` profile, `me`, or a person. `--base`: an existing branch.
    `--env`: a machine to run on. `--due`: `YYYY-MM-DD`. `tsk edit T205 --after T12` holds T205
@@ -52,7 +52,7 @@ agent). `tsk checks T12 set 1=passed 2=failed` only on a review that is on you.
 
 ## Reading the board
 
-Show what needs the user first, then in motion, then on deck. Add to `tsk list --json --compact`:
+Needs-you first. Add to `tsk list --json --compact`:
 
 | The user asks | Add |
 | --- | --- |
@@ -63,7 +63,7 @@ Show what needs the user first, then in motion, then on deck. Add to `tsk list -
 | a thread, a person, words | `--thread X`, `--assignee <name>`, `-q <words>` |
 | done, archived, deleted | `--done`, `--archived`, `--deleted` |
 
-Many rows: `--format tsv` (no `--json`), `--limit`, `--offset`. Wait with these filters on
+Many: `--format tsv` (no `--json`), `--limit`. Wait with these filters on
 `tsk watch --once --json`, never a `list` loop.
 
 ## Exit codes
@@ -80,15 +80,19 @@ A refusal starts with a code (`tsk status: unknown-task: …`): branch on it.
 On a paired device `tsk` uses its Home's board. `home-only`, `role-refused`: skip it.
 `1 change to be sent`: saved, never repeat it. `L-a3f2`: no number yet.
 `no-answer`: read before retry. `home-unreachable`, `revoked`, a conflict: tell the user.
-`home-required`, `unknown-home`: ask which `--home`.
+
+**Several Homes:** name one, `work:T12` or `--home work`. One per command;
+only `list` and `sync` take `--all-homes`.
+`home-required`, `unknown-home`, `ambiguous-home`: ask which. A wrong one hears of this repo.
+`home-pinned`, `other-home`: tell the user.
 
 ## Dispatch and cleanup
 
-Only when asked, and run `tsk guide dispatch` first. Never clean your own worktree. Merge only
-when asked. `already-dispatched` can be a launch still under way: wait and read the task again;
-`--again` only if asked. `no_launch`, `not-approved`: tell the user. Never run `tsk approve`.
+Only when asked, merges too. Run `tsk guide dispatch` first. Never clean your own worktree.
+`already-dispatched` can be a launch still under way: wait, reread it; `--again` only if
+asked. `no_launch`, `not-approved`: tell the user. Never run `tsk approve`.
 
 ## Refine a task
 
 Run `tsk guide refine` first. **Hard gate: propose, then write.** Show the new title and notes
-and get a yes before any edit. `--notes` replaces the notes; `--append-notes` adds.
+and get a yes. `--notes` replaces the notes; `--append-notes` adds.

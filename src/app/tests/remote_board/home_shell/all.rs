@@ -1290,11 +1290,18 @@ fn only_the_home_that_changed_is_looked_at_again() {
         assert!(asked.elapsed() < WAIT, "nobody says who is there");
         std::thread::sleep(Duration::from_millis(5));
     }
-    here.step();
     let rows = |here: &mut Shell| BOTH.map(|name| here.shell.session(name).model.queue_view());
-    let (before, last) = (rows(&mut here), here.list());
-    here.step();
-    assert!(Rc::ptr_eq(&last, &here.list()));
+    // More of that may still come in, and make another list. It is over once nothing did for a while.
+    let (mut before, mut last, mut idle) = (rows(&mut here), here.list(), 0);
+    while idle < 20 {
+        here.step();
+        idle += 1;
+        if !Rc::ptr_eq(&last, &here.list()) {
+            (before, last, idle) = (rows(&mut here), here.list(), 0);
+        }
+        assert!(asked.elapsed() < WAIT, "it never rests");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     both.home("work").change(|state| {
         let made = state.create(
             "more",

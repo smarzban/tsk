@@ -151,6 +151,7 @@ One machine can be a device of more than one Home, such as your own board and th
 - Settings in `config.toml` belong to the machine, and hold for the boards of all its Homes.
 - A machine that [runs agents](/docs/dispatch/#set-up-a-runner) keeps one Home without a name.
 - `tsk home forget work` removes a Home from this machine. It refuses while changes wait. Then [remove the device](#remove-a-device) on that Home.
+- When one Home is left, every command goes to it, also in a repository of the one you forgot. A task you add there tells it of that repository.
 
 Every action: [`tsk home`](/docs/cli/#home).
 
