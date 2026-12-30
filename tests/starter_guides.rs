@@ -405,6 +405,53 @@ fn completing_a_guide_on_the_real_board_records_its_dismissal() {
     );
 }
 
+/// The real board, opened after an upgrade from the release before the newest entry, then again.
+#[test]
+fn an_upgraded_real_board_shows_whats_new_once_with_only_the_unseen_entries() {
+    let entries = announcements::catalog().expect("bundled catalog");
+    let [.., seen, newest] = entries else {
+        panic!("two bundled entries");
+    };
+    let root = pty::scratch_root("whats-new");
+    let outside = root.join("outside");
+    fs::create_dir_all(&outside).expect("outside directory");
+    let state_dir = root.join("state");
+    let store = TaskStore::new(&state_dir);
+    store.save(&DomainState::new()).expect("write store");
+    let record = delivery::DeliveryDocument {
+        guides: catalog_ids(),
+        announcement_watermark: seen.id,
+    };
+    delivery::save(&state_dir, &record).expect("write record");
+
+    let mut session = pty::Session::spawn(root, &outside, &[], &[], 60, 100);
+    session.output_until("N1");
+    session.read_until_shown(&["NEEDS YOU", "N1", announcements::TITLE]);
+    session.send(b"\r");
+    session.read_until_shown(&[&newest.title]);
+    session.send(b"\x11");
+    assert!(session.wait_exit(Duration::from_secs(30)).success());
+
+    let state = store.load().expect("load");
+    let rows = notices(&state);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, HumanStatus::Review);
+    let notes = rows[0].notes.as_deref().expect("notes");
+    assert!(notes.contains(&newest.title), "{notes}");
+    assert!(!notes.contains(&seen.title), "seen before: {notes}");
+
+    let _lock = env_lock();
+    suppress_background_fetch();
+    let previous = std::env::var_os("TSK_STATE_DIR");
+    let env = StateDirEnv {
+        previous,
+        dir: state_dir,
+    };
+    std::env::set_var("TSK_STATE_DIR", &env.dir);
+    let _ = load_board_model().expect("second open");
+    assert_eq!(notices(&store.load().expect("reload")).len(), 1);
+}
+
 /// Launched from `work/alpha` while the store knows the same repository as the
 /// symlink `links/beta`, the board opens on the stored project, lists it once, and both
 /// the board's quick add and the capture popup default to the stored spelling.

@@ -229,6 +229,88 @@ mod tests {
         }
     }
 
+    /// The bundled catalog as the release with entry `id` ships it.
+    fn bundled_up_to(id: u64) -> &'static [Announcement] {
+        let catalog = catalog().expect("bundled catalog");
+        let at = catalog.iter().position(|entry| entry.id == id);
+        &catalog[..=at.expect("a bundled entry")]
+    }
+
+    #[test]
+    fn the_multi_machine_release_reaches_a_board_that_had_the_one_before() {
+        let store = temp_store("multi-machine");
+        store.save(&DomainState::new()).expect("write store");
+        set_watermark(&store, 8);
+        assert!(!is_fresh_install(&store));
+        let release = bundled_up_to(9);
+        assert_eq!(seed(&store, release, false), Ok(1));
+
+        let state = store.load().expect("load");
+        let rows = announced(&state);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, TITLE);
+        assert_eq!(rows[0].status, HumanStatus::Review);
+        assert_eq!(rows[0].notice.as_ref().unwrap().catalog_id, "announce.9");
+        let entry = release.last().expect("entry 9");
+        assert_eq!(
+            rows[0].notes.as_deref(),
+            Some(format!("## {}\n\n{}", entry.title, entry.notes).as_str()),
+            "entry 9 alone: this board has seen the ones before"
+        );
+        assert_eq!(delivery::load(store.path()).announcement_watermark, 9);
+
+        assert_eq!(seed(&store, release, false), Ok(0));
+        assert_eq!(announced(&store.load().expect("reload")).len(), 1);
+        let _ = fs::remove_dir_all(store.path());
+    }
+
+    #[test]
+    fn the_multi_machine_release_is_no_news_to_a_fresh_install() {
+        let store = temp_store("multi-machine-fresh");
+        assert_eq!(seed(&store, bundled_up_to(9), true), Ok(0));
+        assert!(!store.state_file().exists(), "no row was saved");
+        assert_eq!(delivery::load(store.path()).announcement_watermark, 9);
+        let _ = fs::remove_dir_all(store.path());
+    }
+
+    #[test]
+    fn the_multi_machine_notice_names_each_part_of_the_release() {
+        let entry = bundled_up_to(9).last().expect("entry 9");
+        for part in [
+            "`tsk serve --tailscale-serve`",
+            "`tsk serve pair --name laptop --role owner`",
+            "`tsk join <address>`",
+            "`tsk join --ssh sam@studio`",
+            "`read-only`",
+            "`worker`",
+            "`editor`",
+            "`owner`",
+            "`L-a3f2`",
+            "`tsk sync`",
+            "`tsk sync resolve`",
+            "**settle sync conflict…**",
+            "`tsk join <address> --home work`",
+            "`tsk home list`",
+            "`work:T12`",
+            "`tsk list --all-homes`",
+            "`tsk sync --all-homes`",
+            "`shift+H`",
+            "`!e devbox`",
+            "`--env devbox`",
+            "`tsk runner start`",
+            "`tsk approve T12`",
+            "**approve launch**",
+            "`tsk.json.v8`",
+            "`tsk setup`",
+            "`tsk update`",
+        ] {
+            assert!(entry.notes.contains(part), "{part}");
+        }
+        assert!(entry
+            .notes
+            .ends_with("Changelog: https://github.com/smarzban/tsk/blob/main/CHANGELOG.md"));
+    }
+
     #[test]
     fn a_fresh_install_takes_the_bundled_watermark_and_no_announcement_row() {
         let store = temp_store("fresh");

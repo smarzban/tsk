@@ -25,8 +25,8 @@ pub const CATALOG: [Guide; 4] = [
                 - `3` lists every project. `Enter` on a row opens that project's board. On a terminal 110 columns or wider, moving the cursor previews the project beside the list and `→` makes that preview live.\n\
                 \n\
                 **Three sections, decided by status**\n\
-                - **NEEDS YOU** holds `blocked` and `review` tasks. Something is waiting on you. This task is in review, so it sits here until you act on it.\n\
-                - **IN MOTION** holds `started` tasks. Work you are doing right now.\n\
+                - **NEEDS YOU** holds `blocked` and `review` tasks that wait on you. This task is in review, so it sits here until you act on it.\n\
+                - **IN MOTION** holds `started` tasks, and blocks and reviews that wait on someone else.\n\
                 - **ON DECK** holds picked `ready` tasks first, then the expanded `inbox` of `open` tasks. New tasks land in the inbox.\n\
                 - `done` tasks leave the board for the drawer. Press `d` to open it, `d` again to close it.\n\
                 \n\
@@ -46,14 +46,14 @@ pub const CATALOG: [Guide; 4] = [
     Guide {
         catalog_id: "guide.tasks",
         title: "Make a task, open it, check off steps",
-        notes: "A task holds a title, notes (the description), and steps. You set its status yourself. Optionally put it on a thread to group related work inside a project, and file it under a project (or leave it on your desk).\n\
+        notes: "A task holds a title, notes (the description), and steps. You set its status yourself. Optionally put it on a thread to group related work, and file it under a project (or leave it on your desk).\n\
                 \n\
                 **Make one**\n\
                 - Press `+`, type a title, press `Enter`. It lands in the ON DECK inbox as `open`.\n\
                 - Press `ctrl+n` when you pick it for the ready queue.\n\
                 - Press `Tab` instead of `Enter` to open the full page first, where you can add notes, steps, a thread, a project, and a due day before you save.\n\
                 - Type `!p name` in the title to file it under a project the board already knows, by its title or folder name. A full path to an existing folder, like `!p ~/code/widget`, adds a new one. Bare `!p` keeps it on your desk.\n\
-                - Type `!t release` in the title to tag it with the thread `release`. Threads group related work inside one project, and the project board can filter by them.\n\
+                - Type `!t release` in the title to tag it with the thread `release`. Threads group related work, also across projects. Press `t` on the board to filter by one.\n\
                 - Type `!d 2026-11-30` in the title to give it a due day.\n\
                 \n\
                 **Read one**\n\
@@ -94,7 +94,9 @@ pub const CATALOG: [Guide; 4] = [
                 `tsk --help` lists every command and status. `tsk help list` explains one command: its flags, examples, and exit codes.\n\
                 \n\
                 **Let an agent work the board**\n\
-                Run `tsk setup` once: it finds the coding agents on your machine (Claude Code, Codex, Pi, Grok, and others) and offers to install the tsk skill for each. `tsk setup claude` targets one. Then ask the agent in plain words. \"Add a task for each failing test.\" \"Mark T7 as review.\" `tsk guide` prints the same instructions if you want to read them yourself.\n\
+                Run `tsk setup` once: it finds the coding agents on your machine (Claude Code, Codex, Pi, Grok, and others) and asks which tsk skills to install for each. `tsk setup claude` targets one.\n\
+                \n\
+                Then ask the agent in plain words. \"Add a task for each failing test.\" \"Mark T12 as review.\" `tsk guide` prints the same instructions if you want to read them yourself.\n\
                 \n\
                 **Hand a task to an agent**\n\
                 - Agent profiles in `config.toml`, beside your tasks (`~/.tsk` on macOS and Linux), say how to launch each agent. Remove the `#` from a starter example to use it.\n\
@@ -105,8 +107,15 @@ pub const CATALOG: [Guide; 4] = [
                 - When a review waits on another agent profile, press `ctrl+w` on the task page to launch it as an independent reviewer. Sending the review back forwards its findings.\n\
                 - Agents (or `tsk artifacts`) can attach links and files to a task or review. Press `o` or click one on the task page to open it.\n\
                 \n\
+                **Work across machines**\n\
+                - The machine that has the board is its Home. There, `tsk serve --tailscale-serve` offers the board to your other machines, and `tsk serve pair --name laptop --role owner` shows a one-time code.\n\
+                - On another machine, run `tsk join <address>` before you open a board there. It asks for the code. Over ssh, use `tsk join --ssh sam@studio`.\n\
+                - Once a machine has joined, press `e` on a task to choose where it runs. `tsk add` and `tsk edit` take `--env devbox`.\n\
+                - A machine can join several Homes: `tsk join <address> --home work` adds one. Its board switches between them with `shift+H`.\n\
+                - Every step is at https://gettsk.sh/docs/environments/\n\
+                \n\
                 **Back up your board**\n\
-                Your tasks live on this machine only. Run `tsk backup setup`: with the GitHub CLI (`gh`) logged in, it makes a private `tsk-backup` repository and pushes a copy after every save. For another git host, `tsk backup add <git-url>`. `tsk restore` brings a copy back.",
+                Your board is stored on its Home. Run `tsk backup setup` there: with the GitHub CLI (`gh`) logged in, it makes a private `tsk-backup` repository and pushes a copy after every save. For another git host, `tsk backup add <git-url>`. `tsk restore` brings a copy back.",
         status: HumanStatus::Ready,
         steps: &[
             ("Run tsk add -t \"Try the CLI\" in another terminal", false),
@@ -418,6 +427,26 @@ mod tests {
             .iter()
             .any(|guide| guide.notes.contains("tsk backup setup")
                 && guide.notes.contains("tsk restore")));
+    }
+
+    #[test]
+    fn the_cli_guide_shows_the_way_to_other_machines() {
+        let guide = CATALOG
+            .iter()
+            .find(|guide| guide.catalog_id == "guide.cli-agents")
+            .expect("cli guide");
+        for part in [
+            "`tsk serve --tailscale-serve`",
+            "`tsk serve pair --name laptop --role owner`",
+            // A board that was opened once, starter tasks and all, keeps its machine from joining.
+            "run `tsk join <address>` before you open a board there",
+            "press `e` on a task",
+            "`--env devbox`",
+            "`tsk join <address> --home work`",
+            "`shift+H`",
+        ] {
+            assert!(guide.notes.contains(part), "{part}");
+        }
     }
 
     #[test]
