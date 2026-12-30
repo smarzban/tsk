@@ -258,6 +258,28 @@ fn undo_stays_with_a_home_that_does_not_answer_now() {
     }
 }
 
+/// A change that did not get through is settled first: an undo would show the board without it.
+#[test]
+fn undo_waits_for_a_save_that_failed() {
+    let (both, mut here, [id, _]) = one_each("at work", "at home");
+    let work = both.home("work");
+    here.select("work", id);
+    here.ctrl('n');
+    work.way.cut(Cut::BeforeTheSave);
+    here.ctrl('s');
+    let has_failed = |it: &mut Shell| it.shell.session("work").has_failed_save();
+    assert!(has_failed(&mut here), "{}", here.screen());
+    let asked = Instant::now();
+    while !here.shell.session("work").store.is_linked() {
+        here.step();
+        assert!(asked.elapsed() < WAIT, "never back");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    here.ask(BoardIntent::Undo);
+    assert!(has_failed(&mut here), "{}", here.screen());
+    assert_eq!(work.status(1), HumanStatus::Ready, "{}", here.screen());
+}
+
 /// A change made without its Home has no entry there that anybody here knows of.
 #[test]
 fn a_change_that_waits_is_not_what_undo_is_for() {
