@@ -38,6 +38,8 @@ Press `Tab` on the line to open the full draft in Notes. It holds the task page'
 | Desk or Projects view | The board's launch repository inside Git; desk outside Git |
 | Herdr or Rex popup | The focused pane's repository inside Git; desk outside Git |
 
+When a named Home opens on the desk because it cannot recognise the checkout, quick-add defaults to the desk. Run `tsk --home <name>` to confirm the checkout.
+
 Title tokens or the draft's Scope field change the destination. Archived projects cannot receive new tasks. Launching inside an archived project: [Done drawer and archive](/docs/board/#done-drawer-and-archive).
 
 ## Title tokens

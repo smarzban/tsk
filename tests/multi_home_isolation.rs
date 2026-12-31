@@ -338,6 +338,19 @@ impl Isles {
         on_a_terminal(self.world(), directory, args, &[])
     }
 
+    /// The notice and the destination of a quick-add agree.
+    fn opens_on_personals_desk(&self, directory: &str, label: &str) {
+        let mut board = self.on_a_terminal(directory, &[]);
+        board.read_until_shown(&["personal is not told of this directory; this is the desk"]);
+        board.send(b"+");
+        board.output_until("add to");
+        let title = PERSONAL.says(&format!("desk in {label}"));
+        board.send(format!("{title}\r").as_bytes());
+        board.read_until("on the desk", || self.has(PERSONAL, &title));
+        quit(board);
+        assert_eq!(self.scope(PERSONAL, &title), TaskScope::Global);
+    }
+
     fn backup(&self) -> PathBuf {
         self.world().0.join("backup.git")
     }
@@ -1363,16 +1376,55 @@ fn one_named_home_asks_before_it_hears_of_a_repository() {
         assert!(asks.wait_exit(WAIT).success());
         assert!(!dialled.exists(), "a cancelled capture called somebody");
 
-        let mut board = isles.on_a_terminal(directory, &[]);
-        board.read_until_shown(&["personal is not told of this directory; this is the desk"]);
-        board.send(b"+");
-        board.output_until("add to");
-        let title = PERSONAL.says(&format!("desk in {label}"));
-        board.send(format!("{title}\r").as_bytes());
-        eventually("on the desk", || isles.has(PERSONAL, &title));
-        quit(board);
-        assert_eq!(isles.scope(PERSONAL, &title), TaskScope::Global);
+        isles.opens_on_personals_desk(directory, label);
     }
+    isles.sealed();
+}
+
+#[test]
+fn one_named_home_checks_every_checkout_before_sending_a_plan() {
+    let isles = Isles::new();
+    isles.ok(&["home", "forget", WORK.name]);
+    let world = isles.world();
+    let known = isles.checkout(PERSONAL);
+    let unknown = world.repository("laptop", "zzzz-unknown", None);
+    assert!(known < unknown, "plans check paths in sorted order");
+    isles.ok(&["list", "-p", &known]);
+    let items = json!([{"title": "first", "project": known},
+                       {"title": NOBODYS, "project": unknown}]);
+    let plan = world.0.join("plan.json");
+    std::fs::write(&plan, items.to_string()).expect("plan");
+    let laptop = tree(&isles.state());
+    let home = tree(&world.state(PERSONAL.machine));
+    let args = ["add", "--file", plan.to_str().expect("utf-8")];
+    isles.refused_unheard(&isles.outside(), &args, "unknown-home");
+    assert_eq!(tree(&isles.state()), laptop);
+    assert_eq!(tree(&world.state(PERSONAL.machine)), home);
+    isles.sealed();
+}
+
+#[test]
+fn one_named_home_keeps_a_broken_checkout_on_the_desk() {
+    let isles = Isles::new();
+    isles.ok(&["home", "forget", WORK.name]);
+    let known = isles.checkout(PERSONAL);
+    isles.ok_at(&known, &["list"]);
+    let git = Path::new(&known).join(".git");
+    std::fs::rename(&git, git.with_extension("saved")).expect("move Git metadata aside");
+    std::fs::create_dir(git).expect("broken repository");
+    isles.refused_unheard(&known, &["list"], "unknown-home");
+    isles.opens_on_personals_desk(&known, "broken checkout");
+    isles.sealed();
+}
+
+#[test]
+fn one_named_home_opens_on_the_desk_without_a_copy() {
+    let isles = Isles::new();
+    isles.ok(&["home", "forget", WORK.name]);
+    let unknown = isles.world().repository("laptop", NOBODYS, None);
+    std::fs::remove_file(isles.slot(PERSONAL).join("mirror.json")).expect("remove copy");
+    isles.refused_unheard(&unknown, &["list"], "home-unreadable");
+    isles.opens_on_personals_desk(&unknown, "unknown checkout");
     isles.sealed();
 }
 

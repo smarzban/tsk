@@ -1231,8 +1231,11 @@ fn one_named_home_distinguishes_the_desk_from_an_unknown_checkout() {
     forgotten.unwrap_or_else(|why: crate::homes::HomesError| panic!("{why:?}"));
     let unknown = two.repository("unknown", None);
     let from = Some(&*unknown);
-    two.ok(from, &["add", "--desk", "-t", "desk"]);
+    two.ok(from, &["add", "--desk", "-t", "desk errand"]);
     two.ok(from, &["list", "--desk"]);
+    let watch = ["watch", "--once", "--immediate", "--desk", "--timeout", "1"];
+    let seen = two.ok(from, &watch).stdout;
+    assert!(seen.contains("desk errand"), "{seen}");
     let plan = r#"[{"title":"also desk","project":null}]"#;
     let added = two.run(from, None, &["add"], plan);
     assert_eq!(added.code, 0, "{added:?}");

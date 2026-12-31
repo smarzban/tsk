@@ -1842,6 +1842,7 @@ fn settle_after_delete(key: char, title: &str) {
     here.select(home.task(2).id);
     here.ctrl('x');
     here.ctrl('x');
+    here.session.model.hold_delete_notice();
     here.shows(OFFERS_UNDO);
     assert!(here.session.store.has_delete_to_undo());
     open_card(&mut here);

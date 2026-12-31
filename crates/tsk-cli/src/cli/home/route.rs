@@ -275,7 +275,8 @@ impl Routed {
     /// checkout, and no other Home has.
     pub fn hear(&mut self, board: &DomainState, here: &EnvId) {
         let is_its_own = |launch: &Launch| {
-            launch.place.known(board, here).claim() == Claim::Here
+            !launch.is_unclear
+                && launch.place.known(board, here).claim() == Claim::Here
                 && !self.others.may_have(&launch.place)
         };
         if self.doubted.as_ref().is_some_and(is_its_own) {
