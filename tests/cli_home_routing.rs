@@ -136,6 +136,60 @@ pub(crate) fn quit(mut board: Session) {
     assert!(board.wait_exit(WAIT).success());
 }
 
+#[test]
+fn naming_the_first_home_keeps_known_checkouts_and_asks_about_new_ones() {
+    let one = Two::joined();
+    let world = &one.homes.0;
+    let first = world.repository("laptop", "first", None);
+    let next = world.repository("laptop", "next", None);
+    let add = |directory: &str, title: &str| {
+        let args = ["add", "-t", title];
+        world
+            .ready("laptop", &args)
+            .current_dir(directory)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run tsk")
+    };
+    let scope = |title: &str| {
+        let state = world.load("board");
+        let task = state.tasks().iter().find(|task| task.title == title);
+        task.expect(title).scope.clone()
+    };
+
+    // An unnamed Home still takes the first task from any repository.
+    said(&add(&first, "before naming"), &["add"]);
+    assert_ne!(scope("before naming"), TaskScope::Global);
+    one.ok(&["home", "name", "personal"]);
+    said(&add(&first, "known"), &["add"]);
+    assert_eq!(scope("known"), scope("before naming"));
+    refused(&add(&next, "unknown"), "unknown-home");
+
+    let mirror = one.slot("personal").join("mirror.json");
+    let old = std::fs::read(&mirror).expect("a copy");
+    let mut capture = on_a_terminal(world, &next, &["capture"], &[]);
+    capture.read_until_shown(&["Which Home is this for?", "▸ personal"]);
+    capture.send(b"\r");
+    capture.output_until("cancel");
+    capture.send(b"confirmed\x1b[13;2u");
+    assert!(capture.wait_exit(WAIT).success());
+    assert_ne!(scope("confirmed"), TaskScope::Global);
+
+    // The live board knows this checkout even if the kept copy predates the capture.
+    std::fs::write(mirror, old).expect("stale copy");
+    let mut board = on_a_terminal(world, &next, &[], &[]);
+    board.read_until_shown(&["confirmed"]);
+    board.send(b"+");
+    board.output_until("add to");
+    board.send(b"live checkout\r");
+    eventually("saved", || {
+        one.titles("board").contains(&"live checkout".into())
+    });
+    quit(board);
+    assert_eq!(scope("live checkout"), scope("confirmed"));
+    one.no_store_here();
+}
+
 /// Each step of the order, first with neither Home in reach, by what `tsk join` left here alone.
 #[test]
 fn a_command_finds_its_home_with_and_without_a_network() {

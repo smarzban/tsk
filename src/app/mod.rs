@@ -185,7 +185,12 @@ fn board_of(
             flag: home,
             ..HomeWords::default()
         };
-        route(&root, &words, pin.as_deref(), launch.clone(), Needs::Any)
+        let needs = if quick_capture {
+            Needs::Any
+        } else {
+            Needs::Board
+        };
+        route(&root, &words, pin.as_deref(), launch.clone(), needs)
     };
     let routed = match find(home) {
         Err(Unrouted::Unclear {

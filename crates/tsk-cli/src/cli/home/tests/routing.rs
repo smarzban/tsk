@@ -1201,22 +1201,51 @@ fn a_home_that_cannot_be_read_stops_the_guess_and_nothing_else() {
     }
 }
 
-/// With one Home there is nobody to keep anything from, and nothing to look up first.
+/// A missing copy stops the guess, but a named task, a pin or a flag still reaches the Home.
 #[test]
-fn one_home_takes_every_command_whatever_is_kept_of_it() {
+fn one_named_home_needs_its_copy_only_to_recognise_a_checkout() {
     let two = Two::new();
     let forgotten = ClientRoot::new(&two.device).locked(|homes| homes.forget("work"));
     forgotten.unwrap_or_else(|why: crate::homes::HomesError| panic!("{why:?}"));
     std::fs::remove_file(two.slot("personal").join("mirror.json")).expect("remove");
     let unknown = two.repository("unknown", None);
-    two.ok(Some(&unknown), &ADD);
+    two.refused(Some(&unknown), None, &ADD, "home-unreadable");
+    two.ok(Some(&unknown), &["list", "personal:T1"]);
+    two.refused(Some(&unknown), None, &ADD, "unknown-home");
+    let added = two.run(Some(&unknown), Some("personal"), &ADD, "");
+    assert_eq!(added.code, 0, "{added:?}");
     assert!(two.way("personal").heard().contains(CANARY));
+    two.ok(Some(&unknown), &ADD);
     two.ok(
         Some(&unknown),
         &["list", "personal:T1", "--home", "personal"],
     );
     two.refused(Some(&unknown), None, &["list", "work:T1"], "unknown-home");
     two.ok(None, &["approve", "--key"]);
+}
+
+#[test]
+fn one_named_home_distinguishes_the_desk_from_an_unknown_checkout() {
+    let two = Two::new();
+    let forgotten = ClientRoot::new(&two.device).locked(|homes| homes.forget("work"));
+    forgotten.unwrap_or_else(|why: crate::homes::HomesError| panic!("{why:?}"));
+    let unknown = two.repository("unknown", None);
+    let from = Some(&*unknown);
+    two.ok(from, &["add", "--desk", "-t", "desk"]);
+    two.ok(from, &["list", "--desk"]);
+    let plan = r#"[{"title":"also desk","project":null}]"#;
+    let added = two.run(from, None, &["add"], plan);
+    assert_eq!(added.code, 0, "{added:?}");
+    assert!(!two.way("personal").heard().contains(CANARY));
+    two.refuses_plan(from, &[], &json!([{"title":"here"}]), "unknown-home");
+    two.refused(from, None, &["list", "-p", "app"], "unknown-home");
+    let broken = two.root.join("broken");
+    std::fs::create_dir_all(&broken).expect("directory");
+    two.give("personal", &broken);
+    two.ok(None, &["list", "-p", broken.to_str().expect("utf-8")]);
+    // Even an exact path is inconclusive when Git cannot identify the repository.
+    std::fs::create_dir(broken.join(".git")).expect("directory");
+    two.refused(Some(&broken), None, &ADD, "unknown-home");
 }
 
 #[test]
