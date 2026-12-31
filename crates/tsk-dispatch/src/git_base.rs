@@ -214,13 +214,27 @@ fn commit_of(project: &Path, reference: &str, row: Option<&RefRow>) -> Result<St
     }
 }
 
-/// Whether the repository has a remote with an address. `git remote` also lists one that only
-/// has other settings, such as a `fetch` in the user's own Git config.
+/// Whether the repository has a local remote with a non-empty address. `git remote` also
+/// lists one that only has other settings, and global Git config does not belong to this repo.
 pub(crate) fn has_remote(project: &Path) -> Result<bool, String> {
-    let addresses = ["config", "--get-regexp", r"^remote\..*\.(url|pushurl)$"];
+    let addresses = [
+        "config",
+        "--local",
+        "--null",
+        "--get-regexp",
+        r"^remote\..*\.(url|pushurl)$",
+    ];
     let output = git_process_output(project, &addresses)?;
     match output.status.code() {
-        Some(0) => Ok(true),
+        Some(0) => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let has_address = stdout.split('\0').any(|entry| {
+                entry
+                    .split_once('\n')
+                    .is_some_and(|(_, value)| !value.trim().is_empty())
+            });
+            Ok(has_address)
+        }
         Some(1) => Ok(false),
         _ => Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
     }
@@ -1548,22 +1562,86 @@ mod tests {
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
-        std::fs::create_dir_all(&root).unwrap();
-        let repos = Repos {
-            local: root.clone(),
+        let repo = root.join("repo");
+        let worktree = root.join("wt");
+        let non_git = root.join("not-a-repo");
+        let empty_global = root.join("empty-gitconfig");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&non_git).unwrap();
+        std::fs::write(&empty_global, "").unwrap();
+        let _repos = Repos {
+            local: repo.clone(),
             root,
         };
-        let root = &repos.local;
-        git(root, &["init", "-q"]);
-        assert_eq!(has_remote(root), Ok(false));
-        git(
-            root,
+        let git_iso = |dir: &Path, args: &[&str]| -> String {
+            let output = crate::process::git_command(dir)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", &empty_global)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+
+        // Non-git directory returns Err (non-1 exit code).
+        assert!(has_remote(&non_git).is_err(), "non-git dir must error");
+
+        git_iso(&repo, &["init", "-q", "-b", "main"]);
+        git_iso(&repo, &["config", "user.email", "test@example.com"]);
+        git_iso(&repo, &["config", "user.name", "test"]);
+        git_iso(&repo, &["commit", "-q", "--allow-empty", "-m", "initial"]);
+        assert_eq!(has_remote(&repo), Ok(false));
+
+        // Linked worktree reflects the repository's local remote config.
+        git_iso(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "wt-branch",
+                worktree.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(has_remote(&worktree), Ok(false));
+
+        git_iso(
+            &repo,
             &["remote", "add", "fork", "https://example.com/a/app.git"],
         );
-        assert_eq!(has_remote(root), Ok(true), "any name counts");
-        git(root, &["config", "--unset", "remote.fork.url"]);
-        assert_eq!(git(root, &["remote"]), "fork");
-        assert_eq!(has_remote(root), Ok(false), "it has no address");
+        assert_eq!(has_remote(&repo), Ok(true), "any name counts");
+        assert_eq!(has_remote(&worktree), Ok(true), "linked worktree sees it");
+
+        // Empty url value must not count as a configured address.
+        git_iso(&repo, &["config", "--local", "remote.fork.url", ""]);
+        assert_eq!(has_remote(&repo), Ok(false), "empty url has no address");
+
+        // A non-empty pushurl counts even when url is empty.
+        git_iso(
+            &repo,
+            &[
+                "config",
+                "--local",
+                "remote.fork.pushurl",
+                "https://example.com/a/push.git",
+            ],
+        );
+        assert_eq!(has_remote(&repo), Ok(true), "pushurl counts");
+
+        // Unsetting both leaves only fetch; `git remote` still lists it, has_remote does not.
+        git_iso(&repo, &["config", "--local", "--unset", "remote.fork.url"]);
+        git_iso(
+            &repo,
+            &["config", "--local", "--unset", "remote.fork.pushurl"],
+        );
+        assert_eq!(git_iso(&repo, &["remote"]), "fork");
+        assert_eq!(has_remote(&repo), Ok(false), "it has no address");
     }
 
     /// A clone whose remote default then moves to `trunk`, unseen by the clone.

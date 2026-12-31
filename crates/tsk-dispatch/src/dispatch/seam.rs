@@ -223,7 +223,9 @@ pub trait DispatchHost {
     fn tabs_named(&mut self, _agent: &str) -> Result<Vec<String>, String> {
         Ok(Vec::new())
     }
-    /// Whether `project` has a Git remote. A host that cannot tell says yes.
+    /// Whether `project` has a Git remote. The trait default says yes so test hosts that do
+    /// not simulate remotes behave like repositories with one; [`super::SystemDispatchHost`]
+    /// says no when Git cannot answer.
     fn has_remote(&mut self, _project: &Path) -> bool {
         true
     }

@@ -191,10 +191,10 @@ impl LaunchBatch {
 
 /// What one batch dispatch or bulk cleanup learns of a repository once and reuses for every
 /// task in it: whether it is a git repository, whether it has a remote, the base a dispatch
-/// starts from, and whether a recorded base ref exists. Nothing the batch itself changes (worktree and branch listings,
-/// host workspaces) and nothing that guards work against loss (a worktree's status, a branch's
-/// tip, whether it is checked out) is kept: those are read fresh every time. A failed probe is
-/// not kept either, so the next task asks again.
+/// starts from, and whether a recorded base ref exists. Nothing the batch itself changes
+/// (worktree and branch listings, host workspaces) and nothing that guards work against loss
+/// (a worktree's status, a branch's tip, whether it is checked out) is kept: those are read
+/// fresh every time. A failed probe is not kept either, so the next task asks again.
 #[derive(Debug, Clone, Default)]
 pub struct RepoProbeCache(std::sync::Arc<std::sync::Mutex<RepoProbes>>);
 

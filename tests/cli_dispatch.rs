@@ -1143,7 +1143,7 @@ fn windows_launcher_delivers_argv_and_env_verbatim_through_powershell() {
         },
         None,
         None,
-        true,
+        tsk_tui::agents::RepositoryRemote::Present,
     );
     let launcher = dir.join("launcher.ps1");
     fs::write(&launcher, rendered.powershell_script()).expect("launcher");
@@ -1188,7 +1188,7 @@ fn run_windows_launcher(
         },
         None,
         None,
-        true,
+        tsk_tui::agents::RepositoryRemote::Present,
     );
     let launcher = dir.join(format!(
         "launcher-{}.ps1",
@@ -4323,4 +4323,144 @@ fn a_tab_whose_agent_runs_elsewhere_is_never_recorded() {
     let task = TaskStore::new(&state).load().expect("load");
     assert_eq!(task.task_by_number(2).expect("T2").dispatch, None);
     assert_eq!(fs::read_to_string(&tabs).expect("tabs"), "tab\n");
+}
+
+#[test]
+fn show_prompt_handles_no_remote_global_git_config_and_pull_request_mode() {
+    let dir = std::env::temp_dir().join(format!(
+        "tsk-show-prompt-pr-mode-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let state = dir.join("state");
+    let repo = dir.join("repo");
+    let global_cfg = dir.join("global.gitconfig");
+    fs::create_dir_all(&state).expect("state");
+    fs::create_dir_all(&repo).expect("repo");
+    // A global remote address must never make a local-only repository look remote.
+    fs::write(
+        &global_cfg,
+        "[remote \"global\"]\n\turl = https://example.com/global/app.git\n",
+    )
+    .expect("global gitconfig");
+
+    let git_in = |args: &[&str]| {
+        let output = tsk_tui::process::git_command(&repo)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &global_cfg)
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git_in(&["init", "-q", "-b", "main"]);
+    git_in(&["config", "user.email", "test@example.com"]);
+    git_in(&["config", "user.name", "test"]);
+    git_in(&["commit", "-q", "--allow-empty", "-m", "initial"]);
+
+    let repo_canonical = repo.canonicalize().expect("canonical");
+    let repo_str = repo_canonical.to_string_lossy().into_owned();
+    let config_path = state.join("config.toml");
+    let write_config = |extra: &str| {
+        fs::write(
+            &config_path,
+            format!("{extra}[agent.implementer]\ncommand = [\"runner\"]\n"),
+        )
+        .expect("config");
+    };
+    write_config("");
+
+    let store = TaskStore::new(&state);
+    let mut domain = DomainState::new();
+    let id = domain
+        .create_assigned(
+            "Local workflow",
+            None,
+            TaskScope::Project {
+                path: repo_str.clone(),
+            },
+            ProvenanceOrigin::Manual,
+            None,
+            Some("implementer".into()),
+        )
+        .expect("create");
+    domain.assign_numbers_for_persistence();
+    domain.set_base(id, Some("main".into())).expect("base");
+    store.save(&domain).expect("save");
+    let before = fs::read(state.join("tsk.json")).expect("before");
+
+    let show_prompt = || {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_tsk"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &global_cfg)
+            .args([
+                "dispatch",
+                "T1",
+                "--show-prompt",
+                "--base",
+                "main",
+                "--state-dir",
+                state.to_str().expect("utf-8"),
+            ])
+            .output()
+            .expect("tsk");
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("utf-8")
+    };
+
+    // 1. No local remote (even with GIT_CONFIG_GLOBAL defining a remote) -> commits only.
+    let no_remote = show_prompt();
+    assert!(
+        no_remote.contains(
+            "Commit your work on tsk/t1-local-workflow. Do not push it or open a pull request"
+        ),
+        "{no_remote}"
+    );
+    assert!(
+        !no_remote.contains("Push and open a pull request into"),
+        "{no_remote}"
+    );
+
+    // 2. Add a local remote -> auto asks for a pull request.
+    git_in(&["remote", "add", "origin", "https://example.com/a/app.git"]);
+    let with_remote = show_prompt();
+    assert!(
+        with_remote.contains("Push and open a pull request into main"),
+        "{with_remote}"
+    );
+
+    // 3. `[dispatch] pull_request = "off"` -> commits only even with a remote.
+    write_config("[dispatch]\npull_request = \"off\"\n");
+    let dispatch_off = show_prompt();
+    assert!(
+        dispatch_off.contains("Do not push it or open a pull request"),
+        "{dispatch_off}"
+    );
+
+    // 4. `[project."<repo>"] pull_request = "auto"` overrides `[dispatch] pull_request = "off"`.
+    let repo_toml = repo_str.replace('\\', "\\\\").replace('"', "\\\"");
+    write_config(&format!(
+        "[dispatch]\npull_request = \"off\"\n[project.\"{repo_toml}\"]\npull_request = \"auto\"\n"
+    ));
+    let project_auto = show_prompt();
+    assert!(
+        project_auto.contains("Push and open a pull request into main"),
+        "{project_auto}"
+    );
+
+    // 5. Custom prompt is sent verbatim regardless of `pull_request = "off"`.
+    write_config("[dispatch]\npull_request = \"off\"\nprompt = \"Custom for T{number}.\"\n");
+    let custom = show_prompt();
+    assert!(custom.ends_with("prompt:\nCustom for T1.\n"), "{custom}");
+
+    assert_eq!(fs::read(state.join("tsk.json")).expect("after"), before);
+    let _ = fs::remove_dir_all(&dir);
 }

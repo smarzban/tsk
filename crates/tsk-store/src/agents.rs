@@ -217,8 +217,9 @@ pub const STARTER_CONFIG: &str = r##"# tsk configuration
 #   prompt_append  added after the prompt for every dispatch, before project
 #                  and profile `prompt_append`
 #   pull_request   "auto" (the default): the default prompt asks for a pull
-#                  request when the repository has a Git remote; "off": it
-#                  never does. A `prompt` of your own is sent as written
+#                  request when the repository has a Git remote, and asks for
+#                  commits only when it has none or Git cannot answer; "off":
+#                  always commits only. A `prompt` of your own is sent as written
 # [dispatch]
 # worktrees = "~/code/worktrees"
 
@@ -409,23 +410,38 @@ fn replace_state_file(
     result
 }
 
+macro_rules! default_prompt {
+    ($step4:literal) => {
+        concat!(
+            "You were dispatched to T{number} ({title}) in worktree {worktree} on branch {branch}, based on {base}. tsk sets its status on launch: do not start it yourself.\n\n",
+            "1. Read the task: `tsk list {number} --json --compact --include last-closed`. The notes are your brief. On a relaunch, start with `last_closed`, the record that closed last: its `replies`, or its `feedback` and failed `checks` when it was `sent_back`.\n",
+            "2. Follow the repo's agent instructions: read AGENTS.md or CLAUDE.md, unless it is already in your context.\n",
+            "3. Work only on {branch}. Tick steps as you finish them: `tsk steps {number} check <short_id>... --json`. Run the project's checks before saying you are done.\n",
+            "4. ",
+            $step4,
+            ", unless the lines after this list say otherwise. Never merge it.\n",
+            "5. Hand back: `tsk status {number} review --on {on} --done \"…\" --check \"…\" --json`, one short `--done`, one `--check` per thing to verify, `--next` for what comes after, `--artifact <url|/abs/path>` per link. When you need a decision, block it with your question: `tsk status {number} blocked --on {on} --why \"…\" --json`, adding `--needs` and one `--option` per choice. If your notes name someone else to hand it to, use that name instead of {on}. Then stop and wait.\n",
+            "6. `[tsk T{number} unblocked] …` answers your block, and `[tsk T{number} reply] …` is a reply. `[tsk T{number} sent back] …` is review feedback, with any failed checks: address it, then set review again.\n",
+            "7. Never set the task to done; the person who reviews it does.\n\n",
+            "These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a refusal: fix the cause it names. Exit 2 saved nothing: fix the command. Exit 3 is unsure: read the task before you retry."
+        )
+    };
+}
+
 /// Prompt used by a profile that does not define its own template. It assumes a git
 /// worktree, which dispatch guarantees (non-git projects refuse before rendering).
-pub const DEFAULT_PROMPT: &str = "You were dispatched to T{number} ({title}) in worktree {worktree} on branch {branch}, based on {base}. tsk sets its status on launch: do not start it yourself.
+pub const DEFAULT_PROMPT: &str = default_prompt!("Push and open a pull request into {base}");
 
-1. Read the task: `tsk list {number} --json --compact --include last-closed`. The notes are your brief. On a relaunch, start with `last_closed`, the record that closed last: its `replies`, or its `feedback` and failed `checks` when it was `sent_back`.
-2. Follow the repo's agent instructions: read AGENTS.md or CLAUDE.md, unless it is already in your context.
-3. Work only on {branch}. Tick steps as you finish them: `tsk steps {number} check <short_id>... --json`. Run the project's checks before saying you are done.
-4. Push and open a pull request into {base}, unless the lines after this list say otherwise. Never merge it.
-5. Hand back: `tsk status {number} review --on {on} --done \"…\" --check \"…\" --json`, one short `--done`, one `--check` per thing to verify, `--next` for what comes after, `--artifact <url|/abs/path>` per link. When you need a decision, block it with your question: `tsk status {number} blocked --on {on} --why \"…\" --json`, adding `--needs` and one `--option` per choice. If your notes name someone else to hand it to, use that name instead of {on}. Then stop and wait.
-6. `[tsk T{number} unblocked] …` answers your block, and `[tsk T{number} reply] …` is a reply. `[tsk T{number} sent back] …` is review feedback, with any failed checks: address it, then set review again.
-7. Never set the task to done; the person who reviews it does.
+/// Built-in default prompt when the agent should commit locally without pushing or opening a PR.
+const DEFAULT_PROMPT_COMMIT_ONLY: &str =
+    default_prompt!("Commit your work on {branch}. Do not push it or open a pull request");
 
-These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a refusal: fix the cause it names. Exit 2 saved nothing: fix the command. Exit 3 is unsure: read the task before you retry.";
-
-/// What [`DEFAULT_PROMPT`] says of a pull request, and what stands there without one.
-const ASK_PULL_REQUEST: &str = "Push and open a pull request into {base}";
-const ASK_COMMIT_ONLY: &str = "Commit your work on {branch}. Do not push it or open a pull request";
+/// Whether the repository has a Git remote that a pull request could target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepositoryRemote {
+    Present,
+    Absent,
+}
 
 /// Whether the default prompt asks for a pull request: `pull_request` in `[dispatch]` and
 /// `[project."<path>"]`.
@@ -840,31 +856,53 @@ impl ProjectSettings {
 }
 
 impl AgentProfile {
+    /// Whether rendering this profile with `project` and `dispatch` needs to know whether the
+    /// repository has a Git remote. Only the built-in default prompt in [`PullRequestMode::Auto`]
+    /// depends on that probe.
+    pub fn needs_remote_probe(
+        &self,
+        project: Option<&ProjectSettings>,
+        dispatch: Option<&DispatchSettings>,
+    ) -> bool {
+        let custom_prompt = self.prompt.is_some()
+            || project.is_some_and(|project| project.prompt.is_some())
+            || dispatch.is_some_and(|dispatch| dispatch.prompt.is_some());
+        if custom_prompt {
+            return false;
+        }
+        let mode = project
+            .and_then(|project| project.pull_request)
+            .or_else(|| dispatch.and_then(|dispatch| dispatch.pull_request))
+            .unwrap_or_default();
+        mode == PullRequestMode::Auto
+    }
+
     /// Substitute this profile for one task, applying the project and `[dispatch]` layers.
-    /// `has_remote` says whether the repository has a Git remote a pull request could go to.
+    /// `remote` says whether the repository has a Git remote a pull request could go to.
     pub fn render(
         &self,
         context: &RenderContext<'_>,
         project: Option<&ProjectSettings>,
         dispatch: Option<&DispatchSettings>,
-        has_remote: bool,
+        remote: RepositoryRemote,
     ) -> RenderedLaunch {
         let on = project.map_or(crate::domain::OWNER, ProjectSettings::on);
         let mode = project
             .and_then(|project| project.pull_request)
             .or_else(|| dispatch.and_then(|dispatch| dispatch.pull_request))
             .unwrap_or_default();
-        let default = if has_remote && mode == PullRequestMode::Auto {
-            DEFAULT_PROMPT.to_string()
-        } else {
-            DEFAULT_PROMPT.replace(ASK_PULL_REQUEST, ASK_COMMIT_ONLY)
+        let default = match (mode, remote) {
+            (PullRequestMode::Auto, RepositoryRemote::Present) => DEFAULT_PROMPT,
+            (PullRequestMode::Off, _) | (PullRequestMode::Auto, RepositoryRemote::Absent) => {
+                DEFAULT_PROMPT_COMMIT_ONLY
+            }
         };
         let base = self
             .prompt
             .as_deref()
             .or_else(|| project.and_then(|project| project.prompt.as_deref()))
             .or_else(|| dispatch.and_then(|dispatch| dispatch.prompt.as_deref()))
-            .unwrap_or(&default);
+            .unwrap_or(default);
         let template = [
             Some(base),
             dispatch.and_then(|dispatch| dispatch.prompt_append.as_deref()),
@@ -1928,10 +1966,12 @@ mod tests {
     #[test]
     fn base_placeholder_uses_the_target_branch() {
         let profiles = AgentProfiles::parse("[agent.builder]\ncommand = [\"echo\", \"{base}\"]\nprompt = \"Open the PR into {base}\"\n").unwrap();
-        let rendered = profiles
-            .get("builder")
-            .unwrap()
-            .render(&context(), None, None, true);
+        let rendered = profiles.get("builder").unwrap().render(
+            &context(),
+            None,
+            None,
+            RepositoryRemote::Present,
+        );
         assert_eq!(
             rendered.argv,
             vec!["echo", "dispatch", "Open the PR into dispatch"]
@@ -2356,7 +2396,7 @@ command = ["pi"]
             env: Default::default(),
         };
 
-        let rendered = profile.render(&context(), None, None, true);
+        let rendered = profile.render(&context(), None, None, RepositoryRemote::Present);
         assert_eq!(
             rendered.argv,
             [
@@ -2384,7 +2424,7 @@ command = ["pi"]
             env: Default::default(),
         };
 
-        let rendered = profile.render(&context(), None, None, true);
+        let rendered = profile.render(&context(), None, None, RepositoryRemote::Present);
         assert_eq!(
             rendered.argv,
             [
@@ -2403,7 +2443,7 @@ command = ["pi"]
             env: Default::default(),
         };
 
-        let rendered = profile.render(&context(), None, None, true);
+        let rendered = profile.render(&context(), None, None, RepositoryRemote::Present);
         assert_eq!(
             rendered.argv,
             ["pi", "--model", "opus", "Review T101: Load profiles"]
@@ -2420,7 +2460,7 @@ command = ["pi"]
             env: Default::default(),
         };
 
-        let rendered = profile.render(&context(), None, None, true);
+        let rendered = profile.render(&context(), None, None, RepositoryRemote::Present);
         assert_eq!(
             rendered.argv.last().expect("appended prompt"),
             "You were dispatched to T101 (Load profiles) in worktree /tmp/tsk-t101 on branch tsk/t101-load-profiles, based on dispatch. tsk sets its status on launch: do not start it yourself.
@@ -2452,7 +2492,7 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
             profiles
                 .get(name)
                 .expect("profile")
-                .render(&context(), project, None, true)
+                .render(&context(), project, None, RepositoryRemote::Present)
                 .argv
                 .pop()
                 .expect("prompt")
@@ -2475,10 +2515,12 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
             "Mine, for coordinator.\n\nProject: T101 to coordinator."
         );
         // Without project settings `{on}` is you, in the command too.
-        let desk = profiles
-            .get("plain")
-            .expect("plain")
-            .render(&context(), None, None, true);
+        let desk = profiles.get("plain").expect("plain").render(
+            &context(),
+            None,
+            None,
+            RepositoryRemote::Present,
+        );
         assert_eq!(desk.argv[1], "you");
         assert_eq!(
             desk.argv[2],
@@ -2496,7 +2538,7 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
 
     #[test]
     fn the_default_prompt_asks_for_a_pull_request_only_where_one_is_wanted() {
-        let prompt = |config: &str, has_remote: bool| {
+        let prompt = |config: &str, remote: RepositoryRemote| {
             let config = format!("{config}[agent.pi]\ncommand = [\"pi\"]\n");
             let document = ConfigDocument::parse(&config);
             let profiles = document.agent_profiles().expect("profiles");
@@ -2504,9 +2546,20 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
             let project = profiles.project(Path::new("/repos/app"));
             let profile = profiles.get("pi").expect("profile");
             let mut argv = profile
-                .render(&context(), project, Some(&dispatch), has_remote)
+                .render(&context(), project, Some(&dispatch), remote)
                 .argv;
             argv.pop().expect("prompt")
+        };
+        let needs_probe = |config: &str| {
+            let config = format!("{config}[agent.pi]\ncommand = [\"pi\"]\n");
+            let document = ConfigDocument::parse(&config);
+            let profiles = document.agent_profiles().expect("profiles");
+            let dispatch = document.dispatch_settings().expect("dispatch");
+            let project = profiles.project(Path::new("/repos/app"));
+            profiles
+                .get("pi")
+                .expect("profile")
+                .needs_remote_probe(project, Some(&dispatch))
         };
         let project = |mode: &str| format!("[project.\"/repos/app\"]\npull_request = \"{mode}\"\n");
         let dispatch = |mode: &str| format!("[dispatch]\npull_request = \"{mode}\"\n");
@@ -2519,18 +2572,42 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
         assert_ne!(asks, commits);
 
         for auto in [String::new(), dispatch("auto"), project("auto")] {
-            assert_eq!(prompt(&auto, true), asks, "{auto}");
-            assert_eq!(prompt(&auto, false), commits, "{auto}");
+            assert!(needs_probe(&auto), "{auto}");
+            assert_eq!(prompt(&auto, RepositoryRemote::Present), asks, "{auto}");
+            assert_eq!(prompt(&auto, RepositoryRemote::Absent), commits, "{auto}");
         }
         for off in [dispatch("off"), project("off")] {
-            assert_eq!(prompt(&off, true), commits, "{off}");
+            assert!(!needs_probe(&off), "{off}");
+            assert_eq!(prompt(&off, RepositoryRemote::Present), commits, "{off}");
         }
         // The project's own setting wins, both ways.
-        assert_eq!(prompt(&(dispatch("off") + &project("auto")), true), asks);
-        assert_eq!(prompt(&(dispatch("auto") + &project("off")), true), commits);
-        // A prompt of your own is sent as written.
+        assert!(needs_probe(&(dispatch("off") + &project("auto"))));
+        assert_eq!(
+            prompt(
+                &(dispatch("off") + &project("auto")),
+                RepositoryRemote::Present
+            ),
+            asks
+        );
+        assert!(!needs_probe(&(dispatch("auto") + &project("off"))));
+        assert_eq!(
+            prompt(
+                &(dispatch("auto") + &project("off")),
+                RepositoryRemote::Present
+            ),
+            commits
+        );
+        // A prompt of your own is sent as written and needs no remote probe.
         let own = "[dispatch]\npull_request = \"off\"\nprompt = \"Open a pull request.\"\n";
-        assert_eq!(prompt(own, false), "Open a pull request.");
+        assert!(!needs_probe(own));
+        assert_eq!(
+            prompt(own, RepositoryRemote::Absent),
+            "Open a pull request."
+        );
+        assert!(!needs_probe("[dispatch]\nprompt = \"Custom.\"\n"));
+        assert!(!needs_probe(
+            "[project.\"/repos/app\"]\nprompt = \"Project custom.\"\n"
+        ));
     }
 
     #[test]
@@ -2596,7 +2673,12 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
             profiles
                 .get("pi")
                 .expect("pi")
-                .render(&context(), project, Some(&dispatch), true)
+                .render(
+                    &context(),
+                    project,
+                    Some(&dispatch),
+                    RepositoryRemote::Present,
+                )
                 .argv
                 .pop()
                 .expect("prompt")
@@ -2970,7 +3052,12 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
             prompt_append: None,
             env: [("TSK_TEST_KEY".to_string(), "secret value".to_string())].into(),
         };
-        let rendered = profile.render(&RenderContext { title, ..context() }, None, None, true);
+        let rendered = profile.render(
+            &RenderContext { title, ..context() },
+            None,
+            None,
+            RepositoryRemote::Present,
+        );
         let launchers = dir.path().join("launchers");
         fs::create_dir_all(&launchers).expect("launchers");
         let launcher = launchers.join("dispatch-w1.sh");
@@ -3087,7 +3174,7 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
             prompt_append: None,
             env: [("API_TOKEN".to_string(), "it's secret".to_string())].into(),
         };
-        let rendered = profile.render(&context(), None, None, true);
+        let rendered = profile.render(&context(), None, None, RepositoryRemote::Present);
         let script = rendered.shell_script("/state/launchers/dispatch-w1.sh");
         let (login, rest) = script.split_once("\nrm -f").expect("login stage");
         assert!(
@@ -3200,7 +3287,7 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
             },
             None,
             None,
-            true,
+            RepositoryRemote::Present,
         );
         let script = rendered.powershell_script();
 
@@ -3448,11 +3535,12 @@ LITERAL = "{branch}"
         );
 
         let profiles = AgentProfiles::load(dir.path()).expect("valid environment");
-        let rendered =
-            profiles
-                .get("implementer")
-                .expect("implementer")
-                .render(&context(), None, None, true);
+        let rendered = profiles.get("implementer").expect("implementer").render(
+            &context(),
+            None,
+            None,
+            RepositoryRemote::Present,
+        );
         assert_eq!(rendered.env["PI_MODEL"], "anthropic/claude");
         assert_eq!(rendered.env["LITERAL"], "{branch}");
         let script = rendered.shell_script("/state/launchers/dispatch-w1.sh");

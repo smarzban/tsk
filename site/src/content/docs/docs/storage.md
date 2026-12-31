@@ -190,7 +190,7 @@ pull_request = "off"   # "auto" (the default) or "off"
 
 | Value | The agent is asked to |
 | --- | --- |
-| `auto` | Push and open a pull request when the repository has a Git remote, and only commit when it has none |
+| `auto` | Push and open a pull request when the repository has a Git remote, and only commit when it has none or Git cannot answer |
 | `off` | Only commit, always |
 
 Without a pull request, line 4 of the default prompt reads:
@@ -200,7 +200,9 @@ Without a pull request, line 4 of the default prompt reads:
 ```
 
 - The setting changes the default prompt only. A `prompt` of your own is sent as written.
-- It is an instruction to the agent, not a lock: a task's notes or the repository's agent instructions can still ask for a pull request.
+- Any configured remote address counts under `auto`, including a local path. Set `pull_request = "off"` for repositories that do not use pull requests.
+- A task dispatched to another machine uses that machine's `config.toml` and repository. Home's setting is not sent, and changing `pull_request` does not end a signed approval.
+- It is an instruction to the agent, not a lock. A task's notes or the repository's agent instructions can still ask for a pull request.
 
 ### Project settings
 

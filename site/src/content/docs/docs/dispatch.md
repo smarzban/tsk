@@ -261,9 +261,9 @@ For a machine nobody sits at, set `confirm = false` under [`[runner]`](/docs/sto
 
 | What | Comes from |
 | --- | --- |
-| Command, `env`, prompts, and worktree location | That machine's own `config.toml` |
+| Command, `env`, prompts, [`pull_request`](/docs/storage/#pull-requests), and worktree location | That machine's own `config.toml` |
 | Herdr or Rex | The one the runner runs in, or `tsk runner start --host` |
-| Base branch | The repository on that machine |
+| Base branch and Git remotes | The repository on that machine |
 | The task's title, notes, steps, artifacts, and prerequisites | What you approved, at the end of the prompt |
 
 - The agent's profile must be in `config.toml` on both machines, under the same name. Nothing from Home's profile is sent.

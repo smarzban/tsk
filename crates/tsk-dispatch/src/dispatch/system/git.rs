@@ -603,14 +603,14 @@ impl SystemDispatchHost {
         }
     }
 
-    /// When Git cannot answer, yes: most repositories have one.
+    /// When Git cannot answer, no: do not ask the agent to push without a known remote.
     pub(super) fn has_remote_impl(&mut self, project: &Path) -> bool {
         let probe = || crate::git_base::has_remote(project);
         match &self.probes {
             Some(probes) => probes.has_remote(project, probe),
             None => probe(),
         }
-        .unwrap_or(true)
+        .unwrap_or(false)
     }
 
     pub(super) fn resolve_base_choice_impl(

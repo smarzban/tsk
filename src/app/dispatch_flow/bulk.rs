@@ -1,4 +1,4 @@
-use crate::agents::AgentProfiles;
+use crate::agents::{AgentProfiles, ConfigDocument};
 use crate::dispatch::{self, DispatchError, DispatchHost, HostKind};
 use crate::domain::{DomainState, HumanStatus};
 use crate::placement::LOCAL;
@@ -294,13 +294,15 @@ pub(in crate::app) fn start_bulk_dispatch(
         start_refused = started.refused.clone();
         delivered = started.delivered;
     }
-    let profiles = match AgentProfiles::load(store.path()) {
+    let document = ConfigDocument::read(store.path());
+    let profiles = match document.agent_profiles() {
         Ok(profiles) => profiles,
         Err(error) => {
             model.set_message(error.to_string());
             return Ok(());
         }
     };
+    let dispatch_settings = document.dispatch_settings().ok();
     let total = prompt.launch.len();
     let (mut jobs, mut failed) = check_marked_dispatches(
         domain,
@@ -308,6 +310,13 @@ pub(in crate::app) fn start_bulk_dispatch(
         &profiles,
         host_kind,
     );
+    if let Some(dispatch_settings) = dispatch_settings {
+        for job in &mut jobs {
+            *job = job
+                .clone()
+                .with_dispatch_settings(dispatch_settings.clone());
+        }
+    }
     // Nobody said yes to a launch on another machine than the one the card named.
     jobs.retain(|job| {
         let listed = prompt.launch.iter().find(|listed| listed.id == job.id);

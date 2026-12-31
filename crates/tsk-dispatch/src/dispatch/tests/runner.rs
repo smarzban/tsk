@@ -2508,3 +2508,138 @@ fn an_approval_that_failed_after_it_was_used_leaves_the_task() {
     assert!(merged.is_err(), "{merged:?}");
     assert_eq!(rig.task().approval, None);
 }
+
+/// On a remote runner, `pull_request` and Git remote detection come from the runner's own
+/// `config.toml` and repository, never Home's, and changing `pull_request` does not end a
+/// signed approval.
+#[test]
+fn runner_uses_its_own_pull_request_setting_and_repo_remotes_without_changing_approval() {
+    let write_runner_config = |rig: &Rig, extra: &str| {
+        let config = format!(
+            "[runner]\nenabled = true\nconfirm = false\n[serve]\nallowed_roots = [\"{}\"]\n\
+             [agent.implementer]\ncommand = [\"/bin/sh\", \"{}\"]\nenv = {{ OF = \"the runner\" }}\n\
+             {extra}",
+            rig.root.display(),
+            rig.root.join("agent").display(),
+        );
+        std::fs::write(rig.runner().join("config.toml"), config).expect("runner config");
+    };
+    let write_home_config = |rig: &Rig, mode: &str| {
+        let config = format!(
+            "[dispatch]\npull_request = \"{mode}\"\n\
+             [agent.implementer]\ncommand = [\"/bin/sh\", \"-c\", \"true\"]\n"
+        );
+        std::fs::write(rig.store.path().join("config.toml"), config).expect("home config");
+    };
+
+    // 1. Home says `off`, runner says `auto` with a remote -> runner asks for a pull request.
+    {
+        let rig = Rig::new("pr-home-off-runner-auto");
+        git_ok(
+            &rig.repo,
+            &["remote", "add", "origin", "https://example.com/a/app.git"],
+        );
+        write_home_config(&rig, "off");
+        write_runner_config(&rig, "[dispatch]\npull_request = \"auto\"\n");
+        let _ = rig.dispatch(&mut rig.board(), false).expect("dispatch");
+        let prompt = rig.at_home("prompt");
+        assert!(
+            prompt.contains("Push and open a pull request into main"),
+            "{prompt}"
+        );
+        assert!(
+            !prompt.contains("Do not push it or open a pull request"),
+            "{prompt}"
+        );
+    }
+
+    // 2. Home says `auto`, runner says `off` with a remote -> runner asks for commits only.
+    //    Also prove changing runner's `pull_request` after approval still launches under the
+    //    same signed approval.
+    {
+        let rig = Rig::new("pr-home-auto-runner-off");
+        git_ok(
+            &rig.repo,
+            &["remote", "add", "origin", "https://example.com/a/app.git"],
+        );
+        write_home_config(&rig, "auto");
+        write_runner_config(&rig, "[dispatch]\npull_request = \"auto\"\n");
+        // Approve before changing runner's `pull_request` setting.
+        rig.approve(rig.launch());
+        write_runner_config(&rig, "[dispatch]\npull_request = \"off\"\n");
+        let _ = rig
+            .dispatch(&mut rig.board_of(false), false)
+            .expect("stored approval still launches");
+        let prompt = rig.at_home("prompt");
+        assert!(
+            prompt.contains("Do not push it or open a pull request"),
+            "{prompt}"
+        );
+        assert!(
+            !prompt.contains("Push and open a pull request into"),
+            "{prompt}"
+        );
+    }
+
+    // 3. Both say `auto`, runner repo has no remote -> runner asks for commits only.
+    {
+        let rig = Rig::new("pr-runner-no-remote");
+        write_home_config(&rig, "auto");
+        write_runner_config(&rig, "[dispatch]\npull_request = \"auto\"\n");
+        let _ = rig.dispatch(&mut rig.board(), false).expect("dispatch");
+        let prompt = rig.at_home("prompt");
+        assert!(
+            prompt.contains("Do not push it or open a pull request"),
+            "{prompt}"
+        );
+        assert!(
+            !prompt.contains("Push and open a pull request into"),
+            "{prompt}"
+        );
+    }
+}
+
+/// Moving `pull_request = "off"` between `[dispatch]` and `[project]` while the runner waits
+/// for confirmation must never combine old project settings with new global settings.
+#[test]
+fn runner_keeps_dispatch_and_project_settings_from_one_config_snapshot_across_confirmation() {
+    let rig = Rig::new("pr-confirm-snapshot");
+    git_ok(
+        &rig.repo,
+        &["remote", "add", "origin", "https://example.com/a/app.git"],
+    );
+    let base_config = format!(
+        "[runner]\nenabled = true\nconfirm = true\n[serve]\nallowed_roots = [\"{}\"]\n\
+         [agent.implementer]\ncommand = [\"/bin/sh\", \"{}\"]\nenv = {{ OF = \"the runner\" }}\n",
+        rig.root.display(),
+        rig.root.join("agent").display(),
+    );
+    let runner_config = rig.runner().join("config.toml");
+    std::fs::write(
+        &runner_config,
+        format!("{base_config}[dispatch]\npull_request = \"off\"\n"),
+    )
+    .expect("initial config");
+
+    let repo_key = rig.repo.display().to_string();
+    let config_path = runner_config.clone();
+    rig.meanwhile(move |_| {
+        // Move `pull_request = "off"` from `[dispatch]` to `[project]` mid-confirmation.
+        std::fs::write(
+            &config_path,
+            format!("{base_config}[project.\"{repo_key}\"]\npull_request = \"off\"\n"),
+        )
+        .expect("updated config");
+    });
+
+    let _ = rig.dispatch(&mut rig.board(), false).expect("dispatch");
+    let prompt = rig.at_home("prompt");
+    assert!(
+        prompt.contains("Do not push it or open a pull request"),
+        "both configs said off; must not ask to push:\n{prompt}"
+    );
+    assert!(
+        !prompt.contains("Push and open a pull request into"),
+        "{prompt}"
+    );
+}

@@ -399,10 +399,14 @@ pub(super) fn launch_here(
     let number = *number;
     let project = project.as_path();
     let platform = host.platform();
-    // Validate and load `[dispatch]` (and per-project `worktrees`) before any side effects.
-    let dispatch_settings = host
-        .dispatch_settings()
-        .map_err(DispatchError::AgentConfig)?;
+    // Validate and load `[dispatch]` (and per-project `worktrees`) before any side effects,
+    // preferring the coherent snapshot captured alongside `settings` when present.
+    let dispatch_settings = match &eligible.dispatch_settings {
+        Some(dispatch_settings) => dispatch_settings.clone(),
+        None => host
+            .dispatch_settings()
+            .map_err(DispatchError::AgentConfig)?,
+    };
     // Checked before anything is created; an unanswered check stays quiet rather than nag.
     let long_paths_off =
         platform == HostPlatform::Windows && host.long_paths_enabled(project) == Ok(false);
@@ -709,7 +713,13 @@ pub(super) fn launch_here(
         .as_deref()
         .map(|base| crate::git_base::short_name_for_remote(base, base_remote.as_deref()))
         .unwrap_or_default();
-    let has_remote = host.has_remote(project);
+    let remote = if profile.needs_remote_probe(settings.as_ref(), Some(&dispatch_settings))
+        && host.has_remote(project)
+    {
+        crate::agents::RepositoryRemote::Present
+    } else {
+        crate::agents::RepositoryRemote::Absent
+    };
     let mut rendered = profile.render(
         &RenderContext {
             number,
@@ -723,7 +733,7 @@ pub(super) fn launch_here(
         },
         settings.as_ref(),
         Some(&dispatch_settings),
-        has_remote,
+        remote,
     );
     if let (Some(asked), Some(prompt)) = (&eligible.asked, rendered.argv.last_mut()) {
         prompt.push_str("\n\n");

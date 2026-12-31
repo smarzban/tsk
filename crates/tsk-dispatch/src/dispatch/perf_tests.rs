@@ -283,7 +283,7 @@ fn a_batch_in_one_repository_asks_its_setup_once() {
     assert_eq!(count(&calls, "worktree add"), 3, "{calls:#?}");
     assert_eq!(count(&calls, "rev-parse --show-toplevel"), 1, "{calls:#?}");
     assert_eq!(
-        count(&calls, "config --get-regexp ^remote"),
+        count(&calls, "config --local --null --get-regexp ^remote"),
         1,
         "{calls:#?}"
     );

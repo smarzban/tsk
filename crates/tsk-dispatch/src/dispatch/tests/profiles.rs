@@ -68,6 +68,84 @@ fn a_dispatch_without_a_remote_asks_for_commits_only_and_the_preview_says_the_sa
     }
 }
 
+#[test]
+fn off_and_custom_prompts_do_not_probe_for_a_remote() {
+    let cases = [
+        (
+            "dispatch off",
+            "[dispatch]\npull_request = \"off\"\n[agent.implementer]\ncommand = [\"runner\"]\n",
+            false,
+        ),
+        (
+            "project off",
+            "[project.\"/repos/app\"]\npull_request = \"off\"\n[agent.implementer]\ncommand = [\"runner\"]\n",
+            false,
+        ),
+        (
+            "dispatch custom prompt",
+            "[dispatch]\nprompt = \"Global custom.\"\n[agent.implementer]\ncommand = [\"runner\"]\n",
+            false,
+        ),
+        (
+            "project custom prompt",
+            "[project.\"/repos/app\"]\nprompt = \"Project custom.\"\n[agent.implementer]\ncommand = [\"runner\"]\n",
+            false,
+        ),
+        (
+            "agent custom prompt",
+            "[agent.implementer]\ncommand = [\"runner\"]\nprompt = \"Agent custom.\"\n",
+            false,
+        ),
+        (
+            "default auto",
+            "[dispatch]\npull_request = \"auto\"\n[agent.implementer]\ncommand = [\"runner\"]\n",
+            true,
+        ),
+    ];
+    for (label, config, should_probe) in cases {
+        let document = crate::agents::ConfigDocument::parse(config);
+        let profiles = document.agent_profiles().expect("profiles");
+        let dispatch_settings = document.dispatch_settings().expect("dispatch");
+        let (mut state, id) = task();
+        let mut host = FakeHost {
+            git: true,
+            dispatch_settings: Some(Ok(dispatch_settings)),
+            ..FakeHost::default()
+        };
+        preview_prompt(&state, id, &profiles, None, &mut host).expect("preview");
+        let after_preview = host.has_remote_checks;
+        run_with_host(&mut state, id, &profiles, false, HostKind::Herdr, &mut host)
+            .expect("dispatch");
+        if should_probe {
+            assert_eq!(after_preview, 1, "{label}: preview should probe once");
+            assert_eq!(
+                host.has_remote_checks, 2,
+                "{label}: launch should probe once"
+            );
+        } else {
+            assert_eq!(after_preview, 0, "{label}: preview must not probe");
+            assert_eq!(host.has_remote_checks, 0, "{label}: launch must not probe");
+        }
+    }
+}
+
+#[test]
+fn system_host_falls_back_to_commit_only_when_git_cannot_answer() {
+    let dir = std::env::temp_dir().join(format!(
+        "tsk-no-git-remote-fallback-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let non_git = dir.join("not-a-repo");
+    fs::create_dir_all(&non_git).expect("mkdir");
+    let mut host = SystemDispatchHost::in_state_dir(&dir);
+    assert!(
+        !host.has_remote(&non_git),
+        "failed git probe must default to commit-only (false)"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// The settings, the worktree and the base are those of the directory its launch runs in.
 #[test]
 fn a_neutral_project_is_previewed_in_its_checkout_here() {

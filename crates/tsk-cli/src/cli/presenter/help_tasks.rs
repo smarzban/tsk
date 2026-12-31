@@ -243,7 +243,7 @@ pub fn dispatch_help() -> CliOutput {
                     ),
                     (
                         "pull_request",
-                        "in [dispatch] or [project.\"<path>\"]; auto (default): the default prompt asks for a pull request when the repository has a remote; off: never",
+                        "in [dispatch] or [project.\"<path>\"]; auto (default): the default prompt asks for a pull request when the repository has a remote; off: commits only",
                     ),
                 ],
             ),

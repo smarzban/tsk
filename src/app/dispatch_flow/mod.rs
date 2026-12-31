@@ -11,7 +11,7 @@ pub(in crate::app) use review::{
     land_review_launch, launch_reviewer_from_board, REVIEW_LAUNCH_RUNNING,
 };
 
-use crate::agents::AgentProfiles;
+use crate::agents::{AgentProfiles, ConfigDocument};
 use crate::dispatch::{self, DispatchError, DispatchHost, DispatchResult, HostKind};
 use crate::domain::{DomainState, HumanStatus, TargetEnv};
 use crate::save_recovery::SaveRecovery;
@@ -192,18 +192,21 @@ pub(in crate::app) fn run_board_dispatch(
         model.set_message(error.to_string());
         return;
     }
-    let profiles = match AgentProfiles::load(store.path()) {
+    let document = ConfigDocument::read(store.path());
+    let profiles = match document.agent_profiles() {
         Ok(profiles) => profiles,
         Err(error) => {
             model.set_message(error.to_string());
             return;
         }
     };
+    let dispatch_settings = document.dispatch_settings().ok();
     let previous = domain
         .get(target)
         .map(|task| task.status)
         .filter(|status| *status != HumanStatus::Started);
-    let eligible = match dispatch::check_task_again(domain, target, &profiles, again, host_kind) {
+    let mut eligible = match dispatch::check_task_again(domain, target, &profiles, again, host_kind)
+    {
         Ok(eligible) => eligible,
         Err(DispatchError::NoAssignee) => {
             model.set_message(dispatch::BOARD_NO_ASSIGNEE);
@@ -242,6 +245,9 @@ pub(in crate::app) fn run_board_dispatch(
             return;
         }
     };
+    if let Some(dispatch_settings) = dispatch_settings {
+        eligible = eligible.with_dispatch_settings(dispatch_settings);
+    }
     let single = crate::ui::board::SingleDispatch {
         identifier: format!("T{}", eligible.number),
         assignee: eligible.assignee.clone(),
