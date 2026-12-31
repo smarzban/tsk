@@ -136,6 +136,60 @@ pub(crate) fn quit(mut board: Session) {
     assert!(board.wait_exit(WAIT).success());
 }
 
+#[test]
+fn naming_the_first_home_keeps_known_checkouts_and_asks_about_new_ones() {
+    let one = Two::joined();
+    let world = &one.homes.0;
+    let first = world.repository("laptop", "first", None);
+    let next = world.repository("laptop", "next", None);
+    let add = |directory: &str, title: &str| {
+        let args = ["add", "-t", title];
+        world
+            .ready("laptop", &args)
+            .current_dir(directory)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run tsk")
+    };
+    let scope = |title: &str| {
+        let state = world.load("board");
+        let task = state.tasks().iter().find(|task| task.title == title);
+        task.expect(title).scope.clone()
+    };
+
+    // An unnamed Home still takes the first task from any repository.
+    said(&add(&first, "before naming"), &["add"]);
+    assert_ne!(scope("before naming"), TaskScope::Global);
+    one.ok(&["home", "name", "personal"]);
+    said(&add(&first, "known"), &["add"]);
+    assert_eq!(scope("known"), scope("before naming"));
+    refused(&add(&next, "unknown"), "unknown-home");
+
+    let mirror = one.slot("personal").join("mirror.json");
+    let old = std::fs::read(&mirror).expect("a copy");
+    let mut capture = on_a_terminal(world, &next, &["capture"], &[]);
+    capture.read_until_shown(&["Which Home is this for?", "▸ personal"]);
+    capture.send(b"\r");
+    capture.output_until("cancel");
+    capture.send(b"confirmed\x1b[13;2u");
+    assert!(capture.wait_exit(WAIT).success());
+    assert_ne!(scope("confirmed"), TaskScope::Global);
+
+    // The live board knows this checkout even if the kept copy predates the capture.
+    std::fs::write(mirror, old).expect("stale copy");
+    let mut board = on_a_terminal(world, &next, &[], &[]);
+    board.read_until_shown(&["confirmed"]);
+    board.send(b"+");
+    board.output_until("add to");
+    board.send(b"live checkout\r");
+    eventually("saved", || {
+        one.titles("board").contains(&"live checkout".into())
+    });
+    quit(board);
+    assert_eq!(scope("live checkout"), scope("confirmed"));
+    one.no_store_here();
+}
+
 /// Each step of the order, first with neither Home in reach, by what `tsk join` left here alone.
 #[test]
 fn a_command_finds_its_home_with_and_without_a_network() {
@@ -411,6 +465,26 @@ fn every_home_is_listed_and_synced_and_each_failure_is_said() {
     assert_eq!(answers[0]["error"]["code"], "revoked", "{answers}");
     assert!(answers[0].get("result").is_none(), "{answers}");
     assert_eq!(answers[1]["result"].as_array().map(Vec::len), Some(2));
+}
+
+#[test]
+fn capture_warns_before_sharing_a_repository_when_the_copy_is_missing() {
+    let routes = Routes::new();
+    let mirror = routes.two.slot("personal").join("mirror.json");
+    std::fs::remove_file(mirror).expect("remove the copy");
+    routes.listen();
+    let check = |directory: &str, warns: bool| {
+        let mut capture = routes.on_a_terminal(directory, &["capture"], &[]);
+        capture.read_until_shown(&["has no copy of its board here yet", "Esc discards"]);
+        let warning = "The one you choose hears of this directory once you save.";
+        assert_eq!(capture.shows(warning), warns, "{directory}");
+        capture.send(b"\x1b");
+        assert!(capture.wait_exit(WAIT).success());
+        routes.nobody_was_called(&"discarded");
+    };
+    check(&routes.outside(), false);
+    routes.two.ok(&["home", "forget", "work"]);
+    check(&routes.canary, true);
 }
 
 #[test]

@@ -338,6 +338,19 @@ impl Isles {
         on_a_terminal(self.world(), directory, args, &[])
     }
 
+    /// The notice and the destination of a quick-add agree.
+    fn opens_on_personals_desk(&self, directory: &str, label: &str) {
+        let mut board = self.on_a_terminal(directory, &[]);
+        board.read_until_shown(&["personal is not told of this directory; this is the desk"]);
+        board.send(b"+");
+        board.output_until("add to");
+        let title = PERSONAL.says(&format!("desk in {label}"));
+        board.send(format!("{title}\r").as_bytes());
+        board.read_until("on the desk", || self.has(PERSONAL, &title));
+        quit(board);
+        assert_eq!(self.scope(PERSONAL, &title), TaskScope::Global);
+    }
+
     fn backup(&self) -> PathBuf {
         self.world().0.join("backup.git")
     }
@@ -1300,18 +1313,119 @@ fn case_14_a_forgotten_home_leaves_nothing_behind() {
     let task = ["list", "work:T12"];
     isles.refused_unheard(&isles.outside(), &task, "unknown-home");
     assert_eq!(isles.task(WORK, 12).title, WORK.says("on a train"));
-    // The one that is left needs no name.
+    // Outside Git and in its own checkout the one that is left needs no name.
     let title = PERSONAL.says("goes on");
     isles.ok(&["add", "-t", &title]);
     assert!(isles.has(PERSONAL, &title) && !isles.has(WORK, &title));
-    isles.sealed();
-    // And hears of every directory by then, as the docs say: there is no other to keep one from.
+    isles.ok(&["list"]);
+    isles.ok(&["sync"]);
+    isles.ok(&["status", "T12", "ready"]);
+    let own = PERSONAL.says("at home");
+    isles.ok_at(&isles.checkout(PERSONAL), &["add", "-t", &own]);
+    assert_eq!(isles.scope(PERSONAL, &own), isles.scope(PERSONAL, TWIN));
+
+    // Both clones have the same origin. Nothing of Work's reaches Personal without a choice.
+    let former = isles.checkout(WORK);
     let title = PERSONAL.says("in the clone that was Work's");
-    isles.ok_at(&isles.checkout(WORK), &["add", "-t", &title]);
+    let before = tree(&isles.state());
+    let why = isles.refused_unheard(&former, &["add", "-t", &title], "unknown-home");
+    assert!(why.contains("--home personal"), "{why}");
+    assert_eq!(tree(&isles.state()), before);
+    isles.sealed();
+
+    // Confirming tells Personal where the clone is, and it recognises it from then on.
+    isles.ok_at(&former, &["add", "-t", &title, "--home", PERSONAL.name]);
+    isles.ok_at(&former, &["list"]);
     assert_eq!(isles.scope(PERSONAL, &title), isles.scope(PERSONAL, TWIN));
     let told = ["wire", "disk", "slot"];
     let told = told.map(|place| format!("the {place} of personal has {}", WORK.canary));
     assert_eq!(isles.leaks(), told);
+}
+
+/// A single named Home opens on the desk until the person chooses to share a checkout.
+#[test]
+fn one_named_home_asks_before_it_hears_of_a_repository() {
+    let isles = Isles::new();
+    isles.ok(&["home", "forget", WORK.name]);
+    let world = isles.world();
+    let unknown = world.repository("laptop", NOBODYS, None);
+    let plan = world.0.join("plan.json");
+    let dialled = world.0.join("ssh-words");
+    for (directory, label) in [(&unknown, "new"), (&isles.checkout(WORK), "clone")] {
+        let items = json!([{"title": "on the desk", "project": null},
+                           {"title": NOBODYS, "project": directory}]);
+        std::fs::write(&plan, items.to_string()).expect("plan");
+        let outside = isles.outside();
+        for args in [
+            &["add", "-t", NOBODYS, "-p", directory][..],
+            &["list", "-p", directory],
+            &["add", "--file", plan.to_str().expect("utf-8")],
+        ] {
+            isles.refused_unheard(&outside, args, "unknown-home");
+        }
+        isles.refused_unheard(directory, &["add", "-t", NOBODYS], "unknown-home");
+        isles.refused_unheard(directory, &["list"], "unknown-home");
+        let mut asks = isles.on_a_terminal(directory, &["capture"]);
+        asks.read_until_shown(&[
+            "Which Home is this for?",
+            "The one you choose hears of this directory once you save.",
+            "▸ personal",
+            "Esc discards",
+        ]);
+        asks.send(b"\x1b");
+        assert!(asks.wait_exit(WAIT).success());
+        assert!(!dialled.exists(), "a cancelled capture called somebody");
+
+        isles.opens_on_personals_desk(directory, label);
+    }
+    isles.sealed();
+}
+
+#[test]
+fn one_named_home_checks_every_checkout_before_sending_a_plan() {
+    let isles = Isles::new();
+    isles.ok(&["home", "forget", WORK.name]);
+    let world = isles.world();
+    let known = isles.checkout(PERSONAL);
+    let unknown = world.repository("laptop", "zzzz-unknown", None);
+    assert!(known < unknown, "plans check paths in sorted order");
+    isles.ok(&["list", "-p", &known]);
+    let items = json!([{"title": "first", "project": known},
+                       {"title": NOBODYS, "project": unknown}]);
+    let plan = world.0.join("plan.json");
+    std::fs::write(&plan, items.to_string()).expect("plan");
+    let laptop = tree(&isles.state());
+    let home = tree(&world.state(PERSONAL.machine));
+    let args = ["add", "--file", plan.to_str().expect("utf-8")];
+    isles.refused_unheard(&isles.outside(), &args, "unknown-home");
+    assert_eq!(tree(&isles.state()), laptop);
+    assert_eq!(tree(&world.state(PERSONAL.machine)), home);
+    isles.sealed();
+}
+
+#[test]
+fn one_named_home_keeps_a_broken_checkout_on_the_desk() {
+    let isles = Isles::new();
+    isles.ok(&["home", "forget", WORK.name]);
+    let known = isles.checkout(PERSONAL);
+    isles.ok_at(&known, &["list"]);
+    let git = Path::new(&known).join(".git");
+    std::fs::rename(&git, git.with_extension("saved")).expect("move Git metadata aside");
+    std::fs::create_dir(git).expect("broken repository");
+    isles.refused_unheard(&known, &["list"], "unknown-home");
+    isles.opens_on_personals_desk(&known, "broken checkout");
+    isles.sealed();
+}
+
+#[test]
+fn one_named_home_opens_on_the_desk_without_a_copy() {
+    let isles = Isles::new();
+    isles.ok(&["home", "forget", WORK.name]);
+    let unknown = isles.world().repository("laptop", NOBODYS, None);
+    std::fs::remove_file(isles.slot(PERSONAL).join("mirror.json")).expect("remove copy");
+    isles.refused_unheard(&unknown, &["list"], "home-unreadable");
+    isles.opens_on_personals_desk(&unknown, "unknown checkout");
+    isles.sealed();
 }
 
 /// Case 15. A machine with named Homes runs no agents, and one that runs agents gets no second Home.

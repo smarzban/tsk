@@ -1824,12 +1824,77 @@ fn click(here: &mut Seat<RemoteBoardBackend>, (column, row): (u16, u16)) {
     }
 }
 
+#[test]
+fn keeping_mine_takes_down_the_delete_notice() {
+    settle_after_delete('m', "the first, mine");
+}
+
+#[test]
+fn keeping_home_takes_down_the_delete_notice() {
+    settle_after_delete('h', "theirs");
+}
+
+fn settle_after_delete(key: char, title: &str) {
+    let home = HomeMachine::new(&["the first", "the second"]);
+    let laptop = Laptop::new(&home);
+    let mut here = laptop.open(&home);
+    in_conflict(&home, &mut here, || home.retitle("theirs"));
+    here.select(home.task(2).id);
+    here.ctrl('x');
+    here.ctrl('x');
+    here.session.model.hold_delete_notice();
+    here.shows(OFFERS_UNDO);
+    assert!(here.session.store.has_delete_to_undo());
+    open_card(&mut here);
+    assert_eq!(here.session.model.delete_notice(), Some("the second"));
+    here.press(KeyCode::Char(key));
+    assert!(!here.session.store.has_delete_to_undo());
+    assert_eq!(here.session.model.delete_notice(), None, "{key}");
+    assert!(!here.screen().contains(OFFERS_UNDO), "{}", here.screen());
+    until_settled(&laptop, &mut here);
+    assert_eq!(home.task(1).title, title);
+    assert_eq!(deleted(&home), [false, true]);
+}
+
+#[test]
+fn a_retried_delete_without_a_known_entry_offers_no_undo() {
+    let home = HomeMachine::new(&["the first", "the second"]);
+    let laptop = Laptop::new(&home);
+    let mut here = laptop.open(&home);
+    here.shows("the second");
+    here.select(home.task(2).id);
+    here.ctrl('x');
+    home.way.cut(Cut::BeforeTheSave);
+    here.ctrl('x');
+    here.shows("no answer from box; retry is safe");
+    assert_eq!(deleted(&home), [false, false]);
+    live_again(&here.session.store);
+    here.press(KeyCode::Char('r'));
+    assert!(
+        !here.session.model.owns_save_recovery(),
+        "{}",
+        here.screen()
+    );
+    assert_eq!(deleted(&home), [false, true]);
+    assert_eq!(
+        here.session.store.take_history(),
+        [crate::app::backend::Past::Done {
+            entry: None,
+            is_delete: true
+        }]
+    );
+    assert!(!here.session.store.has_delete_to_undo());
+    assert_eq!(here.session.model.delete_notice(), None);
+    assert!(!here.screen().contains(OFFERS_UNDO), "{}", here.screen());
+}
+
 /// The click is for the delete that the notice names, and leaves what was done before it.
 #[test]
 fn a_click_on_a_delete_notice_brings_that_task_back() {
     let home = HomeMachine::new(&["the first", "the second"]);
     let laptop = Laptop::new(&home);
     let (mut here, at) = deleted_on(&home, &laptop);
+    assert!(here.session.store.has_delete_to_undo());
     click(&mut here, at);
     here.shows("undone: delete");
     assert!(!here.screen().contains(OFFERS_UNDO), "{}", here.screen());
@@ -1893,6 +1958,7 @@ fn a_click_on_a_delete_notice_of_a_local_board_is_the_key() {
             here.ctrl('x');
             here.ctrl('x');
             assert_eq!(deleted(&home), [false, true]);
+            assert!(here.screen().contains(OFFERS_UNDO), "{}", here.screen());
             if is_changed {
                 let id = home.task(1).id;
                 let ready = HumanStatus::Ready;
