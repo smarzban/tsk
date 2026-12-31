@@ -589,10 +589,51 @@ fn a_base_is_looked_up_on_the_machine_the_line_names() {
     std::fs::remove_dir_all(here).expect("clean up");
 }
 
-/// `=release` on a machine that has not listed its branches is looked up like `!b release`, and
-/// its list opens once the answer is there.
+/// Typing `!b ` for a remote machine NEVER dials or fetches branches from its runner; once a
+/// save or picker has cached the machine's branches, `!b ` completes from that cache immediately.
 #[test]
-fn a_base_sign_waits_for_the_machine_and_never_ends_up_in_the_title() {
+fn quick_add_base_completion_uses_cached_remote_branches_and_never_fetches_while_typing() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[derive(Clone)]
+    struct CountingRunner {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl Handler for CountingRunner {
+        fn request(&self, _: &Peer, method: &str, _params: Value) -> Result<Value, RpcError> {
+            assert_eq!(method, "branches");
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(json!({"names": ["main", "release"], "default": "main", "warning": null}))
+        }
+    }
+
+    impl Connector for CountingRunner {
+        fn connect(&self, machine: &EnvId) -> Result<Linked, LinkError> {
+            const WAIT: Duration = Duration::from_secs(20);
+            assert_eq!(machine, &env("vps-1"), "only this one is asked");
+            let (board_reads, there_writes) = pipe().expect("pipe");
+            let (there_reads, board_writes) = pipe().expect("pipe");
+            let hello = Hello::new(machine.clone(), &METHODS);
+            let handler = self.clone();
+            std::thread::spawn(move || {
+                let streams = Streams::new(there_reads, there_writes, || {});
+                if let Ok(connection) = connect(streams, &hello, None, handler, WAIT) {
+                    connection.wait();
+                }
+            });
+            let streams = Streams::new(board_reads, board_writes, || {});
+            let hello = Hello::new(env("board-9"), &[]);
+            let connection = connect(streams, &hello, Some(machine), RefuseAll, WAIT);
+            Ok(Linked {
+                name: "vps".into(),
+                link: 1,
+                connection: connection.expect("connect"),
+            })
+        }
+    }
+
     let mut state = DomainState::new();
     let vps = env("vps-1");
     state.register_environment(&vps, "vps").expect("env");
@@ -601,50 +642,72 @@ fn a_base_sign_waits_for_the_machine_and_never_ends_up_in_the_title() {
     let path = here.to_str().expect("utf-8").to_string();
     let checkout = state.add_checkout(&path, Some(&vps), "/srv/app");
     checkout.expect("checkout");
+
+    let calls = Arc::new(AtomicUsize::new(0));
     let mut board = Board::new(state);
     let hub = WorkerHub::new();
-    let router = ExecutionRouter::through(HasRelease, OwnerApprovals::new("/nonexistent", true));
+    let router = ExecutionRouter::through(
+        CountingRunner {
+            calls: Arc::clone(&calls),
+        },
+        OwnerApprovals::new("/nonexistent", true),
+    );
     board
         .model
         .attach_linked_branches(LinkedBranches::new(router, hub.waker()));
-    quick_add_in(&mut board, &path, "ship it !e vps ");
-    board.intent(BoardIntent::QuickAddInsert('='));
-    assert!(board.model.quick_add_completion().is_none(), "asked first");
+
+    // Typing `!e vps !b ` while uncached makes ZERO runner calls and offers no stale list.
+    quick_add_in(&mut board, &path, "ship it !e vps !b ");
+    assert!(board.model.quick_add_completion().is_none());
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "typing must not dial runner"
+    );
+    assert!(hub.drain().is_empty(), "typing must not start a branch job");
+
+    // An explicit save asks the runner once and caches the list.
+    for character in "release".chars() {
+        board.intent(BoardIntent::QuickAddInsert(character));
+    }
+    act(&mut board, BoardIntent::QuickAddSave);
+    assert_eq!(
+        board.model.message(),
+        Some("asking vps for its branches; try again in a moment")
+    );
     let asked = Instant::now();
     while !hub.drain().contains(&WorkerEvent::BranchLookup) {
         assert!(asked.elapsed() < Duration::from_secs(20), "never listed");
         std::thread::sleep(Duration::from_millis(2));
     }
-    // No key: the answer alone opens the list.
-    board.model.poll_quick_add_branches(&board.domain);
-    let open = board.model.quick_add_completion().expect("the list");
-    assert!(open.rows.iter().any(|row| row.label == "release"));
-    for character in "release".chars() {
-        board.intent(BoardIntent::QuickAddInsert(character));
-    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // Now that the branches are cached, typing `!e vps !b rel` completes immediately with ZERO
+    // additional runner calls.
+    board.intent(BoardIntent::CancelQuickAdd);
+    quick_add_in(&mut board, &path, "ship it !e vps !b rel");
+    let open = board.model.quick_add_completion().expect("cached list");
+    assert_eq!(
+        open.rows
+            .iter()
+            .map(|row| row.label.as_str())
+            .collect::<Vec<_>>(),
+        ["release"]
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "cached completion must not dial runner again"
+    );
+    board.intent(BoardIntent::ExpandQuickAdd);
+    assert_eq!(
+        board.model.quick_add_title_value(),
+        "ship it !e vps !b release "
+    );
     act(&mut board, BoardIntent::QuickAddSave);
     assert_eq!(added(&board).title, "ship it");
     assert_eq!(added(&board).base.as_deref(), Some("release"));
 
-    // Before any answer the save says so and keeps the line.
-    let router = ExecutionRouter::through(HasRelease, OwnerApprovals::new("/nonexistent", true));
-    board
-        .model
-        .attach_linked_branches(LinkedBranches::new(router, hub.waker()));
-    let tasks = board.domain.tasks().len();
-    quick_add_in(&mut board, &path, "ship it !e vps ");
-    for character in "=nowhere".chars() {
-        board.intent(BoardIntent::QuickAddInsert(character));
-    }
-    assert!(!board.model.quick_add_title_value().is_empty());
-    act(&mut board, BoardIntent::QuickAddSave);
-    let saved = board.domain.tasks().len() - tasks;
-    // The answer may be there by now: then it is no branch, and a word of the title.
-    if saved == 0 {
-        assert!(board.model.message().is_some());
-    } else {
-        assert_eq!(added(&board).title, "ship it =nowhere");
-    }
     std::fs::remove_dir_all(here).expect("clean up");
 }
 

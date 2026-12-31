@@ -414,7 +414,6 @@ pub(in crate::app) fn board_background_step(
     name_agent: &mut dyn FnMut(dispatch::AgentNaming),
 ) -> io::Result<()> {
     model.poll_base_picker_results();
-    model.input_target_mut().poll_quick_add_branches(domain);
     model.poll_dispatch_checks();
     land_replies(model);
     land_workspace_closes(model);

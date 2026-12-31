@@ -329,10 +329,7 @@ impl OverlayPayloads {
                     )
                     .unwrap_or(0),
                 },
-                destination: std::iter::once(destination)
-                    .chain(quick_add.names.tokens.iter().cloned())
-                    .collect::<Vec<_>>()
-                    .join(" · "),
+                destination,
                 recovery: model.input_mode() == BoardInputMode::SaveRecovery,
                 completion: model
                     .quick_add_completion()

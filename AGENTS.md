@@ -809,9 +809,6 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   does that.
 - The project picker paints and acts on one list, `ProjectPickerState`, which
   `sync_from_domain` refreshes. Never rebuild the options while painting.
-- A sign on the quick-add line (`#auth`) is a token only for a name the board knows or one picked
-  from its list, and never when pasted: `#123` belongs in the title. `Enter` saves the line as typed until
-  the list's cursor was moved.
 - A drag copies by position, never by matching text. Painters declare what can be copied
   (`QueueHitMap::copyable`) and which rows scroll (`scrolled`), for the focused column only.
 - Anything painted on the status-row slot hides `status_message`. A surface living

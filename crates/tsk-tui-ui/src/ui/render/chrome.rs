@@ -96,10 +96,33 @@ pub(super) fn paint_footer(
                 }
             }
             paint_bottom_input_slot(frame, surface, row, width, input);
-            match model.overlay {
-                QueueOverlay::QuickAdd { completion, .. } => {
+            match &model.overlay {
+                QueueOverlay::QuickAdd {
+                    destination,
+                    recovery,
+                    completion,
+                    ..
+                } => {
                     hits.push(QueueHitTarget::QuickAddInput, Rect::new(0, row, width, 1));
-                    if let Some(list) = completion {
+                    // When the quick-add draft wraps onto the reserved row above the input line,
+                    // keep the destination row visible on the blank row below the input (leaving
+                    // the rule row above untouched).
+                    if !input.above_rows.is_empty() && !recovery {
+                        if let Some(dest_y) = row
+                            .checked_add(1)
+                            .filter(|y| geo.verb_row.is_some_and(|verb| *y < verb))
+                        {
+                            let context = format!(" add to {destination}");
+                            put_line(
+                                frame,
+                                surface,
+                                dest_y,
+                                width,
+                                &paint_bounded_line(&context, width, style_dim()),
+                            );
+                        }
+                    }
+                    if let Some(list) = *completion {
                         let bottom = row.saturating_sub((input.above_rows.len() as u16).max(1));
                         paint_completion(frame, surface, bottom, width, list, hits);
                     }
@@ -215,7 +238,12 @@ pub(super) fn paint_footer(
             let (line, verb_hits) = paint_verb_bar(verb_items, budget, width, prefix_verbs);
             put_line(frame, surface, row, width, &line);
             for (index, x, w) in verb_hits {
-                hits.push(QueueHitTarget::Verb(index), Rect::new(x, row, w, 1));
+                let target = if verb_items.get(index).is_some_and(|entry| entry.key == "↑↓") {
+                    QueueHitTarget::ModalChrome
+                } else {
+                    QueueHitTarget::Verb(index)
+                };
+                hits.push(target, Rect::new(x, row, w, 1));
             }
         }
     }

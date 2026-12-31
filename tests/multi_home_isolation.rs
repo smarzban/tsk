@@ -1430,3 +1430,115 @@ fn case_16_the_backup_of_personal_has_nothing_of_work() {
         assert_eq!(is_there, words != "theirs", "{words}");
     }
 }
+
+/// Case 17. Quick-add name completion stays strictly inside one Home (directly and from `All`),
+/// hides `!b` on paired devices, makes zero ssh dials, and keeps `shift+H` switch-locked while
+/// quick-add and its list are open.
+#[test]
+fn case_17_quick_add_name_list_stays_within_one_home() {
+    let isles = Isles::new();
+    for side in SIDES {
+        let project_dir =
+            isles
+                .world()
+                .repository(side.machine, &format!("{}-proj", side.canary), None);
+        isles.there(
+            side,
+            &[
+                "add",
+                "-t",
+                &side.says("completable"),
+                "-p",
+                &project_dir,
+                "--thread",
+                &format!("{}-thr", side.canary),
+                "--assignee",
+                &format!("{}-dev", side.canary),
+            ],
+        );
+    }
+
+    // 1) Directly on Personal: `!` hides `!b`, each token lists only Personal's names, `shift+H`
+    // types into the draft instead of switching Homes, and zero ssh calls run while completing.
+    let mut board = isles.on_a_terminal(&isles.outside(), &["--home", PERSONAL.name]);
+    board.read_until_shown(&["personal \u{25be}", &PERSONAL.says("errand 1")]);
+    let heard_before = isles.world().heard().len();
+
+    board.send(b"+!");
+    board.read_until_screen("lone ! token list hides !b", |rows| {
+        let joined = rows.join("\n");
+        joined.contains("!p project") && joined.contains("tab complete")
+    });
+    assert!(
+        !board.shows("!b base branch"),
+        "paired device must hide !b from the token menu"
+    );
+    // Press shift+H while quick-add completion is open: must stay on Personal, not open switcher.
+    board.send(b"H");
+    board.read_until_screen("shift+H typed into line", |rows| {
+        let joined = rows.join("\n");
+        joined.contains("!H") && joined.contains("personal \u{25be}")
+    });
+    // Backspace `!H` and check `!p `, `!t `, `!a `, `!w ` never show Work's canary.
+    board.send(b"\x7f\x7f");
+    for (token, expected) in [
+        ("!p ", format!("{}-proj", PERSONAL.canary)),
+        ("!t ", format!("{}-thr", PERSONAL.canary)),
+        ("!a ", format!("{}-dev", PERSONAL.canary)),
+        ("!w comp", PERSONAL.says("completable")),
+    ] {
+        board.send(token.as_bytes());
+        board.read_until_screen(&format!("{token} lists personal only"), |rows| {
+            let joined = rows.join("\n");
+            joined.contains(&expected) && joined.contains("tab complete")
+        });
+        assert!(
+            !board.shows(WORK.canary),
+            "{token} leaked work canary onto personal completion"
+        );
+        // Clear the line (`ctrl+u`) for the next token.
+        board.send(b"\x15");
+    }
+    assert_eq!(
+        isles.world().heard().len(),
+        heard_before,
+        "autocompleting must make zero ssh dials"
+    );
+    board.send(b"\x1b\x1b");
+    quit(board);
+
+    // 2) From All view after picking Personal: Work's names never open completion, Personal's do.
+    let mut all = isles.on_a_terminal(&isles.outside(), &["--home", "all"]);
+    all.read_until_shown(&[PERSONAL.name, WORK.name, &PERSONAL.says("errand 1")]);
+    all.send(b"+");
+    all.output_until("personal \u{b7} online");
+    all.send(b"\r");
+    all.output_until("add to personal");
+    let heard_all = isles.world().heard().len();
+
+    for token in ["!p ", "!t ", "!a ", "!w "] {
+        all.send(format!("{token}{}", WORK.canary).as_bytes());
+        all.read_until_screen("work query typed", |rows| {
+            rows.join("\n").contains(&format!("{token}{}", WORK.canary))
+        });
+        assert!(
+            !all.shows("tab complete"),
+            "All view quick-add for personal must not complete work's names for {token}"
+        );
+        all.send(b"\x15");
+
+        all.send(format!("{token}{}", PERSONAL.canary).as_bytes());
+        all.read_until_screen("personal query completes", |rows| {
+            rows.join("\n").contains("tab complete")
+        });
+        all.send(b"\x15");
+    }
+    assert_eq!(
+        isles.world().heard().len(),
+        heard_all,
+        "All view autocompleting must make zero ssh dials"
+    );
+    all.send(b"\x1b\x1b");
+    quit(all);
+    isles.sealed();
+}

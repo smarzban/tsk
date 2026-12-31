@@ -45,7 +45,7 @@ const COMPLETION_VERBS: &[VerbEntry<'static>] = &[
     },
     VerbEntry {
         key: "↑↓",
-        label: "select",
+        label: "move",
         shed: 1,
     },
     VerbEntry {

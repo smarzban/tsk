@@ -45,7 +45,6 @@ Title tokens or the draft's Scope field change the destination. Archived project
 Set a project, thread, assignee, environment, base branch, due day, or the tasks to run after while you type the title:
 
 ```text
-Fix login timeout +atlas #auth @reviewer =main
 Fix login timeout !p atlas !t auth !a reviewer !b main
 Ship the release notes !w T202 !w T205 !d 2026-11-30
 Buy coffee !p !a
@@ -66,21 +65,6 @@ Buy coffee !p !a
 | `!d 2026-11-30` | The due day, written `YYYY-MM-DD`, or `2026-8-8` with a one-digit month or day |
 | `!w T202` | Run after T202 ("wait for"). Repeat for several. `!w 202` works too |
 
-Five tokens also have a one-sign form:
-
-| Sign | Same as |
-| --- | --- |
-| `+atlas` | `!p atlas` |
-| `#auth` | `!t auth` |
-| `@reviewer` | `!a reviewer` |
-| `=main` | `!b main` |
-| `>T202` | `!w T202` |
-
-- A sign counts only for a name the board knows, or for one you pick from the [list](#name-list). Any other word stays in the title, such as `#123` or `@someone`.
-- The row above the line names the signs that count, such as `add to atlas · #auth · @reviewer`.
-- Pasted signs stay in the title, unless the line has the same word as a token already.
-- `=main` for a project on another machine is looked up there, as `!b main` is. Until it answers, the save asks you to try again.
-
 - Each token takes one word. Put a bare `!p`, `!t`, `!a`, `!e`, or `!b` at the end, or before another token or a `#word`, to clear that field.
 - Tokens leave the saved title, and the remaining words join with single spaces. A title is required.
 - `!p name` must match one project the board knows: one with tasks, or the launch repository. Otherwise the draft stays open and says so, such as `project atlss is not on the board`. An archived project refuses with `project atlas is archived`.
@@ -92,21 +76,21 @@ Five tokens also have a one-sign form:
 
 ## Name list
 
-A list of names opens over the line while you type a token or a sign. A lone `!` lists the tokens.
+A list of names opens over the quick-add line on the board while you type a title token. A lone `!` lists the tokens.
 
 | Action | Key |
 | --- | --- |
 | Put the marked name into the line | `Tab`, or click a name |
 | Move through the names | `↑` / `↓` |
-| Save as typed; after `↑` or `↓`, put the marked name into the line | `Enter` or `shift+Enter` |
-| Close the list, and keep a word with a sign as text | `Esc` |
+| Save as typed | `Enter` or `shift+Enter` |
+| Close the list (`Tab` opens details again) | `Esc` |
 
 - Typing narrows the list. Names that start with what you typed come first.
-- Up to 8 names show at once. A count such as `3/24` says there are more, and the list scrolls.
-- `>` and `!w` also search task titles.
-- A project goes in by its title, or by its folder name when the title has several words.
-- A name the board does not know, such as `#later` or `@dana`, is offered last as a new thread or a person. Pick it to use it.
-- Branches come from the disk, without fetching.
+- Long lists scroll and show a count such as `3/24`. Long names wrap instead of cutting off.
+- `!w` also searches task titles.
+- A project goes in by its one-word title, or by its unique folder name when the title has several words.
+- Branches come from the local disk or the machine's last known list, without fetching. On a paired device, `!b` is hidden from the `!` list.
+- The Herdr, Rex, and `tsk capture` popups open the full draft directly rather than the quick-add line.
 
 ## Thread names
 
