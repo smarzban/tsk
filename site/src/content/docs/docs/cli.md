@@ -107,7 +107,7 @@ A device with [named Homes](/docs/environments/#several-homes) chooses a Home be
 | --- | --- |
 | 1 | The Home you name: `--home work`, or a task such as `work:T12` |
 | 2 | The Home in `TSK_HOME` |
-| 3 | An unnamed Home, or the only named Home outside Git or with `--desk` |
+| 3 | An unnamed Home, or the only named Home when no checkout is involved (`--desk` or outside Git without a project path) |
 | 4 | The one Home that has this repository as a checkout. A worktree counts as its main checkout |
 | 5 | With several Homes, the only one with a project that shares this Git `origin` |
 | 6 | Outside of Git repositories, the one Home that has the project you name with `-p atlas` |
@@ -116,7 +116,9 @@ A device with [named Homes](/docs/environments/#several-homes) chooses a Home be
 **`TSK_HOME` is a fence.** While it is set, a command that names another Home refuses with `home-pinned`: by `--home`, by `work:T12`, or by `--all-homes` on a machine with several.
 
 - It goes by the copies of the boards on this machine, so it works offline too. While it looks, no Home hears of your directory.
-- `-p <path>` stands in for the directory you are in, also a path such as `../atlas`. In a JSON plan, all projects must lead to one Home. A path names a directory, `null` selects the desk, and an omitted `project` uses the current directory. An item that fails by itself, such as one without a title, does not count.
+- A path in `-p <path>` or a JSON plan's `project` replaces the current directory, even outside Git. An omitted `project` uses the current directory.
+- `--desk` and `"project": null` select the desk. With several Homes, the current repository still decides which Home's desk. With one named Home, the repository plays no part.
+- All projects in a plan must lead to one Home. An item that fails by itself, such as one without a title, does not count.
 - An unknown repository gives `unknown-home`, even with a default. Add one task with `--home work`, and `work` knows the checkout from then on.
 - With one named Home, only the exact checkout counts. A matching Git `origin` alone gives `unknown-home`. [Quick capture](/docs/capture/#in-the-terminal) asks before you type.
 - A Home is not told of a directory that is another Home's. `tsk add --home work` there adds to the desk of `work`, and a line on stderr says so. The same `origin` does not change that.
@@ -133,7 +135,7 @@ tsk status work:T12 done
 | Code | Cause |
 | --- | --- |
 | `home-required` | Nothing says which Home it is |
-| `unknown-home` | No Home here has that name, this repository, or the project you named |
+| `unknown-home` | No Home here has that name, this checkout, or the project you named |
 | `ambiguous-home` | More than one Home has this checkout, its `origin`, or a project of that name |
 | `home-mismatch` | `--home` and the task name different Homes |
 | `home-pinned` | `TSK_HOME` is another Home than the one the command names, or the command has `--all-homes` or `--home all` |

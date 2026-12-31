@@ -468,6 +468,26 @@ fn every_home_is_listed_and_synced_and_each_failure_is_said() {
 }
 
 #[test]
+fn capture_warns_before_sharing_a_repository_when_the_copy_is_missing() {
+    let routes = Routes::new();
+    let mirror = routes.two.slot("personal").join("mirror.json");
+    std::fs::remove_file(mirror).expect("remove the copy");
+    routes.listen();
+    let check = |directory: &str, warns: bool| {
+        let mut capture = routes.on_a_terminal(directory, &["capture"], &[]);
+        capture.read_until_shown(&["has no copy of its board here yet", "Esc discards"]);
+        let warning = "The one you choose hears of this directory once you save.";
+        assert_eq!(capture.shows(warning), warns, "{directory}");
+        capture.send(b"\x1b");
+        assert!(capture.wait_exit(WAIT).success());
+        routes.nobody_was_called(&"discarded");
+    };
+    check(&routes.outside(), false);
+    routes.two.ok(&["home", "forget", "work"]);
+    check(&routes.canary, true);
+}
+
+#[test]
 fn a_quick_capture_goes_where_its_directory_belongs_or_asks() {
     let routes = Routes::new();
     let (ledger, canary) = (routes.ledger.as_str(), routes.canary.as_str());
