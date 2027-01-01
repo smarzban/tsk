@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{channel, Receiver};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tsk_tui::devices::{read_home, HomeCredentials};
@@ -220,6 +220,27 @@ fn ask(port: u16, request: &str) -> (String, TcpStream) {
     try_ask(port, request).expect("an answer")
 }
 
+/// Read once from a `socket` whose read timeout is `patience`. A signal to the test process ends a read
+/// early, which says nothing about the server: only then it reads again, in the time that is left.
+fn read_within(
+    socket: &mut TcpStream,
+    byte: &mut [u8; 1],
+    patience: Duration,
+) -> std::io::Result<usize> {
+    let until = Instant::now() + patience;
+    loop {
+        match socket.read(byte) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            read => return read,
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        socket.set_read_timeout(Some(left))?;
+    }
+}
+
 /// [`ask`] a server that may hang up instead: closing on something unread takes the answer back.
 fn try_ask(port: u16, request: &str) -> std::io::Result<(String, TcpStream)> {
     let mut socket = TcpStream::connect(("127.0.0.1", port))?;
@@ -227,7 +248,7 @@ fn try_ask(port: u16, request: &str) -> std::io::Result<(String, TcpStream)> {
     socket.write_all(request.as_bytes())?;
     let mut head = Vec::new();
     let mut byte = [0];
-    while !head.ends_with(b"\r\n\r\n") && socket.read(&mut byte)? == 1 {
+    while !head.ends_with(b"\r\n\r\n") && read_within(&mut socket, &mut byte, WAIT)? == 1 {
         head.push(byte[0]);
     }
     socket.set_read_timeout(None)?;
@@ -516,7 +537,8 @@ fn callers_that_only_got_a_link_have_few_places() {
     // Hung up on, without a word from them.
     let first = &mut silent[0];
     first.set_read_timeout(Some(WAIT)).expect("timeout");
-    assert_eq!(first.read(&mut [0]).expect("the end"), 0);
+    let end = read_within(first, &mut [0], WAIT);
+    assert_eq!(end.expect("the end"), 0);
     let answer = || try_ask(port, &hello).map(|(status, _)| status);
     eventually("a place is free", || {
         answer().is_ok_and(|told| told == "101")
@@ -554,9 +576,9 @@ fn nobody_is_answered_before_the_route_is_known_to_be_private() {
     let mut early = TcpStream::connect(("127.0.0.1", port)).expect("connect");
     let hello = request(&format!("{HOST}:18443"), "");
     early.write_all(hello.as_bytes()).expect("send");
-    let patience = Some(Duration::from_millis(500));
-    early.set_read_timeout(patience).expect("timeout");
-    let heard = early.read(&mut [0]).map_err(|error| error.kind());
+    let patience = Duration::from_millis(500);
+    early.set_read_timeout(Some(patience)).expect("timeout");
+    let heard = read_within(&mut early, &mut [0], patience).map_err(|error| error.kind());
     let waits = [std::io::ErrorKind::WouldBlock, std::io::ErrorKind::TimedOut];
     assert!(heard.is_err_and(|kind| waits.contains(&kind)), "{heard:?}");
     std::fs::write(root.join("go-on"), "").expect("write");
