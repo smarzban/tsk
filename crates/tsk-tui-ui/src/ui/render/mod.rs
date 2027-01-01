@@ -6,6 +6,7 @@
 
 mod all_rows;
 mod chrome;
+mod completion;
 mod frame;
 mod header_verbs;
 mod list;
@@ -34,6 +35,7 @@ use super::tier::TierGeometry;
 use crate::domain::{HumanStatus, Task};
 
 pub(crate) use self::chrome::bottom_input_geometry;
+pub use self::completion::CompletionPaint;
 pub(crate) use self::frame::with_context_rows;
 pub use self::frame::{
     draw_project_preview_frame, draw_queue_footer, draw_queue_frame,
@@ -43,7 +45,7 @@ pub use self::frame::{
 #[cfg(test)]
 pub(crate) use self::list::with_full_list_build;
 pub use self::list::HIDDEN_MESSAGE_MARKER;
-pub(crate) use self::overlays::{form_verb_items, QUICK_ADD_VERBS};
+pub(crate) use self::overlays::{form_verb_items, quick_add_verbs};
 pub use self::overlays::{AfterPickerPaint, CleanupCardLine, CleanupLayout, CleanupTitle};
 pub use self::primitives::paint_bounded_line;
 pub(crate) use self::primitives::{

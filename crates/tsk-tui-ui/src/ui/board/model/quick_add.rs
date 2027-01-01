@@ -28,6 +28,8 @@ pub(in crate::ui::board) struct QuickAddState {
     pub(in crate::ui::board) env: Option<EnvId>,
     /// The pre-token destination this draft saves to when no `!p` override applies.
     pub(in crate::ui::board) default: TaskScope,
+    /// The list of names and what the line's signs mean.
+    pub(in crate::ui::board) names: NameState,
 }
 
 impl QuickAddState {
@@ -39,12 +41,15 @@ impl QuickAddState {
             .as_ref()
             .and_then(|snapshot| snapshot.title_prefill.as_deref())
             .unwrap_or_default();
+        let mut names = NameState::default();
+        names.keep_as_text(title, "");
         Self {
             title: seeded_draft(title),
             snapshot: Box::new(snapshot),
             default: scope.clone(),
             scope,
             env: None,
+            names,
         }
     }
 }
@@ -126,6 +131,7 @@ impl BoardModel {
             if let Some(quick_add) = self.quick_add.as_mut() {
                 quick_add.title = seeded_draft("");
                 quick_add.env = None;
+                quick_add.names = NameState::default();
             }
             self.ui.set_quick_add();
         } else {

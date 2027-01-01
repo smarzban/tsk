@@ -236,8 +236,12 @@ pub(super) fn on_list(intent: &BoardIntent) -> For {
         | I::QuickAddDeleteToLineEnd
         | I::QuickAddSave
         | I::QuickAddSaveNext
+        | I::QuickAddCompleteNext
+        | I::QuickAddCompletePrev
+        | I::QuickAddCompleteAt(_)
         | I::ExpandQuickAdd
         | I::CancelQuickAdd
+        | I::QuickAddDiscard
         | I::ProjectPickerNext
         | I::ProjectPickerPrev
         | I::ConfirmProjectChoice

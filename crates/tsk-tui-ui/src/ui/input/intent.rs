@@ -240,8 +240,16 @@ pub enum BoardIntent {
     QuickAddDeleteToLineEnd,
     QuickAddSave,
     QuickAddSaveNext,
+    /// Move the cursor of the list of names over the line. Nothing without one.
+    QuickAddCompleteNext,
+    QuickAddCompletePrev,
+    /// A click on a row of that list: put its name into the line.
+    QuickAddCompleteAt(usize),
     ExpandQuickAdd,
     CancelQuickAdd,
+    /// A click outside the line while its list of names is open: discard the draft, as such a
+    /// click does without one.
+    QuickAddDiscard,
     /// A list click while quick-add is open discards the draft, then selects its row.
     QuickAddSelectIndex(usize),
     OpenCapture,
@@ -613,6 +621,8 @@ pub fn intent_repeats(intent: &BoardIntent) -> bool {
             | I::QuickAddDeleteWordRight
             | I::QuickAddDeleteToLineStart
             | I::QuickAddDeleteToLineEnd
+            | I::QuickAddCompleteNext
+            | I::QuickAddCompletePrev
             | I::ProjectPickerNext
             | I::ProjectPickerPrev
             | I::ListPickerNext

@@ -589,6 +589,65 @@ fn a_base_is_looked_up_on_the_machine_the_line_names() {
     std::fs::remove_dir_all(here).expect("clean up");
 }
 
+/// `=release` on a machine that has not listed its branches is looked up like `!b release`, and
+/// its list opens once the answer is there.
+#[test]
+fn a_base_sign_waits_for_the_machine_and_never_ends_up_in_the_title() {
+    let mut state = DomainState::new();
+    let vps = env("vps-1");
+    state.register_environment(&vps, "vps").expect("env");
+    let here = std::env::temp_dir().join(format!("tsk-no-repository-{}", Uuid::new_v4()));
+    std::fs::create_dir(&here).expect("directory");
+    let path = here.to_str().expect("utf-8").to_string();
+    let checkout = state.add_checkout(&path, Some(&vps), "/srv/app");
+    checkout.expect("checkout");
+    let mut board = Board::new(state);
+    let hub = WorkerHub::new();
+    let router = ExecutionRouter::through(HasRelease, OwnerApprovals::new("/nonexistent", true));
+    board
+        .model
+        .attach_linked_branches(LinkedBranches::new(router, hub.waker()));
+    quick_add_in(&mut board, &path, "ship it !e vps ");
+    board.intent(BoardIntent::QuickAddInsert('='));
+    assert!(board.model.quick_add_completion().is_none(), "asked first");
+    let asked = Instant::now();
+    while !hub.drain().contains(&WorkerEvent::BranchLookup) {
+        assert!(asked.elapsed() < Duration::from_secs(20), "never listed");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // No key: the answer alone opens the list.
+    board.model.poll_quick_add_branches(&board.domain);
+    let open = board.model.quick_add_completion().expect("the list");
+    assert!(open.rows.iter().any(|row| row.label == "release"));
+    for character in "release".chars() {
+        board.intent(BoardIntent::QuickAddInsert(character));
+    }
+    act(&mut board, BoardIntent::QuickAddSave);
+    assert_eq!(added(&board).title, "ship it");
+    assert_eq!(added(&board).base.as_deref(), Some("release"));
+
+    // Before any answer the save says so and keeps the line.
+    let router = ExecutionRouter::through(HasRelease, OwnerApprovals::new("/nonexistent", true));
+    board
+        .model
+        .attach_linked_branches(LinkedBranches::new(router, hub.waker()));
+    let tasks = board.domain.tasks().len();
+    quick_add_in(&mut board, &path, "ship it !e vps ");
+    for character in "=nowhere".chars() {
+        board.intent(BoardIntent::QuickAddInsert(character));
+    }
+    assert!(!board.model.quick_add_title_value().is_empty());
+    act(&mut board, BoardIntent::QuickAddSave);
+    let saved = board.domain.tasks().len() - tasks;
+    // The answer may be there by now: then it is no branch, and a word of the title.
+    if saved == 0 {
+        assert!(board.model.message().is_some());
+    } else {
+        assert_eq!(added(&board).title, "ship it =nowhere");
+    }
+    std::fs::remove_dir_all(here).expect("clean up");
+}
+
 #[test]
 fn a_relaunch_card_says_which_machine_it_is_for() {
     let card = |board: &mut Board, on: TargetEnv| {

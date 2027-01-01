@@ -24,7 +24,7 @@ use super::input::{
     BoardIntent, CaptureIntent, HomePress, PrimaryCaptureAction, PRIMARY_CAPTURE_ACTIONS,
 };
 use super::render::{
-    form_verb_items, QueueHit, QueueHitMap, QueueHitTarget, OPEN_ARTIFACT_VERB, QUICK_ADD_VERBS,
+    form_verb_items, quick_add_verbs, QueueHit, QueueHitMap, QueueHitTarget, OPEN_ARTIFACT_VERB,
 };
 use super::tier::{FocusedSurface, ResponsivePresentation, WideStage};
 
@@ -414,8 +414,11 @@ fn verb_intent(model: &BoardModel, index: usize) -> Option<BoardIntent> {
     }
 }
 
-fn quick_add_verb_intent(index: usize) -> Option<BoardIntent> {
-    match QUICK_ADD_VERBS.get(index)?.key {
+fn quick_add_verb_intent(model: &BoardModel, index: usize) -> Option<BoardIntent> {
+    match quick_add_verbs(model.quick_add_completion().is_some())
+        .get(index)?
+        .key
+    {
         "enter" => Some(BoardIntent::QuickAddSave),
         "tab" => Some(BoardIntent::ExpandQuickAdd),
         "esc" => Some(BoardIntent::CancelQuickAdd),
@@ -478,11 +481,16 @@ pub fn press_on_focused_surface(
     let responsive = model.responsive_geometry(area);
     responsive.presentation == ResponsivePresentation::WideSplit
         && area.contains(pos)
-        && hits.footer.is_some_and(|footer| footer.contains(pos))
+        && wide_footer_contains(hits, pos)
 }
 
+/// The shared footer, and the list of names that its quick-add line opens over the columns.
 fn wide_footer_contains(hits: &QueueHitMap, pos: Position) -> bool {
     hits.footer.is_some_and(|footer| footer.contains(pos))
+        || matches!(
+            hit_at(hits, pos),
+            Some(QueueHitTarget::QuickAddSuggestion(_) | QueueHitTarget::QuickAddList)
+        )
 }
 
 /// Stage move that must run before dispatching a stage A click on the task column.
@@ -956,18 +964,22 @@ pub fn map_board_mouse(
         },
         BoardInputMode::QuickAdd => match hit_at(hits, pos) {
             // The line already owns keyboard focus, so its click is intentionally inert.
-            Some(QueueHitTarget::QuickAddInput) => None,
+            Some(QueueHitTarget::QuickAddInput | QueueHitTarget::QuickAddList) => None,
+            Some(QueueHitTarget::QuickAddSuggestion(index)) => {
+                Some(BoardIntent::QuickAddCompleteAt(index))
+            }
             Some(QueueHitTarget::TaskNumber(id)) => Some(BoardIntent::CopyTaskNumber(id)),
             Some(QueueHitTarget::Task(id)) => model
                 .visible_ids()
                 .iter()
                 .position(|&visible| visible == id)
                 .map(BoardIntent::QuickAddSelectIndex),
-            Some(QueueHitTarget::Verb(index)) => quick_add_verb_intent(index),
+            Some(QueueHitTarget::Verb(index)) => quick_add_verb_intent(model, index),
             // A refusal holding the verb row is a notice, not the outside.
             Some(QueueHitTarget::ModalChrome) => None,
             // Chosen policy: outside clicks discard the draft and are swallowed, rather than
             // triggering a second board action behind the capture surface.
+            _ if model.quick_add_completion().is_some() => Some(BoardIntent::QuickAddDiscard),
             _ => Some(BoardIntent::CancelQuickAdd),
         },
         BoardInputMode::EditTitle

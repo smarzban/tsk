@@ -4,6 +4,7 @@ mod all;
 mod branch_cache;
 mod cards;
 mod chrome_state;
+mod complete;
 mod envs;
 mod filter_pickers;
 mod form;
@@ -54,6 +55,8 @@ pub use self::cards::{
     StartAnywayPrompt,
 };
 pub(super) use self::chrome_state::{PendingDelete, StatusChrome, DELETE_NOTICE_TTL};
+pub(in crate::ui::board) use self::complete::NameState;
+pub use self::complete::{Completion, Suggestion};
 pub(crate) use self::envs::{LaunchAnswer, RUNS_ON};
 pub use self::filter_pickers::{AfterKey, ListPickerKind, ListPickerOption, ListPickerValue};
 pub(super) use self::filter_pickers::{
@@ -547,6 +550,9 @@ impl BoardModel {
             }
         }
         self.snapshot = Arc::new(BoardSnapshot::from_domain(state));
+        if let Some(quick_add) = self.quick_add.as_mut() {
+            quick_add.names.known.take();
+        }
         self.drop_stale_view();
         self.hidden_assignees = state.hidden_assignees().clone();
         if self

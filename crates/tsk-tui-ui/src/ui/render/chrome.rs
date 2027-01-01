@@ -9,11 +9,12 @@ use crate::ui::edit::place_edit_cursor;
 use crate::ui::present_line;
 use crate::ui::tier::TierGeometry;
 
+use super::completion::paint_completion;
 use super::frame::StatusHint;
 use super::header_verbs::{paint_verb_bar, VERB_SEPARATOR};
 use super::overlays::{
-    form_verb_items, paint_palette_query, wrapped_rows, EDIT_NOTES_VERBS, EDIT_TITLE_VERBS,
-    QUICK_ADD_VERBS,
+    form_verb_items, paint_palette_query, quick_add_verbs, wrapped_rows, EDIT_NOTES_VERBS,
+    EDIT_TITLE_VERBS,
 };
 use super::primitives::{bound_line, paint_bounded_line, put_line};
 use super::projects_index::paint_rule_row;
@@ -96,8 +97,12 @@ pub(super) fn paint_footer(
             }
             paint_bottom_input_slot(frame, surface, row, width, input);
             match model.overlay {
-                QueueOverlay::QuickAdd { .. } => {
+                QueueOverlay::QuickAdd { completion, .. } => {
                     hits.push(QueueHitTarget::QuickAddInput, Rect::new(0, row, width, 1));
+                    if let Some(list) = completion {
+                        let bottom = row.saturating_sub((input.above_rows.len() as u16).max(1));
+                        paint_completion(frame, surface, bottom, width, list, hits);
+                    }
                 }
                 QueueOverlay::Search { .. } => {
                     hits.push(QueueHitTarget::Search, Rect::new(0, row, width, 1));
@@ -164,7 +169,7 @@ pub(super) fn paint_footer(
             | QueueOverlay::ScopeDropdown { .. }
             | QueueOverlay::AfterPicker(_) => &[],
             QueueOverlay::QuickAdd { recovery, .. } if *recovery => &[],
-            QueueOverlay::QuickAdd { .. } => QUICK_ADD_VERBS,
+            QueueOverlay::QuickAdd { completion, .. } => quick_add_verbs(completion.is_some()),
             QueueOverlay::Search { .. } => model.verb_items,
             // The page's field edits keep the form legends; its view mode reads the
             // model-computed page verbs (status-dependent, like the board row's own).

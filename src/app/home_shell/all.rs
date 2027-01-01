@@ -622,7 +622,7 @@ impl HomeShell {
             }
         }
         if press == HomePress::LeaveQuickAdd {
-            self.run(BoardIntent::CancelQuickAdd)?;
+            self.run(BoardIntent::QuickAddDiscard)?;
             self.all.left = None;
         }
         let is_other = row.home != self.slot();

@@ -13,6 +13,14 @@ use crate::worker_hub::WorkerEvent;
 use super::filter_pickers::{after_term_matches, on_choice_label};
 use super::*;
 
+/// Whether another task can be set to run after this one.
+pub(super) fn can_be_waited_for(task: &Task) -> bool {
+    !task.soft_deleted
+        && !task.archived
+        && task.status != HumanStatus::Done
+        && task.name().is_some()
+}
+
 impl BoardModel {
     /// Open the assignee picker over `ids`: every defined profile, `@you`, the people already
     /// assigned on the board, `type a name…`, then **none** last. `current` (the cursor task's
@@ -50,9 +58,9 @@ impl BoardModel {
         );
     }
 
-    /// The assignee picker's rows: every profile, `@you`, each person named on a live task
-    /// and not removed from the list, `type a name…`, and `none`.
-    fn assignee_picker_options(&self) -> Vec<ListPickerOption> {
+    /// Who a task can go to: every profile, you, and each person named on a live task and not
+    /// removed from the list.
+    pub(super) fn assignee_choices(&self) -> Vec<Assignee> {
         let mut choices: Vec<Assignee> = self
             .agent_names
             .iter()
@@ -70,7 +78,14 @@ impl BoardModel {
             .filter(|name| !self.hidden_assignees.contains(name))
             .collect();
         choices.extend(people.into_iter().map(Assignee::person));
-        let mut options: Vec<ListPickerOption> = choices
+        choices
+    }
+
+    /// The assignee picker's rows: every profile, `@you`, each person named on a live task
+    /// and not removed from the list, `type a name…`, and `none`.
+    fn assignee_picker_options(&self) -> Vec<ListPickerOption> {
+        let mut options: Vec<ListPickerOption> = self
+            .assignee_choices()
             .into_iter()
             .map(|assignee| ListPickerOption {
                 label: crate::ui::render::assignee_handle(&assignee.name),
@@ -337,11 +352,7 @@ impl BoardModel {
             .iter()
             .map(Arc::as_ref)
             .filter(|task| {
-                !task.soft_deleted
-                    && !task.is_notice()
-                    && !task.archived
-                    && task.status != HumanStatus::Done
-                    && task.name().is_some()
+                can_be_waited_for(task)
                     && (own.is_none() || task.name() != own)
                     && !ids.contains(&task.id)
             })

@@ -50,6 +50,8 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - `tsk help add` shows the shape of a JSON plan.
 - `--fields` on `tsk list` and `tsk watch` picks one key inside an object, such as `block.why` or `review.done` ([short output](https://gettsk.sh/docs/cli/#short-output)).
 - A command in a terminal says once when an installed agent skill is older than your `tsk`, and how to update it ([agent skill](https://gettsk.sh/docs/install/#agent-skill)).
+- A list completes projects, threads, assignees, branches, and tasks as you type a token on the quick-add line ([name list](https://gettsk.sh/docs/capture/#name-list)).
+- `@claude`, `#auth`, `+atlas`, `=main`, and `>T202` are short forms of the quick-add tokens, for names the board knows.
 
 ### Changed
 

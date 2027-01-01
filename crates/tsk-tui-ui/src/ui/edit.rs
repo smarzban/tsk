@@ -264,7 +264,7 @@ impl EditBuffer {
     }
 
     /// Remove the characters in `from..to` and park the cursor at `from`.
-    fn remove_range(&mut self, from: usize, to: usize) {
+    pub(crate) fn remove_range(&mut self, from: usize, to: usize) {
         let (start, end) = (self.byte_offset(from), self.byte_offset(to));
         self.value.replace_range(start..end, "");
         self.cursor = from;

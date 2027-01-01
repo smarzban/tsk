@@ -123,6 +123,27 @@ fn a_click_on_the_twin_is_for_the_twin() {
     assert!(row.is_some_and(crate::ui::queue::is_group_header_id));
 }
 
+/// The list of names over the line does not keep the draft open behind the row.
+#[test]
+fn a_click_on_a_row_leaves_the_line_with_its_list_of_names_open() {
+    let (both, mut here, id) = twins();
+    let root = both.root();
+    root.locked(|root| root.set_default(Some("work")))
+        .expect("a default");
+    here.select("work", id);
+    here.press(KeyCode::Char('+'));
+    here.shows("work · desk");
+    here.press(KeyCode::Char('!'));
+    let model = &here.shell.session("work").model;
+    assert!(model.quick_add_completion().is_some());
+    let title = here.place("chore 12  app · personal");
+    here.click_at(title);
+    for name in BOTH {
+        assert!(!here.shell.session(name).model.quick_add_open(), "{name}");
+    }
+    assert_eq!(here.shell.cursor(), ("personal", Some(id)));
+}
+
 /// Beside its page a row is opened with two clicks. The first one goes to its Home, and the second one is
 /// still the second.
 #[test]
