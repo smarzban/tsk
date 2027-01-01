@@ -24,14 +24,17 @@ SKILL_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 def find_repo_root() -> pathlib.Path:
-    proc = subprocess.run(
-        ["git", "-C", str(SKILL_ROOT), "rev-parse", "--show-toplevel"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode == 0 and proc.stdout.strip():
-        return pathlib.Path(proc.stdout.strip())
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(SKILL_ROOT), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return pathlib.Path(proc.stdout.strip())
+    except OSError:
+        pass
     return SKILL_ROOT.parents[2]
 
 
@@ -228,16 +231,19 @@ def safe_label(label: str) -> str:
 
 
 def process_identity(pid: int) -> dict[str, str] | None:
-    """Read launch time and command line for a PID via `ps` to prevent PID-reuse kills."""
-    env = dict(os.environ)
+    """Read launch time and full untruncated command line for a PID via `ps`."""
+    env = {k: v for k, v in os.environ.items() if k != "COLUMNS"}
     env["LC_ALL"] = "C"
-    proc = subprocess.run(
-        ["ps", "-o", "lstart=,args=", "-p", str(pid)],
-        capture_output=True,
-        text=True,
-        env=env,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["ps", "-ww", "-o", "lstart=,args=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+    except OSError:
+        return None
     if proc.returncode != 0:
         return None
     lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
@@ -249,6 +255,29 @@ def process_identity(pid: int) -> dict[str, str] | None:
     lstart = " ".join(parts[:5])
     args = parts[5]
     return {"lstart": lstart, "args": args}
+
+
+def ps_available() -> bool:
+    return shutil.which("ps") is not None and process_identity(os.getpid()) is not None
+
+
+def assert_compatible_run(run: dict) -> None:
+    """Refuse pre-upgrade or incomplete run metadata before mutating run.json."""
+    missing: list[str] = []
+    if not isinstance(run.get("scratch_token"), str) or not run.get("scratch_token"):
+        missing.append("scratch_token")
+    if run.get("board_pid") is not None and not isinstance(run.get("board_pid_identity"), dict):
+        missing.append("board_pid_identity")
+    if run.get("board_proxy_pid") is not None and not isinstance(
+        run.get("board_proxy_pid_identity"), dict
+    ):
+        missing.append("board_proxy_pid_identity")
+    if missing:
+        die(
+            f"incompatible run file for {run['run_id']!r} (missing {', '.join(missing)}); "
+            f"inspect recorded PIDs manually and retire {run_file(run['run_id'])} by hand",
+            code=2,
+        )
 
 
 def pid_matches_recorded(
@@ -398,6 +427,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         problems.append("walkthrough.json missing under config_dir")
     if pyte is None:
         problems.append("pyte not installed · run `control-tsk setup` to populate .verify/env")
+    if not ps_available():
+        problems.append("`ps` command not available for PID identity checks")
     pid = run.get("board_pid")
     board_marker = run.get("board_binary") or str(binary)
     if pid is not None and not pid_matches_recorded(
@@ -442,8 +473,18 @@ def cli_env(run: dict) -> dict[str, str]:
     env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("HERDR_", "REX_", "TSK_"))
-        and k not in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "ZDOTDIR")
+        if not k.startswith(("HERDR_", "REX_", "TSK_", "PI_", "OMP_"))
+        and k
+        not in (
+            "XDG_CONFIG_HOME",
+            "XDG_STATE_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+            "ZDOTDIR",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+        )
     }
     env.update(
         {
@@ -618,12 +659,29 @@ def require_live_board(run: dict) -> None:
         )
 
 
+def terminate_popen(proc: subprocess.Popen | None) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=2.0)
+    except Exception:
+        try:
+            proc.kill()
+            proc.wait(timeout=1.0)
+        except Exception:
+            pass
+
+
 def cmd_board_start(args: argparse.Namespace) -> int:
     run = load_run(args.run)
+    assert_compatible_run(run)
     scratch = assert_owned_scratch(run)
     assert_owned_state_dir(run)
     if pyte is None:
         die("pyte is required for PTY screen decoding · run `control-tsk setup` first", code=2)
+    if not ps_available():
+        die("`ps` command is required to track board process identity", code=2)
     if pid_matches_recorded(
         run.get("board_pid"), run.get("board_pid_identity"), board_role_markers(run)[0]
     ):
@@ -641,44 +699,66 @@ def cmd_board_start(args: argparse.Namespace) -> int:
             shutil.rmtree(d)
         ensure_dirs(d)
     master, slave = pty.openpty()
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
-    child = subprocess.Popen(
-        [str(binary)],
-        stdin=slave,
-        stdout=slave,
-        stderr=slave,
-        cwd=str(cwd),
-        env=cli_env(run),
-        start_new_session=True,
-        preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
-    )
-    os.close(slave)
-    proxy = scratch / "board-proxy.py"
-    proxy.write_text(PROXY_SCRIPT, encoding="utf-8")
-    proxy_log = scratch / "board-proxy.log"
-    meta_path = scratch / "board-proxy.json"
-    with proxy_log.open("w", encoding="utf-8") as log_fh:
-        proxy_proc = subprocess.Popen(
-            [sys.executable, str(proxy), str(master), str(meta_path), str(ctl_dir), str(out_dir)],
-            pass_fds=(master,),
-            stdout=log_fh,
-            stderr=subprocess.STDOUT,
+    child: subprocess.Popen | None = None
+    proxy_proc: subprocess.Popen | None = None
+    try:
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
+        child = subprocess.Popen(
+            [str(binary)],
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            cwd=str(cwd),
+            env=cli_env(run),
             start_new_session=True,
+            preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
         )
-    os.close(master)
-    board_ident = process_identity(child.pid)
-    proxy_ident = process_identity(proxy_proc.pid)
-    run["board_pid"] = child.pid
-    run["board_pid_identity"] = board_ident
-    run["board_binary"] = str(binary)
-    run["board_proxy_pid"] = proxy_proc.pid
-    run["board_proxy_pid_identity"] = proxy_ident
-    run["board_width"] = width
-    run["board_height"] = height
-    run["board_cwd"] = str(cwd)
-    run["board_ctl"] = str(ctl_dir)
-    run["board_out"] = str(out_dir)
-    save_run(run)
+        os.close(slave)
+        slave = -1
+        proxy = scratch / "board-proxy.py"
+        proxy.write_text(PROXY_SCRIPT, encoding="utf-8")
+        proxy_log = scratch / "board-proxy.log"
+        meta_path = scratch / "board-proxy.json"
+        with proxy_log.open("w", encoding="utf-8") as log_fh:
+            proxy_proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    str(proxy),
+                    str(master),
+                    str(meta_path),
+                    str(ctl_dir),
+                    str(out_dir),
+                ],
+                pass_fds=(master,),
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        os.close(master)
+        master = -1
+        board_ident = process_identity(child.pid)
+        proxy_ident = process_identity(proxy_proc.pid)
+        if board_ident is None or proxy_ident is None:
+            die("failed to capture launch identity for board or proxy process")
+        run["board_pid"] = child.pid
+        run["board_pid_identity"] = board_ident
+        run["board_binary"] = str(binary)
+        run["board_proxy_pid"] = proxy_proc.pid
+        run["board_proxy_pid_identity"] = proxy_ident
+        run["board_width"] = width
+        run["board_height"] = height
+        run["board_cwd"] = str(cwd)
+        run["board_ctl"] = str(ctl_dir)
+        run["board_out"] = str(out_dir)
+        save_run(run)
+    except BaseException:
+        if slave >= 0:
+            os.close(slave)
+        if master >= 0:
+            os.close(master)
+        terminate_popen(child)
+        terminate_popen(proxy_proc)
+        raise
     deadline = time.monotonic() + 8.0
     raw_path = out_dir / "screen.raw"
     while time.monotonic() < deadline:
@@ -880,6 +960,7 @@ def stop_board_pids(run: dict) -> None:
 
 def cmd_board_quit(args: argparse.Namespace) -> int:
     run = load_run(args.run)
+    assert_compatible_run(run)
     if not run.get("board_pid") and not run.get("board_proxy_pid") and not run.get("board_out"):
         print(json.dumps({"ok": True, "note": "board not running"}))
         return 0
@@ -906,6 +987,7 @@ def cmd_store(args: argparse.Namespace) -> int:
 
 def cmd_reset(args: argparse.Namespace) -> int:
     run = load_run(args.run)
+    assert_compatible_run(run)
     state = assert_owned_state_dir(run)
     if run.get("board_pid") or run.get("board_proxy_pid") or run.get("board_out"):
         stop_board_pids(run)
@@ -919,19 +1001,21 @@ def cmd_reset(args: argparse.Namespace) -> int:
 
 def cmd_cleanup(args: argparse.Namespace) -> int:
     run = load_run(args.run)
-    if run.get("board_pid") or run.get("board_proxy_pid") or run.get("board_out"):
-        stop_board_pids(run)
-        run = load_run(args.run)
+    assert_compatible_run(run)
     scratch_raw = run.get("scratch")
-    evidence = pathlib.Path(run["evidence_dir"])
-    removed_scratch: str | None = None
+    owned_scratch: pathlib.Path | None = None
     if isinstance(scratch_raw, str) and scratch_raw:
         scratch_path = pathlib.Path(scratch_raw)
         if scratch_path.exists() or scratch_path.is_symlink():
             owned_scratch = assert_owned_scratch(run)
-            if not args.keep_scratch:
-                shutil.rmtree(owned_scratch, ignore_errors=True)
-                removed_scratch = str(owned_scratch)
+    if run.get("board_pid") or run.get("board_proxy_pid") or run.get("board_out"):
+        stop_board_pids(run)
+        run = load_run(args.run)
+    evidence = pathlib.Path(run["evidence_dir"])
+    removed_scratch: str | None = None
+    if owned_scratch is not None and not args.keep_scratch:
+        shutil.rmtree(owned_scratch, ignore_errors=True)
+        removed_scratch = str(owned_scratch)
     run_file(args.run).unlink(missing_ok=True)
     print(
         json.dumps(

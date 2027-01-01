@@ -180,7 +180,6 @@ def main(argv):
     covered = set()
     for fname, old_pats in deleted_features:
         hits = [c for c in changed if any(covers(p, c) for p in old_pats)]
-        covered.update(hits)
         drive += 1
         findings.append("DRIVE %s" % fname)
         findings.extend("  %s" % h for h in hits)
