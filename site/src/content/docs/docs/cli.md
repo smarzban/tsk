@@ -56,7 +56,7 @@ tsk list
 - On a [paired device](/docs/environments/#work-on-a-device), commands about tasks work on Home's board. The ones that belong to Home refuse with `home-only`.
 - `tsk --version` (or `-V`) prints `tsk <version>`. It takes no command.
 - Every command that reads or writes tasks or pairs machines takes `--state-dir <dir>` to use another [state directory](/docs/storage/#location). `setup`, `update`, and `guide` do not.
-- Commands about tasks, `approve`, `sync`, and `capture` take `--home <name>` on a machine with [several Homes](#which-home).
+- Commands about tasks, `approve`, `sync`, and `capture` take `--home <name>` on a machine with [named Homes](#which-home).
 - A flag value starting with `-` needs the `=` form (`--title="-fix parser"`, `--notes="-5 degrees"`). [`tsk reply`](#reply) and [`tsk steps`](#steps) take `--` before such text instead.
 - Human output escapes terminal control characters stored in tasks. JSON keeps the text as stored.
 
@@ -101,28 +101,31 @@ Rows the board paints as `N1`, `N2`… are notices: starter tasks and release no
 
 ## Which Home
 
-A machine with [several Homes](/docs/environments/#several-homes) finds the Home of a command before it asks any of them. The first of these that applies decides:
+A device with [named Homes](/docs/environments/#several-homes) chooses a Home before contacting it. The first match decides where the command goes.
 
 | Order | The command goes to |
 | --- | --- |
 | 1 | The Home you name: `--home work`, or a task such as `work:T12` |
 | 2 | The Home in `TSK_HOME` |
-| 3 | The only Home there is |
+| 3 | An unnamed Home, or the only named Home when no checkout is involved (`--desk` or outside Git without a project path) |
 | 4 | The one Home that has this repository as a checkout. A worktree counts as its main checkout |
-| 5 | The one Home that has a project with the same Git `origin` |
+| 5 | With several Homes, the only one with a project that shares this Git `origin` |
 | 6 | Outside of Git repositories, the one Home that has the project you name with `-p atlas` |
 | 7 | Outside of Git repositories, the default Home: [`tsk home default work`](#home) |
 
 **`TSK_HOME` is a fence.** While it is set, a command that names another Home refuses with `home-pinned`: by `--home`, by `work:T12`, or by `--all-homes` on a machine with several.
 
 - It goes by the copies of the boards on this machine, so it works offline too. While it looks, no Home hears of your directory.
-- `-p <path>` stands in for the directory you are in, also a path such as `../atlas`. In a JSON plan each `project` does, and all of them have to lead to one Home. An item that fails by itself, such as one without a title, does not count.
-- A repository that no Home has refuses with `unknown-home`, also when there is a default. Add one task with `--home work`, and `work` has it from then on.
+- A path in `-p <path>` or a JSON plan's `project` replaces the current directory, even outside Git. An omitted `project` uses the current directory.
+- `--desk` and `"project": null` select the desk. With several Homes, the current repository still decides which Home's desk. With one named Home, the repository plays no part.
+- All projects in a plan must lead to one Home. An item that fails by itself, such as one without a title, does not count.
+- An unknown repository gives `unknown-home`, even with a default. Add one task with `--home work`, and `work` knows the checkout from then on.
+- With one named Home, only the exact checkout counts. A matching Git `origin` alone gives `unknown-home`. [Quick capture](/docs/capture/#in-the-terminal) asks before you type.
 - A Home is not told of a directory that is another Home's. `tsk add --home work` there adds to the desk of `work`, and a line on stderr says so. The same `origin` does not change that.
 - To have two Homes share a directory, say it to the second one: `tsk project link atlas ~/code/atlas --home work`.
 - A file in a directory that is another Home's refuses as an artifact with `other-home`. So does one in a repository inside of that directory.
 - One command changes tasks of one Home. `--after work:T12` on a task of another Home refuses with `other-home`, and so does a plan with tasks of two. Nothing is saved then.
-- `approve` and `sync resolve` never go by the directory. Name the Home, or set `TSK_HOME`.
+- With several Homes, name one for `approve` and `sync resolve`, or set `TSK_HOME`.
 - `tsk list --all-homes` and [`tsk sync --all-homes`](#sync) ask every Home.
 
 ```sh
@@ -132,7 +135,7 @@ tsk status work:T12 done
 | Code | Cause |
 | --- | --- |
 | `home-required` | Nothing says which Home it is |
-| `unknown-home` | No Home here has that name, this repository, or the project you named |
+| `unknown-home` | No Home here has that name, this checkout, or the project you named |
 | `ambiguous-home` | More than one Home has this checkout, its `origin`, or a project of that name |
 | `home-mismatch` | `--home` and the task name different Homes |
 | `home-pinned` | `TSK_HOME` is another Home than the one the command names, or the command has `--all-homes` or `--home all` |
@@ -149,6 +152,7 @@ With several Homes, `tsk` opens the board of each one in one window. `shift+H` [
 
 - With `TSK_HOME` set, the board opens for that Home alone. `--home` with another name, or with `all`, refuses with `home-pinned`.
 - On a machine with one Home or none, `tsk --home all` opens the one board there is.
+- With one named Home, `tsk` opens on the desk in an unknown checkout. Use `tsk --home personal` to work in that checkout.
 
 ## add
 
@@ -1125,7 +1129,7 @@ Output is `joined <home> as laptop (editor) over <address>`. With `--home`, more
 
 | Code | Cause |
 | --- | --- |
-| `has-a-board` | This machine has tasks of its own. [Move them away first](/docs/environments/#a-machine-that-has-tasks) |
+| `has-a-board` | This machine has a local board. [Move it aside first](/docs/environments/#a-machine-that-has-tasks) |
 | `invalid-code` | What you typed is no pairing code. It costs no try |
 | `wrong-code` | It is not the code that is open there |
 | `no-pairing` | No code is open there: it was used, ran out, or was tried too often |
@@ -1166,7 +1170,7 @@ tsk home forget <name> [--state-dir <dir>]
 | `name <name>` | Names the one Home that has no name yet |
 | `default <name>` | Makes one Home the one for commands [outside of Git repositories](#which-home) that name none. `--clear` leaves none |
 | `rename <old> <new>` | Calls a Home something else |
-| `forget <name>` | Removes all this machine keeps of a Home: its secret, its copy of the board, and your key for its approvals |
+| `forget <name>` | Removes the Home's secret, board copy and approval key from this device. [Checkout rules](#which-home) still apply to a remaining named Home |
 
 A name has 1 to 16 lowercase letters, digits, and hyphens, and begins with a letter. These are taken: `all`, `local`, `task`, `agent`, `other`, `you`, and the device names of Windows, such as `con` and `com1`.
 

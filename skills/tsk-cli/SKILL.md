@@ -81,7 +81,7 @@ On a paired device `tsk` uses its Home's board. `home-only`, `role-refused`: ski
 `1 change to be sent`: saved, never repeat it. `L-a3f2`: no number yet.
 `no-answer`: read before retry. `home-unreachable`, `revoked`, a conflict: tell the user.
 
-**Several Homes:** name one, `work:T12` or `--home work`. One per command;
+**Named Homes:** name one, `work:T12` or `--home work`. One per command;
 only `list` and `sync` take `--all-homes`.
 `home-required`, `unknown-home`, `ambiguous-home`: ask which. A wrong one hears of this repo.
 `home-pinned`, `other-home`: tell the user.

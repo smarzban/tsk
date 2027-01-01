@@ -357,6 +357,12 @@ impl BoardModel {
         self.chrome.expires_at = self.chrome.expires_at.map(|_| now);
     }
 
+    /// Keep the notice until the action under test clears it, however long that takes.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_delete_notice(&mut self) {
+        self.chrome.delete_expires_at = None;
+    }
+
     /// Title carried by the visible delete recovery notice, if one is armed.
     pub fn delete_notice(&self) -> Option<&str> {
         self.chrome.delete.as_ref().map(|d| d.text.as_str())

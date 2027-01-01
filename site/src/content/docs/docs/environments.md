@@ -60,7 +60,7 @@ Those certificates are public. The machine's tailnet name, such as `studio.examp
 - The code is never an argument, where others on the machine could read it. A script pipes it in instead.
 - Being on your tailnet lets nobody in. Only a paired device gets an answer.
 - `tsk serve` leaves your other Tailscale routes alone, and takes its own away when it stops. It refuses to run while Tailscale Funnel is on.
-- A device keeps no board of its own. `tsk join` refuses with `has-a-board` on a machine that has tasks: [move them away first](#a-machine-that-has-tasks).
+- Run `tsk join` before opening `tsk` on the device. Even a board with only starter tasks makes `tsk join` refuse with `has-a-board`. [Move that board aside first](#a-machine-that-has-tasks).
 
 Every flag: [`tsk serve`](/docs/cli/#serve) and [`tsk join`](/docs/cli/#join).
 
@@ -151,7 +151,7 @@ One machine can be a device of more than one Home, such as your own board and th
 - Settings in `config.toml` belong to the machine, and hold for the boards of all its Homes.
 - A machine that [runs agents](/docs/dispatch/#set-up-a-runner) keeps one Home without a name.
 - `tsk home forget work` removes a Home from this machine. It refuses while changes wait. Then [remove the device](#remove-a-device) on that Home.
-- When one Home is left, every command goes to it, also in a repository of the one you forgot. A task you add there tells it of that repository.
+- When only `personal` remains, commands still work outside Git and in checkouts it knows. In a new checkout, [name the Home](/docs/cli/#which-home) with `--home personal`, even if the Git `origin` matches.
 
 Every action: [`tsk home`](/docs/cli/#home).
 
@@ -171,7 +171,7 @@ tsk serve revoke laptop
 
 ### A machine that has tasks
 
-A machine with its own board must give it up before it joins:
+Opening `tsk` once creates a local board, even if you keep only the starter tasks. `tsk join` refuses with `has-a-board` until you move that board aside.
 
 1. Quit any open board there.
 2. Move `tsk.json`, and `tsk.json.1` when it is there, out of its [state directory](/docs/storage/#location) into a private directory outside any repository:
@@ -307,6 +307,6 @@ Starting the task launches its agent on that machine, once you set up a runner t
 | `unreachable` | Check that `tsk serve` runs on Home. Over ssh, run the same `ssh` yourself: it must log in without asking |
 | `not-secure`, `redirected` | Something else answers at that address. tsk sends it nothing |
 | `wrong-home` | Another Home answers there. `--home <name>` pairs it [beside the first](#several-homes), and `--replace` leaves the first one for it |
-| `home-required`, `unknown-home`, `ambiguous-home` | This machine has [several Homes](#several-homes). Name one with `--home` |
+| `home-required`, `unknown-home`, `ambiguous-home` | Name the [Home](/docs/cli/#which-home) with `--home <name>` |
 | `revoked`, `board-restored` | Pair the device again with `--replace` |
 | `protocol-mismatch` | Update the older tsk |

@@ -1,4 +1,4 @@
-//! Which Home a command is for, on a machine that has several. It is found before anyone is asked
+//! Which Home a command is for, on a machine with named Homes. It is found before anyone is asked
 //! anything: by what the command says, else by what the copies that are kept here say of the
 //! directory it was given in. A Home is never told of a directory that is another one's.
 //!
@@ -50,6 +50,8 @@ pub enum By {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Needs {
     Any,
+    /// The only named board can open on the desk without learning the directory.
+    Board,
     /// With several Homes somebody has to say which, and how that is done.
     Said(&'static str),
 }
@@ -131,6 +133,20 @@ impl Copy {
             found,
             Ok(_) | Err(ProjectResolveError::Ambiguous(_))
         ))
+    }
+
+    fn unreadable(&self, what: &str, why: &str) -> Unknown {
+        Unknown::Unclear(
+            "home-unreadable",
+            format!(
+                "the Home {}, so nobody can tell whether it has {what}",
+                terminal_text(why)
+            ),
+            format!(
+                "say which it is for with --home <name>; tsk list --home {} gets that board again",
+                self.name
+            ),
+        )
     }
 
     fn board(&self) -> Result<&HomeBoard, String> {
@@ -259,7 +275,8 @@ impl Routed {
     /// checkout, and no other Home has.
     pub fn hear(&mut self, board: &DomainState, here: &EnvId) {
         let is_its_own = |launch: &Launch| {
-            launch.place.known(board, here).claim() == Claim::Here
+            !launch.is_unclear
+                && launch.place.known(board, here).claim() == Claim::Here
                 && !self.others.may_have(&launch.place)
         };
         if self.doubted.as_ref().is_some_and(is_its_own) {
@@ -388,7 +405,6 @@ pub fn route(
 
     let pinned = pin.and_then(|pin| registry.find(pin));
     let said = said.or(pinned.map(|home| (home, By::Pin)));
-    // With one there is nobody to keep anything from, and it is that one whatever its copy says.
     let several = registry.homes.len() > 1;
     let mut looked = Looked {
         copies: match several {
@@ -402,14 +418,24 @@ pub fn route(
         launch: launch.as_ref(),
         registry: &registry,
     };
+    let mut withheld = None;
     let (home, by) = match (said, registry.homes.as_slice(), needs) {
         (Some(said), ..) => said,
-        (None, [only], _) => (only, By::Only),
+        (None, [only], _) => match for_only(root, only, launch.as_ref(), &words.about) {
+            Ok(by) => (only, by),
+            Err(Unknown::Unclear(..)) if needs == Needs::Board => {
+                withheld = launch
+                    .as_ref()
+                    .map(|launch| format!("{} is not told of {}", only.name, launch.place.path));
+                (only, By::Only)
+            }
+            Err(why) => return Err(unclear(why)),
+        },
         (None, _, Needs::Said(how)) => {
             let why = looked.several_homes();
             return Err(unclear(Unknown::Unclear("home-required", why, how.into())));
         }
-        (None, _, Needs::Any) => {
+        (None, ..) => {
             let (name, by) = looked.home_of(&words.about).map_err(unclear)?;
             (find(name.as_str())?, by)
         }
@@ -424,7 +450,7 @@ pub fn route(
     };
     check_told(words, by, &others, claim)?;
     let objection = |launch: &Launch| others.objection(launch, claim(&launch.place));
-    let withheld = launch.as_ref().and_then(objection);
+    let withheld = withheld.or_else(|| launch.as_ref().and_then(objection));
     let (launch, doubted) = match withheld {
         None => (launch, None),
         Some(_) => (None, launch),
@@ -621,6 +647,50 @@ enum Unknown {
     Refused(&'static str, String),
 }
 
+/// A forgotten Home may have had a clone of the same project. Check only what this Home knows,
+/// without keeping any record of the one that went. A plan must pass for every directory.
+fn for_only(
+    root: &ClientRoot,
+    only: &HomeSlot,
+    launch: Option<&Launch>,
+    about: &[About],
+) -> Result<By, Unknown> {
+    let mut copy = None;
+    let about = match about {
+        [] => &[About::Here],
+        about => about,
+    };
+    let repository = launch.filter(|here| here.in_git || here.is_unclear);
+    for project in about {
+        let named;
+        let here = match project {
+            About::Desk => continue,
+            About::Path(path) => {
+                named = Launch::named(path);
+                &named
+            }
+            About::Here | About::Name(_) => match repository {
+                Some(here) => here,
+                None => continue,
+            },
+        };
+        let copy = copy.get_or_insert_with(|| Copy::of(root, only));
+        let path = terminal_text(&here.place.path);
+        let claim = copy
+            .claim(&here.place)
+            .map_err(|why| copy.unreadable(&path, &why))?;
+        if here.is_unclear || claim != Claim::Here {
+            let name = &only.name;
+            return Err(Unknown::Unclear(
+                UNKNOWN,
+                format!("{name} may not know this checkout at {path}"),
+                format!("use --home {name} to confirm telling {name} about this directory"),
+            ));
+        }
+    }
+    Ok(if copy.is_some() { By::Place } else { By::Only })
+}
+
 /// What is kept here, to find the Home of a command that names none.
 struct Looked<'a> {
     copies: Vec<Copy>,
@@ -695,19 +765,7 @@ impl Looked<'_> {
         ask: impl Fn(&Copy) -> Result<T, String>,
     ) -> Result<Vec<(HomeName, T)>, Unknown> {
         let answers = self.copies.iter().map(|copy| {
-            let answer = ask(copy).map_err(|why| {
-                Unknown::Unclear(
-                    "home-unreadable",
-                    format!(
-                        "the Home {}, so nobody can tell whether it has {what}",
-                        terminal_text(&why)
-                    ),
-                    format!(
-                        "say which it is for with --home <name>; tsk list --home {} gets that board again",
-                        copy.name
-                    ),
-                )
-            })?;
+            let answer = ask(copy).map_err(|why| copy.unreadable(what, &why))?;
             Ok((copy.name.clone(), answer))
         });
         answers.collect()
