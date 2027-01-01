@@ -1586,20 +1586,23 @@ fn case_17_quick_add_name_list_stays_within_one_home() {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         let all = loop {
             let content = isles.world().words_to(machine);
-            if content.len() <= before_len
-                || content.ends_with('\n')
-                || std::time::Instant::now() >= deadline
+            if content.len() >= before_len
+                && (content.len() == before_len || content.ends_with('\n'))
             {
+                break content;
+            }
+            if std::time::Instant::now() >= deadline {
                 break content;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         };
-        let full_tail = all.get(before_len..).unwrap_or("");
-        let complete = match full_tail.rsplit_once('\n') {
-            Some((whole, _)) => whole,
-            None => full_tail,
-        };
-        for line in complete.lines().filter(|line| !line.trim().is_empty()) {
+        assert!(
+            all.len() >= before_len,
+            "wire log for {machine} shrank below saved mark ({} < {before_len})",
+            all.len()
+        );
+        let full_tail = &all[before_len..];
+        for line in full_tail.lines().filter(|line| !line.trim().is_empty()) {
             let frame: Value = serde_json::from_str(line).unwrap_or_else(|err| {
                 panic!("unexpected non-JSON wire line on {machine}: {line:?}: {err}")
             });
