@@ -903,6 +903,7 @@ def board_send(run: dict, payload: dict, timeout: float = 2.0, *, required: bool
 def named_key(name: str) -> bytes:
     table = {
         "enter": b"\r",
+        "shift-enter": b"\x1b[13;2u",
         "esc": b"\x1b",
         "tab": b"\t",
         "backspace": b"\x7f",
@@ -924,7 +925,7 @@ def named_key(name: str) -> bytes:
     if len(name) == 1:
         return name.encode("utf-8")
     die(
-        f"unknown key {name!r} · use named keys (enter, esc, tab, backspace, space, "
+        f"unknown key {name!r} · use named keys (enter, shift-enter, esc, tab, backspace, space, "
         "up/down/left/right, ctrl-a..ctrl-z, shift-m) or 'text:<string>'",
         code=2,
     )
