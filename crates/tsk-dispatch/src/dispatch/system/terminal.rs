@@ -3,19 +3,22 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::domain::Dispatch;
+
 use super::super::{
     host::{self, worktree_path},
     review::ReviewPane,
-    rex, CreatedWorktree, FoundAgent, OpenSessionError, PaneAgent, PaneAnchor, PromptError,
-    RenameError, Reuse, RootPaneError,
+    rex, CreatedWorktree, FocusError, FoundAgent, OpenSessionError, PaneAgent, PaneAnchor,
+    PaneFocus, PromptError, RenameError, Reuse, RootPaneError,
 };
 use super::git::system_remove_git_worktree;
 use super::herdr::{
     created_worktree_from_value, herdr_agent_pane, herdr_agent_pane_labelled, herdr_close_pane,
-    herdr_json, herdr_label_pane_with, herdr_missing_builder_pane, herdr_only_review_panes,
-    herdr_pane_is_shell, herdr_pane_list, herdr_review_pane_entry, herdr_review_pane_state,
-    herdr_split_pane_id, pane_agent_outcome, pane_anchor_of, prompt_outcome, rename_outcome,
-    HERDR_CALL_TIMEOUT, HERDR_LABEL_TIMEOUT, HERDR_WORKTREE_TIMEOUT,
+    herdr_focus_agent, herdr_json, herdr_label_pane_with, herdr_missing_builder_pane,
+    herdr_only_review_panes, herdr_pane_is_shell, herdr_pane_list, herdr_review_pane_entry,
+    herdr_review_pane_state, herdr_split_pane_id, pane_agent_outcome, pane_anchor_of,
+    prompt_outcome, rename_outcome, HERDR_CALL_TIMEOUT, HERDR_LABEL_TIMEOUT,
+    HERDR_WORKTREE_TIMEOUT,
 };
 use super::SystemDispatchHost;
 
@@ -303,6 +306,25 @@ impl SystemDispatchHost {
         };
         let agent = self.pane_agent_impl(&pane).map_err(RootPaneError::Failed)?;
         Ok(FoundAgent { pane, label, agent })
+    }
+
+    pub(super) fn agent_to_focus_impl(
+        &mut self,
+        record: &Dispatch,
+        agent: &str,
+    ) -> Result<FoundAgent, FocusError> {
+        if self.rex() {
+            return rex::agent_to_focus(&self.rex, &record.session, agent);
+        }
+        Ok(self.find_agent_impl(&record.session, Some(agent))?)
+    }
+
+    pub(super) fn focus_pane_impl(&mut self, pane_id: &str) -> Result<PaneFocus, String> {
+        if self.rex() {
+            return rex::focus_block(&self.rex, &self.rex_here, pane_id);
+        }
+        herdr_focus_agent(&self.herdr, pane_id)?;
+        Ok(PaneFocus::Shown)
     }
 
     pub(super) fn label_pane_impl(&mut self, pane_id: &str, label: &str) -> Result<(), String> {

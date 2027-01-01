@@ -23,6 +23,7 @@ fn dispatch_refusal_lists_use_host_neutral_codes() {
         ),
         ("status", status_help(), &["host-failed"][..]),
         ("clean", clean_help(), &["host-failed"][..]),
+        ("focus", focus_help(), &["agent-gone"][..]),
     ] {
         let text = output.stdout;
         for code in codes {

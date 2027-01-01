@@ -304,6 +304,28 @@ pub(in crate::dispatch) fn pane_anchor_of(value: &Value) -> PaneAnchor {
     }
 }
 
+/// Bring `pane`, which holds an agent, into view. `agent focus` moves Herdr's own focus and not the
+/// clients attached to it, as of 0.9.0: `tab focus` is the call that takes them along, also to
+/// another workspace.
+pub(super) fn herdr_focus_agent(program: &Path, pane: &str) -> Result<(), String> {
+    let call = |args: &[&str]| {
+        let mut command = Command::new(program);
+        command.args(args);
+        herdr_json(crate::process::output(
+            &mut command,
+            "herdr",
+            HERDR_CALL_TIMEOUT,
+        )?)
+    };
+    let found = call(&["pane", "get", pane])?;
+    let tab = found
+        .pointer("/result/pane/tab_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("herdr gave no tab for pane {pane}"))?;
+    call(&["tab", "focus", tab])?;
+    call(&["agent", "focus", pane]).map(|_| ())
+}
+
 /// Classify `herdr agent rename`: a name another agent holds (`agent_name_taken`) or no agent
 /// in the pane (`agent_not_found`) is a refusal; anything else is a Herdr failure.
 pub(in crate::dispatch) fn rename_outcome(success: bool, stderr: &[u8]) -> Result<(), RenameError> {

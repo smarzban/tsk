@@ -41,8 +41,8 @@ pub use model::{
     ConvergedLine, DispatchPrompt, FilterTab, HomeChoice, HomeEntry, HomeStatus, Inspection,
     IntentOutcome, LandedInspections, Lens, ListPickerKind, MergedPr, PendingLaunch, PickerTab,
     ProjectScopeOption, ProjectsView, RelaunchPrompt, ReplyRun, ReviewLaunchRun, Said,
-    SaveResolution, SharedBulkDispatch, SharedReviewLaunch, SingleDispatch, StartAnywayPrompt,
-    Suggestion, WorkspaceCloseRun, BOARD_TITLE, CLEANUP_BUSY, FINISHING_CLEANUP,
+    SaveResolution, SharedBulkDispatch, SharedFocus, SharedReviewLaunch, SingleDispatch,
+    StartAnywayPrompt, Suggestion, WorkspaceCloseRun, BOARD_TITLE, CLEANUP_BUSY, FINISHING_CLEANUP,
     REFRESHING_BRANCHES,
 };
 pub use selector::{CardChoice, CardOption, OptionCard, OptionSelector, CARD_ENTER_GUARD};

@@ -271,6 +271,7 @@ impl BoardModel {
         right.replies = self.replies.clone();
         right.workspace_closes = self.workspace_closes.clone();
         right.review_launch = self.review_launch.clone();
+        right.focus = self.focus.clone();
         right.cleanup_run = self.cleanup_run.clone();
         right.linked_branches = self.linked_branches.clone();
         right.env_links = self.env_links.clone();

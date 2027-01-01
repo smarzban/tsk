@@ -50,6 +50,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - `tsk help add` shows the shape of a JSON plan.
 - `--fields` on `tsk list` and `tsk watch` picks one key inside an object, such as `block.why` or `review.done` ([short output](https://gettsk.sh/docs/cli/#short-output)).
 - A command in a terminal says once when an installed agent skill is older than your `tsk`, and how to update it ([agent skill](https://gettsk.sh/docs/install/#agent-skill)).
+- `ctrl+g` on a dispatched task, or `tsk focus T12`, goes to the pane its agent runs in, in Herdr and Rex ([go to the agent](https://gettsk.sh/docs/task-page/#go-to-the-agent)).
 - A name list completes projects, threads, assignees, machines, branches, and tasks while you type a quick-add token ([name list](https://gettsk.sh/docs/capture/#name-list)).
 
 ### Changed

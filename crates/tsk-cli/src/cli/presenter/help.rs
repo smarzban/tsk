@@ -141,6 +141,7 @@ pub(super) const APPROVE_USAGE: &[&str] = &[
 ];
 pub(super) const CLEAN_USAGE: &[&str] =
     &["tsk clean <task> [--merge] [--json] [--compact] [--state-dir <dir>]"];
+pub(super) const FOCUS_USAGE: &[&str] = &["tsk focus <task> [--json] [--state-dir <dir>]"];
 pub(super) const PROJECT_USAGE: &[&str] = &[
     "tsk project archive <name> [--home <name>] [--state-dir <dir>]",
     "tsk project unarchive <name> [--home <name>] [--state-dir <dir>]",
@@ -248,7 +249,8 @@ pub fn top_level_help() -> String {
         "  reply     answer a block, or give feedback on a review\n",
         "  dispatch  launch a task's assigned agent in its own worktree\n",
         "  approve   sign what an agent on another machine may do\n",
-        "  clean     remove a dispatched task's worktree and merged branch\n\n",
+        "  clean     remove a dispatched task's worktree and merged branch\n",
+        "  focus     go to the pane a task's agent runs in\n\n",
         "Board\n",
         "  archive    hide a task from the working views\n",
         "  unarchive  put an archived task back\n",

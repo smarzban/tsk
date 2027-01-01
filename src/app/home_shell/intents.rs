@@ -102,6 +102,7 @@ pub(super) fn on_list(intent: &BoardIntent) -> For {
         | I::BeginAppendStep
         | I::CopyTaskNumber(_)
         | I::DispatchAgain
+        | I::FocusAgent
         | I::ApproveLaunch
         | I::LaunchReviewer
         | I::CycleCheck

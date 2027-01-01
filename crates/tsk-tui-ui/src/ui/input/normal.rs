@@ -276,6 +276,7 @@ fn map_task_page(key: KeyEvent) -> Option<BoardIntent> {
         KeyCode::Char('x') | KeyCode::Delete if verb => Some(BoardIntent::SoftDelete),
         KeyCode::Char('u') if verb => Some(BoardIntent::Undo),
         KeyCode::Char('f') if verb => Some(BoardIntent::File),
+        KeyCode::Char('g') if verb => Some(BoardIntent::FocusAgent),
         KeyCode::Char('e') if verb => Some(BoardIntent::BeginEditTitle),
         KeyCode::Char('?') if !extra => Some(BoardIntent::OpenHelp),
         KeyCode::Char('@') if !extra => Some(BoardIntent::OpenAssigneePicker),

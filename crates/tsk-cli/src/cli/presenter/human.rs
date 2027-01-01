@@ -254,6 +254,18 @@ pub fn merged(merged: &crate::cli::clean::Merged) -> String {
     format!("{}\n", terminal_text(&line))
 }
 
+pub fn focused(number: u64, focus: crate::dispatch::PaneFocus, json: bool) -> CliOutput {
+    let line = match json {
+        true => serde_json::json!({"number": number, "focus": focus.word()}).to_string(),
+        false => focus.message(number),
+    };
+    CliOutput {
+        stdout: format!("{line}\n"),
+        stderr: String::new(),
+        code: 0,
+    }
+}
+
 pub fn cleaned(result: CleanupResult, json: bool) -> CliOutput {
     cleaned_merged(result, None, json)
 }

@@ -18,6 +18,7 @@ use super::{
         CleanupInspection, CleanupJob, CleanupPlanRow, MergeCheck, RemovalBlock, RemovalState,
     },
     exec::ExecutionRouter,
+    focus::{focus_agent_with_host, FocusError, FocusJob, FocusRequest, PaneFocus},
     launch::launch_bulk_job,
     launcher::unwritten_launcher,
     pr,
@@ -754,6 +755,25 @@ pub trait DispatchHost {
             batch.land(run_reply_job(job, self));
         }
         batch
+    }
+    /// [`Self::find_agent`] for going to the agent of `record`, where a pane that may be it under
+    /// another label is no failure of the host.
+    fn agent_to_focus(&mut self, record: &Dispatch, agent: &str) -> Result<FoundAgent, FocusError> {
+        Ok(self.find_agent(&record.session, Some(agent))?)
+    }
+    /// Give `pane` the focus and bring it into view.
+    fn focus_pane(&mut self, _pane: &str) -> Result<PaneFocus, String> {
+        Err("this host focuses no pane".into())
+    }
+    /// Go to a task's agent off the event loop where the host can. The default lands it before
+    /// returning (test hosts).
+    fn begin_focus(&mut self, request: FocusRequest) -> FocusJob
+    where
+        Self: Sized,
+    {
+        let job = FocusJob::default();
+        job.finish(focus_agent_with_host(&request, self));
+        job
     }
     /// Launch a reviewer off the event loop where the host can. The default runs inline before
     /// returning so inline test hosts land synchronously.

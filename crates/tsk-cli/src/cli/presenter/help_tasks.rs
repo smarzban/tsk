@@ -2,7 +2,8 @@
 
 use super::help::{
     exit_line, group, help, home_refusals, lines, HelpDoc, ARTIFACTS_USAGE, CHECKS_USAGE,
-    CLEAN_USAGE, DISPATCH_USAGE, EDIT_USAGE, HOME_OPTION, REPLY_USAGE, STATUS_USAGE, STEPS_USAGE,
+    CLEAN_USAGE, DISPATCH_USAGE, EDIT_USAGE, FOCUS_USAGE, HOME_OPTION, REPLY_USAGE, STATUS_USAGE,
+    STEPS_USAGE,
 };
 use crate::cli::CliOutput;
 
@@ -315,6 +316,35 @@ pub fn clean_help() -> CliOutput {
                 Some("cleanup refused, task and dispatch record unchanged"),
                 true,
             )
+        ),
+    })
+}
+
+pub fn focus_help() -> CliOutput {
+    help(HelpDoc {
+        usage: lines(FOCUS_USAGE),
+        purpose:
+            "Go to the pane a dispatched task's agent runs in, in Herdr or Rex. Nothing on the task changes."
+                .into(),
+        groups: vec![
+            group("Arguments", &[("<task>", "a task number, L- name or UUID")]),
+            group(
+                "Options",
+                &[("--state-dir <dir>", "use another board store")],
+            ),
+            group(
+                "Output",
+                &[("--json", "print the result as one JSON object")],
+            ),
+        ],
+        examples: vec!["tsk focus T12".into(), "tsk focus T12 --json".into()],
+        refusals: vec![
+            "unknown-task, soft-deleted-task, not-dispatched, already-cleaned".into(),
+            "other-machine, other-host, no-host, agent-gone, agent-unconfirmed, host-failed".into(),
+        ],
+        exit: format!(
+            "{} (code store-error)",
+            exit_line("the agent's pane has the focus", Some("refused"), true)
         ),
     })
 }

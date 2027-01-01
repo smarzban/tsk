@@ -223,6 +223,17 @@ Press `ctrl+w` on a review round waiting on an agent profile to launch that prof
 - A running reviewer pane refuses a second launch. An idle shell in the worktree is reused; a shell elsewhere refuses. In Herdr on Windows, close an existing reviewer pane before relaunching. An exited Rex block is replaced.
 - Launching a reviewer never modifies the task, its status, or its dispatch record. It runs in the background, and quitting waits until it finishes.
 
+## Go to the agent
+
+Press `ctrl+g` on the board or the task page to go to the pane the task's agent runs in, in Herdr or Rex. The palette has it as **go to agent**. In a terminal, use [`tsk focus T12`](/docs/cli/#focus).
+
+- The task needs a [dispatch](/docs/dispatch/#dispatch) on this machine whose agent is still running. Its status does not matter.
+- It works after you moved the agent's Rex tab to another session. The app that shows your board switches to that session. If it cannot, the status row tells you to switch.
+- With tasks marked, `ctrl+g` goes to the agent of the task under the cursor.
+- When tsk cannot tell which pane is the agent's, it goes nowhere.
+
+Going to an agent never changes the task. When it cannot, the status row says why, such as `T12's agent is not running`.
+
 ## Artifacts
 
 An artifact is a reference on a task: a URL, or the absolute path of a file. tsk keeps the reference and never copies, fetches, or checks what it points at. Attach one with [`tsk artifacts`](/docs/cli/#artifacts), or with `--artifact` when you [block](/docs/cli/#block) a task or [put it up for review](/docs/cli/#review).

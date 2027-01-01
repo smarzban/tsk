@@ -296,6 +296,10 @@ pub struct ReviewLaunchRun {
 #[derive(Debug, Clone, Default)]
 pub struct SharedReviewLaunch(Rc<std::cell::RefCell<Option<ReviewLaunchRun>>>);
 
+/// The agent being gone to, shared between a board and its project preview.
+#[derive(Debug, Clone, Default)]
+pub struct SharedFocus(Rc<std::cell::RefCell<Option<(u64, crate::dispatch::FocusJob)>>>);
+
 impl SharedBulkDispatch {
     /// A dispatch is still landing.
     pub fn running(&self) -> bool {
@@ -986,6 +990,30 @@ impl BoardModel {
             false
         });
         landed
+    }
+
+    /// Track a focus of task `number`'s agent on its way off the event loop. Quit does not wait for
+    /// it: nothing is recorded.
+    pub fn begin_focus(&mut self, number: u64, job: crate::dispatch::FocusJob) {
+        *self.focus.0.borrow_mut() = Some((number, job));
+    }
+
+    /// An agent asked for on this board or its project preview has yet to come to the front.
+    pub fn focus_running(&self) -> bool {
+        self.focus.0.borrow().is_some()
+    }
+
+    /// Take what came of the focus, once it landed.
+    pub fn take_focus(
+        &mut self,
+    ) -> Option<(
+        u64,
+        Result<crate::dispatch::PaneFocus, crate::dispatch::FocusError>,
+    )> {
+        let mut slot = self.focus.0.borrow_mut();
+        let result = slot.as_ref()?.1.take()?;
+        let (number, _) = slot.take()?;
+        Some((number, result))
     }
 
     /// Track a reviewer launch running off the event loop until it settles; quit waits for it.

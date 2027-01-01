@@ -16,6 +16,7 @@ use super::super::{
         close_orphaned_workspace, inspect_planned, run_cleanup_row, CleanupError, CleanupJob,
         CleanupPlanRow, MergeCheck, MergeVerdict, WorkspaceCleanup,
     },
+    focus::{focus_agent_with_host, FocusError, FocusJob, FocusRequest},
     launch::launch_bulk_job,
     pr,
     reply::{run_reply_job, ReplyJob},
@@ -234,6 +235,26 @@ impl SystemDispatchHost {
             });
         }
         batch
+    }
+
+    pub(super) fn begin_focus_impl(&mut self, request: FocusRequest) -> FocusJob {
+        let job = FocusJob::default();
+        let finishing = job.clone();
+        let mut host = self.clone();
+        std::thread::spawn(move || {
+            // A panic still settles, or no other agent could be gone to.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                focus_agent_with_host(&request, &mut host)
+            }))
+            .unwrap_or_else(|_| {
+                Err(FocusError::Host(
+                    "going to the agent failed unexpectedly".into(),
+                ))
+            });
+            finishing.finish(result);
+            host.waker.wake(WorkerEvent::Focus);
+        });
+        job
     }
 
     pub(super) fn begin_review_launch_impl(

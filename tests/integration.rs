@@ -37,6 +37,8 @@ mod cli_discovery;
 mod cli_dispatch;
 mod cli_due;
 mod cli_edit;
+#[cfg(unix)]
+mod cli_focus;
 mod cli_guide;
 mod cli_help;
 #[cfg(unix)]

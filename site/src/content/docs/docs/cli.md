@@ -35,6 +35,7 @@ tsk list
 | [`tsk dispatch`](#dispatch) | Launch a task's assigned agent in its own worktree |
 | [`tsk approve`](#approve) | Sign what an agent on another machine may do |
 | [`tsk clean`](#clean) | Remove a dispatched task's worktree and merged branch |
+| [`tsk focus`](#focus) | Go to the pane a task's agent runs in |
 | [`tsk archive`](#archive) / [`unarchive`](#unarchive) | Hide a task, or put it back |
 | [`tsk project`](#project) | Archive, unarchive, or title a project, or say which directory is one |
 | [`tsk serve`](#serve) | Serve the board to the devices you paired with it |
@@ -52,7 +53,7 @@ tsk list
 - `tsk --help` lists the commands. `tsk help <command>` and `tsk <command> --help` print the same reference for one command: usage, flags, examples, refusals, and exit codes. Help wraps at 80 columns.
 - `-h` is the same as `--help`, for `tsk` and every command.
 - An unknown flag prints a `hint:` line above the usage, such as `hint: use -n or --notes for the notes` or `hint: did you mean --thread?`.
-- `add`, `status`, `edit`, `steps`, `checks`, `artifacts`, `reply`, `dispatch`, `clean`, `archive`, and `unarchive` take `--json` for a [receipt](#receipts) of the change.
+- `add`, `status`, `edit`, `steps`, `checks`, `artifacts`, `reply`, `dispatch`, `clean`, `focus`, `archive`, and `unarchive` take `--json` for a [receipt](#receipts) of the change.
 - On a [paired device](/docs/environments/#work-on-a-device), commands about tasks work on Home's board. The ones that belong to Home refuse with `home-only`.
 - `tsk --version` (or `-V`) prints `tsk <version>`. It takes no command.
 - Every command that reads or writes tasks or pairs machines takes `--state-dir <dir>` to use another [state directory](/docs/storage/#location). `setup`, `update`, and `guide` do not.
@@ -971,6 +972,29 @@ When a step after the merge fails, `--merge --json` prints `number`, `merge`, `s
 tsk clean T12 --json
 ```
 
+## focus
+
+Goes to the pane a dispatched task's agent runs in, as [`ctrl+g`](/docs/task-page/#go-to-the-agent) does on the board. Run it in the host the agent runs in, Herdr or Rex.
+
+```text
+tsk focus <task> [--json] [--state-dir <dir>]
+```
+
+- Output is `went to T12's agent`. Nothing on the task changes.
+- `--json` prints `number` and `focus`:
+
+| `focus` | Meaning |
+| --- | --- |
+| `shown` | The agent's pane is in view and has the focus |
+| `other-session` | It has the focus in another Rex session. Switch to that session |
+| `unknown` | It has the focus, and Rex did not say which session you are in |
+
+**Refusals:** codes and exits in the [exit contract](#exit-contract).
+
+```sh
+tsk focus T12
+```
+
 ## archive
 
 Hides a task from the working views. It keeps its status and number, and `tsk list --archived` still shows it.
@@ -1493,7 +1517,7 @@ tsk guide worker
 | `reply` | `number`, `kind` (`block` or `review`), `by`; with `--send`, `sent` and `send_note` |
 | `dispatch` | `number`, `status`, `assignee`, `host`, `session`, `worktree`, `branch`, `base` |
 | `archive`, `unarchive` | `number`, `archived` |
-| `add`, `clean` | Their `--json` output, above |
+| `add`, `clean`, `focus` | Their `--json` output, above |
 
 ```sh
 tsk status T12 ready --json
@@ -1531,6 +1555,7 @@ A refusal prints `tsk <command>: <code>: <message>` on stderr, such as `tsk stat
 | `reply` | `unknown-task`, `soft-deleted-task`, `not-blocked`, `empty-reply`, `text-too-long` |
 | `dispatch` | `unknown-task`, `soft-deleted-task`, `done-task`, `archived-task`, `no-assignee`, `assignee-not-agent`, `unknown-agent`, `agent-config`, `already-dispatched`, `other-host`, `no-host`, `other-environment`, `ambiguous-environment`, `needs-git-project`, `unknown-base`, `no-default-base`, `host-failed`, `unsafe-state-dir`; on Windows `unsupported-platform`; for another machine the codes [below](#codes-about-other-machines) |
 | `clean` | `unknown-task`, `not-dispatched`, `already-cleaned`, `dirty-worktree`, `worktree-mismatch`, `other-host`, `host-failed`, `removal-timed-out`, `partly-removed`. Windows: `files-in-use`, `path-too-long`. With `--merge`: `gh-unavailable`, `no-pr`, `pr-not-open`, `pr-base-mismatch`, `merge-failed`, `merge-config` |
+| `focus` | `unknown-task`, `soft-deleted-task`, `not-dispatched`, `already-cleaned`, `other-machine`, `other-host`, `no-host`, `agent-gone`, `agent-unconfirmed`, `host-failed` |
 | `archive`, `unarchive` | `unknown-task`, `soft-deleted-task` |
 | `project title` | `unknown-project`, `title-taken`, `invalid-title` |
 | `project link`, `project add` | [On this machine](#on-this-machine) |

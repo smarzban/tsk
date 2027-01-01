@@ -3,6 +3,7 @@
 mod claim;
 mod cleanup;
 mod exec;
+mod focus;
 mod herdr_restart;
 mod kit;
 mod launch;

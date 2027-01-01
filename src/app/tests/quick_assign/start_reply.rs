@@ -1205,19 +1205,6 @@ fn a_dispatch_record_changed_before_retry_sends_nothing_to_the_old_pane() {
 }
 
 #[test]
-fn ctrl_g_no_longer_dispatches() {
-    let temp = Temp::new("no-ctrl-g", &["builder"]);
-    let (_, model, _) = board(&temp, &["assigned"]);
-    assert_eq!(
-        map_key(
-            model.input_mode(),
-            KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL)
-        ),
-        None
-    );
-}
-
-#[test]
 fn ctrl_s_on_an_unassigned_task_only_starts() {
     let temp = Temp::new("start-unassigned", &["builder"]);
     let (mut domain, mut model, ids) = board(&temp, &["do it myself"]);

@@ -245,6 +245,14 @@ pub(super) const NORMAL_KEYMAP: &[NormalKeyEntry] = &[
         help_label: "show / hide done drawer",
         modifier: NormalModifier::Bare,
     },
+    // Takes Ctrl though it changes nothing: bare `g` groups the board and folds the page's trail.
+    NormalKeyEntry {
+        code: KeyCode::Char('g'),
+        intent: BoardIntent::FocusAgent,
+        help_chord: "g",
+        help_label: "go to the task's agent",
+        modifier: NormalModifier::Ctrl,
+    },
     // Bare `g` / `s` open the group and sort pickers; bare `f` / `F` fold. Like `d`, the
     // bare letters are navigation beside their Ctrl verbs (`ctrl+s` start, `ctrl+f` archive).
     NormalKeyEntry {

@@ -379,7 +379,7 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   from the process.
 - `home.json` or anything kept in `homes/` is what makes a machine a joined device. With it no command and
   no board opens a store here, not even an empty one (`cli::home::resolve` is asked first), and one
-  that cannot be read is an error. `backup`, `clean`, `dispatch`, `restore`, `trash` and
+  that cannot be read is an error. `backup`, `clean`, `dispatch`, `focus`, `restore`, `trash` and
   `list --deleted` refuse there.
 - A verb on a device is the verb of Home on a copy (`HomeSession`). `Made` is what it changed and
   `home/translate.rs` says it as typed changes. That file names every field of `Task`: a difference

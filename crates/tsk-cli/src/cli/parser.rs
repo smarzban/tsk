@@ -158,6 +158,44 @@ pub fn parse_flag_clean(args: &[String]) -> Result<FlagClean, String> {
     Ok(parsed)
 }
 
+/// Parsed `focus` input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlagFocus {
+    pub task: Option<TaskAddress>,
+    pub json: bool,
+    pub state_dir: Option<PathBuf>,
+    pub help: bool,
+}
+
+pub fn parse_flag_focus(args: &[String]) -> Result<FlagFocus, String> {
+    let mut cursor = ArgCursor::for_verb(args, "focus")?;
+    let mut parsed = FlagFocus {
+        task: None,
+        json: false,
+        state_dir: None,
+        help: false,
+    };
+    while let Some(flag) = cursor.peek() {
+        if let Some(dir) = cursor.take_state_dir()? {
+            parsed.state_dir = Some(dir);
+            continue;
+        }
+        match flag {
+            "--json" => parsed.json = true,
+            "--help" => parsed.help = true,
+            flag if flag.starts_with('-') => return Err(format!("unknown focus argument {flag}")),
+            operand => {
+                if parsed.task.is_some() {
+                    return Err(format!("unexpected focus argument {operand}"));
+                }
+                parsed.task = Some(parse_task_address(operand)?);
+            }
+        }
+        cursor.advance();
+    }
+    Ok(parsed)
+}
+
 /// Parsed `trash` input. Positionals are the action (`restore`) and the task address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlagTrash {

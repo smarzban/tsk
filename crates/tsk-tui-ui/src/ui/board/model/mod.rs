@@ -77,9 +77,9 @@ pub use self::recovery::SaveResolution;
 pub use self::runs::{
     nothing_to_dispatch, BulkDispatchRun, CleanupCheck, CleanupCheckFor, CleanupRowState,
     CleanupRun, CleanupRunRow, ConvergedLine, Inspection, LandedInspections, MergedPr,
-    PendingLaunch, ReplyRun, ReviewLaunchRun, SharedBulkDispatch, SharedCleanupRun, SharedReplies,
-    SharedReviewLaunch, SharedWorkspaceCloses, SingleDispatch, WorkspaceCloseRun, CLEANUP_BUSY,
-    FINISHING_CLEANUP,
+    PendingLaunch, ReplyRun, ReviewLaunchRun, SharedBulkDispatch, SharedCleanupRun, SharedFocus,
+    SharedReplies, SharedReviewLaunch, SharedWorkspaceCloses, SingleDispatch, WorkspaceCloseRun,
+    CLEANUP_BUSY, FINISHING_CLEANUP,
 };
 pub(super) use self::state::{
     ActiveModal, ActiveSurface, FieldState, InlineInput, PageFocus, PickerReturn,
@@ -341,6 +341,7 @@ pub struct BoardModel {
     /// A reviewer launch (`ctrl+w`) still running off the event loop, shared with the
     /// project preview.
     pub(super) review_launch: SharedReviewLaunch,
+    pub(super) focus: SharedFocus,
     /// A `ctrl+d` waiting on its cleanup card's inspections, which run off the event loop.
     pub(super) cleanup_check: Option<CleanupCheck>,
     /// Inspections that landed, for the `ctrl+d` they ran for to open its card from, once.
@@ -459,6 +460,7 @@ impl BoardModel {
             replies: SharedReplies::default(),
             workspace_closes: SharedWorkspaceCloses::default(),
             review_launch: SharedReviewLaunch::default(),
+            focus: SharedFocus::default(),
             cleanup_check: None,
             landed_inspections: None,
             right_seat: None,

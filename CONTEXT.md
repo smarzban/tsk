@@ -6,7 +6,7 @@ this file names things.
 ## CLI contract
 
 - **data command**: a verb that reads or writes the board: `add`, `list`, `status`, `edit`,
-  `steps`, `checks`, `artifacts`, `watch`, `reply`, `dispatch`, `approve`, `clean`, `archive`,
+  `steps`, `checks`, `artifacts`, `watch`, `reply`, `dispatch`, `approve`, `clean`, `focus`, `archive`,
   `unarchive`, `project`, `serve`, `join`, `sync`, `runner`, `trash`, `backup`, `restore`. Takes `--state-dir` and follows the exit contract.
 - **add command**: `tsk add`, which creates tasks without opening a TUI.
 - **list command**: `tsk list`, which prints tasks without changing them.

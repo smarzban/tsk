@@ -68,6 +68,9 @@ case "$1 $2" in
         printf '{"block_id":"block:b","revision":3}' ;;
     *) printf '{}' ;;
     esac ;;
+'do session.select')
+    if [ -e "$dir/select-fails" ]; then echo 'Error: the client refused' >&2; exit 1; fi ;;
+'client ls') serve clients ;;
 'block ls') serve blocks ;;
 'window ls') serve windows ;;
 'session ls') serve sessions ;;

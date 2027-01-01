@@ -422,6 +422,8 @@ pub enum BoardIntent {
     ToggleTrailRecord(Option<usize>),
     /// Task page `o`: open the selected artifact with the system opener.
     OpenArtifact,
+    /// `ctrl+g`: go to the pane the selected task's agent runs in.
+    FocusAgent,
     /// A click on an artifact row on the task page, by its index on the task: select and open it.
     OpenArtifactAt(usize),
     /// Task page `r`: open the reply box under the last reply of the open block.
