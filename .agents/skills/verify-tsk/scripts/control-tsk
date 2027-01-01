@@ -279,6 +279,43 @@ def _segment_matches(marker_seg: str, actual_seg: str) -> bool:
     return pos < end
 
 
+def _segment_prefix_matches(marker_seg: str, actual_seg: str) -> bool:
+    """Linear-time final-segment check allowing trailing CLI args, spaces, and C-locale escapes."""
+    if marker_seg.isascii():
+        return actual_seg == marker_seg or (
+            actual_seg.startswith(marker_seg) and actual_seg[len(marker_seg)].isspace()
+        )
+    pieces = re.split(r"[^\x00-\x7f]+", marker_seg)
+    head, tail = pieces[0], pieces[-1]
+    if not actual_seg.startswith(head):
+        return False
+    pos = len(head)
+    for middle in pieces[1:-1]:
+        gap_end = pos
+        while gap_end < len(actual_seg) and not actual_seg[gap_end].isspace():
+            gap_end += 1
+        found = actual_seg.find(middle, pos + 1, gap_end + len(middle))
+        if found < 0:
+            return False
+        pos = found + len(middle)
+    gap_end = pos
+    while gap_end < len(actual_seg) and not actual_seg[gap_end].isspace():
+        gap_end += 1
+    if not tail:
+        return gap_end > pos
+    search_from = pos + 1
+    limit = gap_end + len(tail)
+    while search_from <= limit:
+        found = actual_seg.find(tail, search_from, limit)
+        if found < 0:
+            return False
+        after = found + len(tail)
+        if after == len(actual_seg) or actual_seg[after].isspace():
+            return True
+        search_from = found + 1
+    return False
+
+
 def marker_matches_args(marker: str, args: str) -> bool:
     """Check whether path `marker` appears in `ps` args in linear time without ReDoS."""
     if marker in args:
@@ -287,28 +324,17 @@ def marker_matches_args(marker: str, args: str) -> bool:
     a_segs = args.split("/")
     if len(m_segs) < 2 or len(a_segs) < len(m_segs):
         return False
-    # For an absolute path marker, m_segs[0] == ""; match every interior segment strictly
-    # and match the final segment against the start of the corresponding args token.
     inner_m = m_segs[1:-1]
     last_m = m_segs[-1]
     span = len(m_segs) - 1
     for i in range(1, len(a_segs) - span + 2):
-        # Ensure the preceding segment ends cleanly (start of args or whitespace before '/').
         prev = a_segs[i - 1]
         if prev and not prev[-1].isspace():
             continue
         if not all(_segment_matches(m, a) for m, a in zip(inner_m, a_segs[i : i + len(inner_m)])):
             continue
-        a_last_raw = a_segs[i + len(inner_m)]
-        if last_m.isascii():
-            if a_last_raw == last_m or (
-                a_last_raw.startswith(last_m) and a_last_raw[len(last_m)].isspace()
-            ):
-                return True
-        else:
-            a_last_tok = a_last_raw.split(None, 1)[0] if a_last_raw else ""
-            if _segment_matches(last_m, a_last_tok):
-                return True
+        if _segment_prefix_matches(last_m, a_segs[i + len(inner_m)]):
+            return True
     return False
 
 
