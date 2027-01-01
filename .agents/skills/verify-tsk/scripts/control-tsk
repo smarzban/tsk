@@ -231,9 +231,10 @@ def safe_label(label: str) -> str:
 
 
 def process_identity(pid: int) -> dict[str, str] | None:
-    """Read launch time and full untruncated command line for a PID via `ps`."""
+    """Read launch time (UTC) and full untruncated command line for a PID via `ps`."""
     env = {k: v for k, v in os.environ.items() if k != "COLUMNS"}
     env["LC_ALL"] = "C"
+    env["TZ"] = "UTC"
     try:
         proc = subprocess.run(
             ["ps", "-ww", "-o", "lstart=,args=", "-p", str(pid)],
@@ -255,6 +256,17 @@ def process_identity(pid: int) -> dict[str, str] | None:
     lstart = " ".join(parts[:5])
     args = parts[5]
     return {"lstart": lstart, "args": args}
+
+
+def marker_matches_args(marker: str, args: str) -> bool:
+    """Check whether `marker` appears in `ps` args, tolerating C-locale non-ASCII escaping."""
+    if marker in args:
+        return True
+    pattern = "".join(
+        re.escape(ch) if ch.isascii() else r"[^\s/]+"
+        for ch in marker
+    )
+    return re.search(pattern, args) is not None
 
 
 def ps_available() -> bool:
@@ -298,7 +310,7 @@ def pid_matches_recorded(
         return False
     if current["lstart"] != expected_lstart or current["args"] != expected_args:
         return False
-    if role_marker and role_marker not in current["args"]:
+    if role_marker and not marker_matches_args(role_marker, current["args"]):
         return False
     return True
 
@@ -738,8 +750,13 @@ def cmd_board_start(args: argparse.Namespace) -> int:
         master = -1
         board_ident = process_identity(child.pid)
         proxy_ident = process_identity(proxy_proc.pid)
-        if board_ident is None or proxy_ident is None:
-            die("failed to capture launch identity for board or proxy process")
+        if (
+            board_ident is None
+            or proxy_ident is None
+            or not marker_matches_args(str(binary), board_ident["args"])
+            or not marker_matches_args(str(proxy), proxy_ident["args"])
+        ):
+            die("failed to capture verified launch identity for board or proxy process")
         run["board_pid"] = child.pid
         run["board_pid_identity"] = board_ident
         run["board_binary"] = str(binary)
