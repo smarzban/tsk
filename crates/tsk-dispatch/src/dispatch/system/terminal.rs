@@ -96,7 +96,10 @@ impl SystemDispatchHost {
         project: &Path,
     ) -> Result<(PathBuf, crate::agents::WorktreeSource), String> {
         match &self.pinned_dispatch {
-            Some(settings) => host::worktree_root_with_settings(&self.state_dir, project, settings),
+            Some(Ok(settings)) => {
+                host::worktree_root_with_settings(&self.state_dir, project, settings)
+            }
+            Some(Err(error)) => Err(error.clone()),
             None => host::worktree_root_with_source(&self.state_dir, project),
         }
     }

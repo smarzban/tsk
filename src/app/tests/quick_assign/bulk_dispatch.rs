@@ -2239,3 +2239,132 @@ fn board_single_and_bulk_launches_keep_one_config_snapshot_while_deferred() {
         }
     }
 }
+
+/// If `[dispatch]` was invalid when a board launch was prepared and `config.toml` is repaired
+/// while the launch sits deferred (moving `pull_request = "off"` into `[project]`), the launch
+/// must fail with `agent-config` instead of reloading disk and mixing two revisions into a PR prompt.
+#[test]
+fn board_single_and_bulk_launches_preserve_invalid_dispatch_snapshot_if_repaired_while_deferred() {
+    let write_invalid = |temp: &Temp| {
+        std::fs::write(
+            temp.store.path().join("config.toml"),
+            "[dispatch]\npull_request = \"never\"\n\
+             [agent.builder]\ncommand = [\"builder\"]\n",
+        )
+        .expect("invalid config");
+    };
+    let repair_to_project_off = |temp: &Temp| {
+        std::fs::write(
+            temp.store.path().join("config.toml"),
+            format!(
+                "[project.\"{PROJECT}\"]\npull_request = \"off\"\n\
+                 [agent.builder]\ncommand = [\"builder\"]\n"
+            ),
+        )
+        .expect("repaired config");
+    };
+
+    // 1. Single board dispatch (`src/app/dispatch_flow/mod.rs`).
+    {
+        let temp = Temp::new("single-invalid-repair", &["builder"]);
+        write_invalid(&temp);
+        let (mut domain, mut model, ids) = board(&temp, &["single job"]);
+        assign(&mut domain, ids[0]);
+        temp.store.reload_merge_save(&mut domain).expect("save");
+        model.sync_from_domain(&domain);
+        select(&mut domain, &mut model, ids[0]);
+
+        let mut host = deferred(&temp);
+        let mut recovery = SaveRecovery::new();
+        let mut names = Vec::new();
+        step(
+            &temp,
+            &mut domain,
+            &mut model,
+            BoardIntent::PrimaryVerb,
+            &mut recovery,
+            &mut host,
+            &mut names,
+        );
+        assert!(host.batch.is_some(), "single launch should be deferred");
+        repair_to_project_off(&temp);
+        host.land_next();
+        land(&temp, &mut domain, &mut model, &mut recovery, &mut names);
+
+        let task = saved(&temp, ids[0]);
+        assert!(
+            task.dispatch.is_none(),
+            "captured invalid [dispatch] must refuse rather than launching from mixed revisions"
+        );
+        assert!(
+            model
+                .message()
+                .is_some_and(|msg| msg.contains("pull_request")),
+            "unexpected status message: {:?}",
+            model.message()
+        );
+    }
+
+    // 2. Marked bulk board dispatch (`src/app/dispatch_flow/bulk.rs`).
+    {
+        let (temp, mut domain, mut model, ids) = two_marked("bulk-invalid-repair");
+        write_invalid(&temp);
+        let mut host = deferred(&temp);
+        let mut recovery = SaveRecovery::new();
+        let mut names = Vec::new();
+        step(
+            &temp,
+            &mut domain,
+            &mut model,
+            BoardIntent::PrimaryVerb,
+            &mut recovery,
+            &mut host,
+            &mut names,
+        );
+        let (checks, _) = host.checks.take().expect("git checks started");
+        checks.finish(
+            [(std::path::PathBuf::from(PROJECT), true)]
+                .into_iter()
+                .collect(),
+        );
+        super::board_background_step(
+            &temp.store,
+            &mut domain,
+            &mut model,
+            &mut recovery,
+            HostKind::Herdr,
+            &mut host,
+            &mut |_| {},
+        )
+        .expect("background step");
+        step(
+            &temp,
+            &mut domain,
+            &mut model,
+            BoardIntent::ConfirmDispatch,
+            &mut recovery,
+            &mut host,
+            &mut names,
+        );
+        assert!(host.batch.is_some(), "bulk launches should be deferred");
+        repair_to_project_off(&temp);
+        host.land_next();
+        host.land_next();
+        land(&temp, &mut domain, &mut model, &mut recovery, &mut names);
+
+        for id in ids {
+            let task = saved(&temp, id);
+            assert!(
+                task.dispatch.is_none(),
+                "bulk launch must refuse with captured agent-config error"
+            );
+        }
+        assert!(
+            model
+                .message()
+                .is_some_and(|msg| msg.contains("pull_request")),
+            "unexpected status message: {:?}",
+            model.message()
+        );
+    }
+}

@@ -620,7 +620,7 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
             assignee,
             profile,
             settings: profiles.project(project).cloned(),
-            dispatch_settings: Some(dispatch_settings),
+            dispatch_settings: Some(Ok(dispatch_settings)),
             project: project.clone(),
             again,
             on: LaunchOn::Here(kind.agent_host().ok_or(DispatchError::NoHost)?),

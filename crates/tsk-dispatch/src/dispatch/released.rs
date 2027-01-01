@@ -244,10 +244,8 @@ pub fn launch_released_with_host(
                 "an earlier record did not save: {error}"
             ))),
             None => config.clone().and_then(|(profiles, dispatch_settings)| {
-                let mut job = check_with_host(local, launch.id, &profiles, false, host_kind, host)?;
-                if let Some(dispatch_settings) = dispatch_settings {
-                    job = job.with_dispatch_settings(dispatch_settings);
-                }
+                let mut job = check_with_host(local, launch.id, &profiles, false, host_kind, host)?
+                    .with_dispatch_settings(dispatch_settings);
                 job.released = launch.turn();
                 let launched = launch_with_host(&job, None, host)?;
                 Ok((job, launched))
@@ -308,13 +306,15 @@ pub fn take_launches(state: &mut DomainState) -> Vec<ReleasedLaunch> {
 
 fn launch_config(
     state_dir: &Path,
-) -> Result<(AgentProfiles, Option<DispatchSettings>), DispatchError> {
+) -> Result<(AgentProfiles, Result<DispatchSettings, String>), DispatchError> {
     ensure_platform_supported()?;
     let document = ConfigDocument::read(state_dir);
     let profiles = document
         .agent_profiles()
         .map_err(|error| DispatchError::AgentConfig(error.to_string()))?;
-    let dispatch_settings = document.dispatch_settings().ok();
+    let dispatch_settings = document
+        .dispatch_settings()
+        .map_err(|error| error.to_string());
     Ok((profiles, dispatch_settings))
 }
 
@@ -391,11 +391,8 @@ pub fn begin_released_launches(
         let config = launch_config(state_dir);
         for launch in held {
             let checked = config.clone().and_then(|(profiles, dispatch_settings)| {
-                let mut job = check_task(state, launch.id, &profiles, host_kind)?;
-                if let Some(dispatch_settings) = dispatch_settings {
-                    job = job.with_dispatch_settings(dispatch_settings);
-                }
-                Ok(job)
+                Ok(check_task(state, launch.id, &profiles, host_kind)?
+                    .with_dispatch_settings(dispatch_settings))
             });
             match checked {
                 Ok(mut job) => {

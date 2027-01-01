@@ -200,13 +200,14 @@ pub(in crate::app) fn run_board_dispatch(
             return;
         }
     };
-    let dispatch_settings = document.dispatch_settings().ok();
+    let dispatch_settings = document
+        .dispatch_settings()
+        .map_err(|error| error.to_string());
     let previous = domain
         .get(target)
         .map(|task| task.status)
         .filter(|status| *status != HumanStatus::Started);
-    let mut eligible = match dispatch::check_task_again(domain, target, &profiles, again, host_kind)
-    {
+    let eligible = match dispatch::check_task_again(domain, target, &profiles, again, host_kind) {
         Ok(eligible) => eligible,
         Err(DispatchError::NoAssignee) => {
             model.set_message(dispatch::BOARD_NO_ASSIGNEE);
@@ -245,9 +246,7 @@ pub(in crate::app) fn run_board_dispatch(
             return;
         }
     };
-    if let Some(dispatch_settings) = dispatch_settings {
-        eligible = eligible.with_dispatch_settings(dispatch_settings);
-    }
+    let eligible = eligible.with_dispatch_settings(dispatch_settings);
     let single = crate::ui::board::SingleDispatch {
         identifier: format!("T{}", eligible.number),
         assignee: eligible.assignee.clone(),

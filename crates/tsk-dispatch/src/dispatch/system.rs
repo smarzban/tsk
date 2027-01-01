@@ -110,9 +110,9 @@ pub struct SystemDispatchHost {
     /// Works for a joined machine's board: the tasks are not in this machine's store, and tsk
     /// runs in no terminal.
     serving: bool,
-    /// Pinned `[dispatch]` settings for the current launch or preview, avoiding mid-launch
-    /// `config.toml` reloads across worktree resolution and creation.
-    pinned_dispatch: Option<DispatchSettings>,
+    /// Pinned `[dispatch]` result for the current launch or preview, avoiding mid-launch
+    /// `config.toml` reloads across worktree resolution, creation, and prompt rendering.
+    pinned_dispatch: Option<Result<DispatchSettings, String>>,
 }
 
 /// [`SystemDispatchHost::merged`].
@@ -368,12 +368,12 @@ impl DispatchHost for SystemDispatchHost {
 
     fn dispatch_settings(&self) -> Result<DispatchSettings, String> {
         match &self.pinned_dispatch {
-            Some(settings) => Ok(settings.clone()),
+            Some(settings) => settings.clone(),
             None => DispatchSettings::load(&self.state_dir).map_err(|error| error.to_string()),
         }
     }
 
-    fn pin_dispatch_settings(&mut self, settings: Option<DispatchSettings>) {
+    fn pin_dispatch_settings(&mut self, settings: Option<Result<DispatchSettings, String>>) {
         self.pinned_dispatch = settings;
     }
 

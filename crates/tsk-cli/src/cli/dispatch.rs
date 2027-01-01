@@ -52,9 +52,11 @@ pub fn show_prompt(
     let profiles = document
         .agent_profiles()
         .map_err(|error| DispatchError::AgentConfig(error.to_string()))?;
-    let dispatch_settings = document.dispatch_settings().ok();
+    let dispatch_settings = document
+        .dispatch_settings()
+        .map_err(|error| error.to_string());
     let (_, mut host) = system_host(Some(state_dir), context);
-    host.pin_dispatch_settings(dispatch_settings);
+    host.pin_dispatch_settings(Some(dispatch_settings));
     let preview = dispatch::preview_prompt(&state, id, &profiles, base_override, &mut host);
     host.pin_dispatch_settings(None);
     preview
@@ -108,11 +110,11 @@ pub fn run_with_host_base(
     let profiles = document
         .agent_profiles()
         .map_err(|error| DispatchError::AgentConfig(error.to_string()))?;
-    let dispatch_settings = document.dispatch_settings().ok();
-    let mut job = dispatch::check_with_host(&state, id, &profiles, again, host_kind, host)?;
-    if let Some(dispatch_settings) = dispatch_settings {
-        job = job.with_dispatch_settings(dispatch_settings);
-    }
+    let dispatch_settings = document
+        .dispatch_settings()
+        .map_err(|error| error.to_string());
+    let job = dispatch::check_with_host(&state, id, &profiles, again, host_kind, host)?
+        .with_dispatch_settings(dispatch_settings);
     dispatch::dispatch_and_save(&store, &mut state, job, base_override, host)
 }
 

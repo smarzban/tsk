@@ -35,9 +35,10 @@ pub struct EligibleDispatch {
     pub(super) project: PathBuf,
     /// The `[project."<path>"]` settings for `project`, if `config.toml` has them.
     pub(super) settings: Option<crate::agents::ProjectSettings>,
-    /// `[dispatch]` settings captured from the same `config.toml` read as `settings`, when
-    /// available, so a launch never mixes two revisions of the file across a confirmation pause.
-    pub(super) dispatch_settings: Option<DispatchSettings>,
+    /// `[dispatch]` result captured from the same `config.toml` read as `settings`, when
+    /// available, so a launch never mixes two revisions of the file across a confirmation pause
+    /// or a concurrent repair of an invalid `[dispatch]` table.
+    pub(super) dispatch_settings: Option<Result<DispatchSettings, String>>,
     pub(super) again: bool,
     pub(super) on: LaunchOn,
     /// Set when a joined machine's board asked for the launch.
@@ -70,8 +71,8 @@ pub(super) struct ReleasedTurn {
 }
 
 impl EligibleDispatch {
-    /// Attach `[dispatch]` settings read from the same `config.toml` snapshot as `settings`.
-    pub fn with_dispatch_settings(mut self, settings: DispatchSettings) -> Self {
+    /// Attach the `[dispatch]` result read from the same `config.toml` snapshot as `settings`.
+    pub fn with_dispatch_settings(mut self, settings: Result<DispatchSettings, String>) -> Self {
         self.dispatch_settings = Some(settings);
         self
     }

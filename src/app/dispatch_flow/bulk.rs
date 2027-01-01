@@ -302,7 +302,9 @@ pub(in crate::app) fn start_bulk_dispatch(
             return Ok(());
         }
     };
-    let dispatch_settings = document.dispatch_settings().ok();
+    let dispatch_settings = document
+        .dispatch_settings()
+        .map_err(|error| error.to_string());
     let total = prompt.launch.len();
     let (mut jobs, mut failed) = check_marked_dispatches(
         domain,
@@ -310,12 +312,10 @@ pub(in crate::app) fn start_bulk_dispatch(
         &profiles,
         host_kind,
     );
-    if let Some(dispatch_settings) = dispatch_settings {
-        for job in &mut jobs {
-            *job = job
-                .clone()
-                .with_dispatch_settings(dispatch_settings.clone());
-        }
+    for job in &mut jobs {
+        *job = job
+            .clone()
+            .with_dispatch_settings(dispatch_settings.clone());
     }
     // Nobody said yes to a launch on another machine than the one the card named.
     jobs.retain(|job| {

@@ -2795,3 +2795,70 @@ fn runner_refuses_invalid_pull_request_before_consuming_approval() {
         "{prompt}"
     );
 }
+
+/// A broken `[dispatch]` table in Home's local `config.toml` must never block dispatching a
+/// task to a remote runner: the runner uses its own `config.toml`.
+#[test]
+fn runner_dispatch_succeeds_when_homes_local_dispatch_table_is_invalid() {
+    let rig = Rig::new("pr-home-invalid-dispatch");
+    git_ok(
+        &rig.repo,
+        &["remote", "add", "origin", "https://example.com/a/app.git"],
+    );
+    // Home has an invalid `[dispatch]` table alongside a valid `[agent.implementer]`.
+    std::fs::write(
+        rig.store.path().join("config.toml"),
+        "[dispatch]\npull_request = \"never\"\n\
+         [agent.implementer]\ncommand = [\"/bin/sh\", \"-c\", \"true\"]\n",
+    )
+    .expect("home config");
+    // Runner has a valid `config.toml` with `pull_request = "off"`.
+    std::fs::write(
+        rig.runner().join("config.toml"),
+        format!(
+            "[runner]\nenabled = true\nconfirm = false\n[serve]\nallowed_roots = [\"{}\"]\n\
+             [dispatch]\npull_request = \"off\"\n\
+             [agent.implementer]\ncommand = [\"/bin/sh\", \"{}\"]\nenv = {{ OF = \"the runner\" }}\n",
+            rig.root.display(),
+            rig.root.join("agent").display(),
+        ),
+    )
+    .expect("runner config");
+
+    let document = crate::agents::ConfigDocument::read(rig.store.path());
+    let profiles = document.agent_profiles().expect("home profiles valid");
+    let home_dispatch_err = document
+        .dispatch_settings()
+        .map_err(|error| error.to_string());
+    assert!(home_dispatch_err.is_err());
+
+    let mut state = rig.state();
+    let mut host = rig.board();
+    let job = check_with_host(
+        &state,
+        rig.task,
+        &profiles,
+        false,
+        HostKind::Standalone,
+        &mut host,
+    )
+    .expect("remote task is eligible")
+    .with_dispatch_settings(home_dispatch_err);
+    let launched = launch_with_host(&job, None, &mut host)
+        .expect("broken local [dispatch] must not block remote runner dispatch");
+    crate::dispatch::commit_launch(&mut state, job, launched).expect("commit");
+    rig.store.save(&state).expect("save");
+    eventually("the runner hears that it is on record", || {
+        rig.noted().is_none()
+    });
+
+    let prompt = rig.at_home("prompt");
+    assert!(
+        prompt.contains("Do not push it or open a pull request"),
+        "{prompt}"
+    );
+    assert!(
+        !prompt.contains("Push and open a pull request into"),
+        "{prompt}"
+    );
+}

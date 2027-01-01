@@ -379,12 +379,13 @@ pub(super) fn launch_here(
     // snapshot on `host` for the whole launch so worktree resolution and creation stay on the
     // same `config.toml` revision as prompt rendering.
     let dispatch_settings = match &launch.eligible.dispatch_settings {
-        Some(dispatch_settings) => dispatch_settings.clone(),
+        Some(Ok(dispatch_settings)) => dispatch_settings.clone(),
+        Some(Err(reason)) => return Err(DispatchError::AgentConfig(reason.clone())),
         None => host
             .dispatch_settings()
             .map_err(DispatchError::AgentConfig)?,
     };
-    host.pin_dispatch_settings(Some(dispatch_settings.clone()));
+    host.pin_dispatch_settings(Some(Ok(dispatch_settings.clone())));
     let result = launch_here_with_settings(launch, dispatch_settings, host);
     host.pin_dispatch_settings(None);
     result
