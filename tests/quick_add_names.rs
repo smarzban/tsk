@@ -141,6 +141,25 @@ impl TempRepo {
         fixture.write_to(&root);
         Self { root }
     }
+
+    fn with_mixed_case(label: &str) -> Self {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        static BUILT: OnceLock<Fixture> = OnceLock::new();
+        let fixture = BUILT.get_or_init(|| {
+            Fixture::build(|root, git| {
+                git.run(root, &["init", "-q", "-b", "main"]);
+                git.run(root, &["commit", "-q", "--allow-empty", "-m", "first"]);
+                git.run(root, &["branch", "Release"]);
+            })
+        });
+        let root = std::env::temp_dir().join(format!(
+            "tsk-quick-add-mixed-{label}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fixture.write_to(&root);
+        Self { root }
+    }
 }
 
 impl Drop for TempRepo {
@@ -187,6 +206,52 @@ fn each_token_lists_the_names_the_board_knows() {
             "!d due day, 2026-11-30",
         ]
     );
+    // `!w` task-title search completes `T1` and saves the prerequisite cleanly (G-9).
+    let mut line = Line::open().typed("Fix !w login");
+    line.key(KeyCode::Tab);
+    assert_eq!(line.text(), "Fix !w T1 ");
+    let task = line.saved();
+    assert_eq!(task.title, "Fix");
+    assert_eq!(task.after, [1]);
+}
+
+#[test]
+fn person_shadowed_by_agent_profile_is_omitted_from_assignee_list() {
+    let mut line = Line::open();
+    line.key(KeyCode::Esc);
+    let id = line
+        .domain
+        .create(
+            "Assigned to person sam",
+            None,
+            TaskScope::Global,
+            ProvenanceOrigin::Manual,
+            None,
+        )
+        .expect("task");
+    line.domain
+        .assign(id, Some(Assignee::person("sam")))
+        .expect("assign person sam");
+    let profiles = ConfigDocument::parse(
+        "[agent.claude]\ncommand = [\"true\"]\n[agent.sam]\ncommand = [\"true\"]\n",
+    );
+    line.model
+        .set_agent_profiles(&profiles.agent_profiles().expect("profiles"));
+    line.model.sync_from_domain(&line.domain);
+    line.apply(BoardIntent::OpenCapture);
+
+    let line = line.typed("Fix !a sa");
+    let open = line.model.quick_add_completion().expect("list");
+    let pairs: Vec<(&str, &str)> = open
+        .rows
+        .iter()
+        .map(|row| (row.label.as_str(), row.detail.as_str()))
+        .collect();
+    assert_eq!(
+        pairs,
+        [("sam", "agent")],
+        "shadowed person sam must not duplicate agent sam"
+    );
 }
 
 #[test]
@@ -214,13 +279,23 @@ fn literal_prose_and_sign_words_stay_untouched_in_the_title() {
 }
 
 #[test]
-fn tab_picks_the_name_and_only_opens_the_details_without_a_list() {
+fn tab_picks_highlighted_row_after_arrows_and_only_expands_without_a_list() {
     let mut line = Line::open().typed("Fix !p atl");
     line.key(KeyCode::Tab);
     assert_eq!(line.text(), "Fix !p atlas ");
     assert_eq!(line.model.input_mode(), BoardInputMode::QuickAdd);
     line.key(KeyCode::Tab);
     assert_ne!(line.model.input_mode(), BoardInputMode::QuickAdd);
+
+    // Navigating with Down/Up and pressing Tab inserts the highlighted non-first row (G-8).
+    let mut line = Line::open().typed("Fix !a ");
+    line.key(KeyCode::Down);
+    line.key(KeyCode::Down);
+    line.key(KeyCode::Up);
+    assert_eq!(line.model.quick_add_completion().expect("list").selected, 1);
+    line.key(KeyCode::Tab);
+    assert_eq!(line.text(), "Fix !a codex ");
+    assert_eq!(line.saved().agent_assignee(), Some("codex"));
 
     // A token from the `!` list opens the list of its names.
     let mut line = Line::open().typed("Fix !");
@@ -254,20 +329,34 @@ fn enter_and_shift_enter_always_save_as_typed_even_after_moving_in_the_list() {
 
 #[test]
 fn esc_closes_the_list_first_and_erasing_re_enables_completion() {
-    let mut line = Line::open().typed("Fix !a c");
+    // Dismissing on an initially-empty query: Tab immediately expands to full draft (G-8).
+    let mut line = Line::open().typed("Fix !a ");
     line.key(KeyCode::Esc);
     assert!(line.labels().is_empty() && line.model.quick_add_open());
-    // While typing on the same dismissed word, the list stays closed and Tab expands.
-    line.key(KeyCode::Char('l'));
+    line.key(KeyCode::Tab);
+    assert_ne!(
+        line.model.input_mode(),
+        BoardInputMode::QuickAdd,
+        "Tab after Esc dismissal must expand to the full draft"
+    );
+
+    // Dismissing on an initially-empty query, typing `cl`, then backspacing to empty clears the
+    // dismissal so typing `cl` again reopens the list (G-2).
+    let mut line = Line::open().typed("Fix !a ");
+    line.key(KeyCode::Esc);
     assert!(line.labels().is_empty());
-    // Erasing the dismissed word back to empty clears the dismissal so retyping opens the list.
+    line.key(KeyCode::Char('c'));
+    line.key(KeyCode::Char('l'));
+    assert!(line.labels().is_empty(), "stays closed while growing");
     line.key(KeyCode::Backspace);
     line.key(KeyCode::Backspace);
     assert_eq!(line.labels(), ["claude", "codex", "you", "dana"]);
     line.key(KeyCode::Char('c'));
-    assert_eq!(line.labels(), ["claude", "codex"]);
+    line.key(KeyCode::Char('l'));
+    assert_eq!(line.labels(), ["claude"]);
 
-    // Second Esc discards quick-add.
+    // Dismissing on a non-empty word: Tab expands, and second Esc discards quick-add.
+    let mut line = Line::open().typed("Fix !a c");
     line.key(KeyCode::Esc);
     assert!(line.model.quick_add_open());
     line.key(KeyCode::Esc);
@@ -301,8 +390,16 @@ fn neutral_and_remote_projects_never_insert_raw_keys_or_uuids() {
     let neutral_one = neutral_project_key(Uuid::from_u128(0xcafe_babe));
     let vps = EnvId::parse("vps-1").expect("env");
     line.domain.register_environment(&vps, "vps").expect("env");
-    let remote = remote_project_key(&vps, "/srv/unique-remote").expect("remote key");
-    for path in [&neutral_multi, &neutral_one, &remote] {
+    let remote_unique = remote_project_key(&vps, "/srv/unique-remote").expect("remote key");
+    let remote_ambig = remote_project_key(&vps, "/srv/shared-name").expect("remote ambig");
+    let local_ambig = "/repos/shared-name".to_string();
+    for path in [
+        &neutral_multi,
+        &neutral_one,
+        &remote_unique,
+        &remote_ambig,
+        &local_ambig,
+    ] {
         line.domain
             .create(
                 "Seed",
@@ -319,6 +416,9 @@ fn neutral_and_remote_projects_never_insert_raw_keys_or_uuids() {
     line.domain
         .set_project_title(&neutral_one, "Orbit")
         .expect("title");
+    line.domain
+        .set_project_title(&remote_ambig, "Shared Remote")
+        .expect("title");
     line.model.sync_from_domain(&line.domain);
     line.apply(BoardIntent::OpenCapture);
 
@@ -330,15 +430,64 @@ fn neutral_and_remote_projects_never_insert_raw_keys_or_uuids() {
         !labels.contains(&"Two Words"),
         "multi-word neutral key must not offer raw UUID: {labels:?}"
     );
+    assert!(
+        !labels.contains(&"Shared Remote"),
+        "ambiguous multi-word remote project must not fall back to raw tsk-env:// key: {labels:?}"
+    );
     let open = all.model.quick_add_completion().expect("list");
     for row in &open.rows {
         assert!(
             !row.label.contains("tsk-proj://")
                 && !row.detail.contains("tsk-proj://")
+                && !row.label.contains("tsk-env://")
+                && !row.detail.contains("tsk-env://")
                 && !row.detail.contains("00000000-"),
-            "raw neutral key leaked: {row:?}"
+            "raw key leaked: {row:?}"
         );
     }
+
+    // Complete Orbit and unique-remote with Tab and save to verify the exact scopes (G-7).
+    let mut orbit = all;
+    orbit.key(KeyCode::Esc);
+    orbit.key(KeyCode::Esc);
+    orbit.apply(BoardIntent::OpenCapture);
+    let mut orbit = orbit.typed("Ship !p Orb");
+    orbit.key(KeyCode::Tab);
+    assert_eq!(orbit.text(), "Ship !p Orbit ");
+    let saved_orbit = orbit.saved();
+    assert_eq!(
+        saved_orbit.scope,
+        TaskScope::Project {
+            path: neutral_one.clone()
+        }
+    );
+
+    let mut line2 = Line::open();
+    line2.key(KeyCode::Esc);
+    line2.domain.register_environment(&vps, "vps").expect("env");
+    line2
+        .domain
+        .create(
+            "Seed",
+            None,
+            TaskScope::Project {
+                path: remote_unique.clone(),
+            },
+            ProvenanceOrigin::Manual,
+            None,
+        )
+        .expect("task");
+    line2.model.sync_from_domain(&line2.domain);
+    line2.apply(BoardIntent::OpenCapture);
+    let mut rem = line2.typed("Ship !p unique-r");
+    rem.key(KeyCode::Tab);
+    assert_eq!(rem.text(), "Ship !p unique-remote ");
+    assert_eq!(
+        rem.saved().scope,
+        TaskScope::Project {
+            path: remote_unique
+        }
+    );
 }
 
 #[test]
@@ -439,14 +588,16 @@ fn active_scope_from_project_token_ranks_threads_and_after_tasks_first() {
 }
 
 #[test]
-fn sync_from_domain_refreshes_open_list_without_a_keystroke_and_keeps_selection() {
+fn sync_from_domain_refreshes_open_list_destination_and_keeps_selection_across_shifts() {
+    // 1) Highlight `dana` (index 3), insert `adam` BEFORE it: index shifts to 4 while highlight
+    // stays on `dana`, and Tab inserts `dana` (G-11).
     let mut line = Line::open().typed("Fix !a ");
-    // Select `codex` (index 1).
-    line.key(KeyCode::Down);
-    assert_eq!(line.labels()[1], "codex");
-    assert_eq!(line.model.quick_add_completion().expect("list").selected, 1);
+    for _ in 0..3 {
+        line.key(KeyCode::Down);
+    }
+    assert_eq!(line.labels()[3], "dana");
+    assert_eq!(line.model.quick_add_completion().expect("list").selected, 3);
 
-    // A new person arrives on the board while the list is open.
     let id = line
         .domain
         .create(
@@ -458,14 +609,98 @@ fn sync_from_domain_refreshes_open_list_without_a_keystroke_and_keeps_selection(
         )
         .expect("task");
     line.domain
-        .assign(id, Some(Assignee::person("zara")))
-        .expect("assign");
+        .assign(id, Some(Assignee::person("adam")))
+        .expect("assign adam");
     line.model.sync_from_domain(&line.domain);
 
-    // Without any keystroke, `zara` is in the open list and `codex` stays highlighted.
-    assert!(line.labels().contains(&"zara"), "{:?}", line.labels());
     let open = line.model.quick_add_completion().expect("list");
-    assert_eq!(open.rows[open.selected].label, "codex");
+    assert_eq!(
+        open.selected, 4,
+        "selected index must follow dana past adam"
+    );
+    assert_eq!(open.rows[open.selected].label, "dana");
+    line.key(KeyCode::Tab);
+    assert_eq!(line.text(), "Fix !a dana ");
+
+    // 2) Typing `!p newproj` before `newproj` exists updates destination on sync without a key (G-12).
+    let mut line2 = Line::open().typed("Fix !p newproj");
+    assert!(line2.screen(80, 24).join("\n").contains("add to desk"));
+    line2
+        .domain
+        .create(
+            "Seed newproj",
+            None,
+            TaskScope::Project {
+                path: "/repos/newproj".into(),
+            },
+            ProvenanceOrigin::Manual,
+            None,
+        )
+        .expect("task");
+    line2.model.sync_from_domain(&line2.domain);
+    assert!(
+        line2.screen(80, 24).join("\n").contains("add to newproj"),
+        "destination must refresh on sync_from_domain without another keystroke"
+    );
+
+    // 3) Highlighted pending `L-…` task stays selected after Home numbers it `T3` and a newer
+    // `T4` arrives above it in the same scope (G-16).
+    let mut line3 = Line::open();
+    line3.key(KeyCode::Esc);
+    let pending_id = line3
+        .domain
+        .create(
+            "Pending work",
+            None,
+            TaskScope::Global,
+            ProvenanceOrigin::Manual,
+            None,
+        )
+        .expect("pending task");
+    let handle = line3.domain.handle_of(pending_id);
+    line3
+        .domain
+        .set_handles(std::collections::BTreeMap::from([(handle, pending_id)]));
+    line3.model.sync_from_domain(&line3.domain);
+    line3.apply(BoardIntent::OpenCapture);
+    let mut line3 = line3.typed("Follow !w ");
+    let pending_pos = line3
+        .labels()
+        .iter()
+        .position(|label| label.contains("Pending work"))
+        .expect("pending row");
+    assert!(
+        line3.labels()[pending_pos].starts_with("L-"),
+        "expected unnumbered L- handle before numbering: {:?}",
+        line3.labels()[pending_pos]
+    );
+    for _ in 0..pending_pos {
+        line3.key(KeyCode::Down);
+    }
+    // Home numbers the pending task as T3, then a newer T4 arrives in Global scope (sorting ahead).
+    line3.domain.assign_numbers_for_persistence();
+    line3
+        .domain
+        .create(
+            "Newer task",
+            None,
+            TaskScope::Global,
+            ProvenanceOrigin::Manual,
+            None,
+        )
+        .expect("newer task");
+    line3.domain.assign_numbers_for_persistence();
+    line3.model.sync_from_domain(&line3.domain);
+
+    let open = line3.model.quick_add_completion().expect("list");
+    assert_eq!(
+        open.rows[open.selected].label, "T3 Pending work",
+        "highlight must stay on the same task after numbering and T4 arrival"
+    );
+    assert_eq!(open.rows[0].label, "T4 Newer task", "T4 sorted ahead of T3");
+    assert_eq!(open.selected, 1, "selected index shifted to follow T3");
+    line3.key(KeyCode::Tab);
+    assert_eq!(line3.text(), "Follow !w T3 ");
 }
 
 #[test]
@@ -510,15 +745,17 @@ fn the_list_sits_right_above_its_word_and_fits_every_size() {
 }
 
 #[test]
-fn long_suggestions_wrap_instead_of_truncating_and_wrapped_titles_keep_destination() {
+fn long_suggestions_wrap_expand_scroll_and_wrap_details_cleanly() {
     let mut line = Line::open();
     line.key(KeyCode::Esc);
-    let tail_marker = "TAILMARKER99";
-    let long_title =
-        format!("Refactor authentication middleware across every gateway and verify {tail_marker}");
+    let tail_44x30 = "TALL_TAIL_44X30";
+    let tall_title = format!(
+        "{} {tail_44x30}",
+        "Refactor authentication middleware across every gateway and verify".repeat(5)
+    );
     line.domain
         .create(
-            &long_title,
+            &tall_title,
             None,
             TaskScope::Global,
             ProvenanceOrigin::Manual,
@@ -529,27 +766,139 @@ fn long_suggestions_wrap_instead_of_truncating_and_wrapped_titles_keep_destinati
     line.model.sync_from_domain(&line.domain);
     line.apply(BoardIntent::OpenCapture);
 
-    // Narrow width forces wrapping: the full tail marker must paint without truncation.
+    // 1) At 44x30, a 10+ line suggestion expands past 8 rows so its tail renders unclipped (G-18).
     let line = line.typed("Fix !w ");
-    let rows = line.screen(44, 24);
-    let joined = rows.join("\n");
+    let rows_30 = line.screen(44, 30);
+    let joined_30 = rows_30.join("\n");
     assert!(
-        joined.contains(tail_marker),
-        "long suggestion must wrap rather than truncate:\n{joined}"
+        joined_30.contains(tail_44x30),
+        "tall suggestion at 44x30 must expand and paint its tail unclipped:\n{joined_30}"
     );
-    // Every wrapped screen row of suggestion 0 is clickable.
-    let hits = board_hit_map(Rect::new(0, 0, 44, 24), &line.model);
-    let sug0_hits: Vec<_> = hits
+    let hits_30 = board_hit_map(Rect::new(0, 0, 44, 30), &line.model);
+    let sug0_hits: Vec<_> = hits_30
         .regions
         .iter()
         .filter(|hit| hit.target == QueueHitTarget::QuickAddSuggestion(0))
         .collect();
     assert!(
-        sug0_hits.len() >= 2,
-        "wrapped suggestion must register hits on every wrapped row: {sug0_hits:?}"
+        sug0_hits.len() > 8,
+        "expanded tall suggestion must register hits on >8 wrapped rows: {}",
+        sug0_hits.len()
     );
 
-    // A wrapped quick-add title still keeps its `add to ...` destination row visible.
+    // 2) At 40x10 (tight height), Down scrolls vertically within the tall suggestion until its
+    // tail marker appears, Up scrolls back, and clicking any painted line still picks it (G-18).
+    let mut line_tiny = line;
+    let first_tiny = line_tiny.screen(40, 10).join("\n");
+    assert!(!first_tiny.contains(tail_44x30), "tail starts below fold");
+    assert!(
+        line_tiny
+            .model
+            .quick_add_completion()
+            .expect("list")
+            .max_line_offset
+            .get()
+            > 0
+    );
+    let mut saw_tail = false;
+    for _ in 0..20 {
+        line_tiny.key(KeyCode::Down);
+        let screen = line_tiny.screen(40, 10).join("\n");
+        if screen.contains(tail_44x30) {
+            saw_tail = true;
+            // Bottom border shows the slice indicator.
+            assert!(screen.contains('/'), "{screen}");
+            break;
+        }
+    }
+    assert!(
+        saw_tail,
+        "Down must scroll through the tail of a tall row at 40x10"
+    );
+    // Click any painted line of the scrolled tall row to accept it.
+    let area_tiny = Rect::new(0, 0, 40, 10);
+    let hits_tiny = board_hit_map(area_tiny, &line_tiny.model);
+    let tall_hit = hits_tiny
+        .regions
+        .iter()
+        .find(|hit| hit.target == QueueHitTarget::QuickAddSuggestion(0))
+        .expect("tall row hit")
+        .area;
+    assert_eq!(
+        map_board_mouse(
+            &line_tiny.model,
+            &hits_tiny,
+            left_click(tall_hit.x + 2, tall_hit.y)
+        ),
+        Some(BoardIntent::QuickAddCompleteAt(0))
+    );
+    line_tiny.key(KeyCode::Up);
+    assert!(
+        line_tiny
+            .model
+            .quick_add_completion()
+            .expect("list")
+            .line_offset
+            < 20
+    );
+
+    // 3) Wrapped detail continuation line on narrow width is fully visible and clickable (G-14).
+    let mut line_detail = Line::open();
+    line_detail.key(KeyCode::Esc);
+    let detail_tail = "deep_folder_tail_88";
+    let long_a = format!("/very/long/workspace/path/one/{detail_tail}/shared");
+    let long_b = "/very/long/workspace/path/two/shared".to_string();
+    for path in [&long_a, &long_b] {
+        line_detail
+            .domain
+            .create(
+                "Seed",
+                None,
+                TaskScope::Project { path: path.clone() },
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("task");
+    }
+    line_detail
+        .domain
+        .set_project_title(&long_a, "Long Display Project Title")
+        .expect("title");
+    line_detail.model.sync_from_domain(&line_detail.domain);
+    line_detail.apply(BoardIntent::OpenCapture);
+    let mut line_detail = line_detail.typed("Fix !p Long");
+    let detail_rows_text = line_detail.screen(40, 24);
+    let popup_inner: String = detail_rows_text
+        .iter()
+        .filter(|row| row.starts_with('│'))
+        .map(|row| row.trim_matches(['│', ' ']))
+        .collect();
+    assert!(
+        popup_inner.contains(&long_a),
+        "wrapped detail must show full fallback path without truncation:\n{}",
+        detail_rows_text.join("\n")
+    );
+    let hits_detail = board_hit_map(Rect::new(0, 0, 40, 24), &line_detail.model);
+    let detail_rows: Vec<_> = hits_detail
+        .regions
+        .iter()
+        .filter(|hit| hit.target == QueueHitTarget::QuickAddSuggestion(0))
+        .collect();
+    assert!(
+        detail_rows.len() >= 2,
+        "detail wrapped onto continuation row"
+    );
+    let last_row = detail_rows.last().expect("continuation").area;
+    let intent = map_board_mouse(
+        &line_detail.model,
+        &hits_detail,
+        left_click(last_row.x + 2, last_row.y),
+    )
+    .expect("click on detail continuation");
+    line_detail.apply(intent);
+    assert_eq!(line_detail.text(), format!("Fix !p {long_a} "));
+
+    // 4) A wrapped quick-add title still keeps its `add to ...` destination row visible.
     let long_input = "word ".repeat(22);
     let wrapped = Line::open().typed(&format!("{long_input}!p atlas !a c"));
     let rows = wrapped.screen(60, 24);
@@ -652,18 +1001,69 @@ fn a_click_on_a_name_picks_it_and_every_footer_verb_hit_has_an_intent() {
 }
 
 #[test]
-fn branches_of_the_named_project_complete_from_disk_cache() {
-    let repo = TempRepo::new("branches");
+fn branches_complete_case_sensitively_refresh_on_sync_and_recover_from_failed_reads() {
+    // 1) Mixed-case branch `Release`: `!b release` stays open and Tab inserts `Release` (G-3).
+    let mixed = TempRepo::with_mixed_case("case");
+    let typed = format!("Fix !p {} !b release", mixed.root.display());
+    let mut line = Line::open().typed(&typed);
+    assert_eq!(
+        line.labels(),
+        ["Release"],
+        "case mismatch must keep list open so Tab fixes branch case"
+    );
+    line.key(KeyCode::Tab);
+    assert_eq!(
+        line.text(),
+        format!("Fix !p {} !b Release ", mixed.root.display())
+    );
+    assert_eq!(line.saved().base.as_deref(), Some("Release"));
+
+    // Exact case closes the list so Tab opens details.
+    let exact = format!("Fix !p {} !b Release", mixed.root.display());
+    assert!(Line::open().typed(&exact).labels().is_empty());
+
+    // 2) Creating/deleting a local branch refreshes the open `!b ` list on sync_from_domain (G-4).
+    let repo = TempRepo::new("sync-refresh");
     let typed = format!("Fix !p {} !b ", repo.root.display());
     let mut line = Line::open().typed(&typed);
     assert_eq!(line.labels(), ["main", "release"]);
-    line = line.typed("rel");
-    line.key(KeyCode::Tab);
-    let task = line.saved();
+    let head = std::fs::read_to_string(repo.root.join(".git/refs/heads/main")).expect("main ref");
+    std::fs::write(repo.root.join(".git/refs/heads/hotfix"), &head).expect("create hotfix");
+    std::fs::remove_file(repo.root.join(".git/refs/heads/release")).expect("delete release");
+    line.model.sync_from_domain(&line.domain);
     assert_eq!(
-        (task.title.as_str(), task.base.as_deref()),
-        ("Fix", Some("release"))
+        line.labels(),
+        ["hotfix", "main"],
+        "local branch cache must refresh on sync_from_domain"
     );
+
+    // 3) A transient Git failure (broken `.git` dir) does not poison the cache once Git answers (G-17).
+    static FAIL_SEQ: AtomicU64 = AtomicU64::new(0);
+    let broken = std::env::temp_dir().join(format!(
+        "tsk-quick-add-broken-git-{}-{}",
+        std::process::id(),
+        FAIL_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(broken.join(".git")).expect("broken .git dir");
+    let mut line = Line::open().typed(&format!("Fix !p {} !b ", broken.display()));
+    assert!(line.labels().is_empty(), "broken git returns empty");
+    // Now turn it into a valid repo without syncing or closing quick-add, and type `m`.
+    std::fs::remove_dir_all(&broken).expect("remove broken");
+    let valid = TempRepo::new("recover-source");
+    // Copy valid fixture directly into `broken`.
+    let copy_fixture = Fixture::build(|root, git| {
+        git.run(root, &["init", "-q", "-b", "main"]);
+        git.run(root, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    });
+    copy_fixture.write_to(&broken);
+    drop(valid);
+    line = line.typed("m");
+    assert_eq!(
+        line.labels(),
+        ["main"],
+        "failed git read must not negative-cache empty branches for the rest of the draft"
+    );
+    let _ = std::fs::remove_dir_all(&broken);
 }
 
 #[test]
@@ -751,11 +1151,13 @@ fn a_refused_save_says_why_under_the_open_list() {
 }
 
 /// An emoji with a variation selector is wider as a whole than its characters are one by one.
+/// Assert both full tail visibility and exact right-border alignment at every width (G-19).
 #[test]
 fn a_long_title_with_emoji_wraps_cleanly_at_every_width() {
     let mut line = Line::open();
     line.key(KeyCode::Esc);
-    let title = "⚠️ ⚠️ careful ⚠️ with this ⚠️ long title ⚠️ ".repeat(2);
+    let tail = "EMOJI_TAIL_END";
+    let title = format!("⚠️ ⚠️ careful ⚠️ with this ⚠️ long title ⚠️ {tail}");
     line.domain
         .create(
             &title,
@@ -770,12 +1172,45 @@ fn a_long_title_with_emoji_wraps_cleanly_at_every_width() {
     line.apply(BoardIntent::OpenCapture);
     let line = line.typed("Fix !w ");
     for width in 40..120 {
-        let rows = line.screen(width, 24);
+        let mut terminal = Terminal::new(TestBackend::new(width, 24)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                draw_board(frame, &line.model);
+            })
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> = (0..24)
+            .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
         let joined = rows.join("\n");
         assert!(
-            joined.contains("▸ T3") && joined.contains("careful"),
-            "width {width}: emoji suggestion must render cleanly:\n{joined}"
+            joined.contains("▸ T3") && joined.contains("careful") && joined.contains(tail),
+            "width {width}: emoji suggestion must paint tail without truncation:\n{joined}"
         );
+        // Every row of the popup box (`┌`, `│`, `└`) must align its right border at the exact
+        // same column in the terminal buffer.
+        let top_y = (0..24)
+            .find(|&y| (0..width).any(|x| buffer[(x, y)].symbol() == "┌"))
+            .expect("top border");
+        let bot_y = (top_y..24)
+            .find(|&y| (0..width).any(|x| buffer[(x, y)].symbol() == "└"))
+            .expect("bottom border");
+        let right_col = (0..width)
+            .rev()
+            .find(|&x| buffer[(x, top_y)].symbol() == "┐")
+            .expect("top-right corner");
+        assert_eq!(
+            buffer[(right_col, bot_y)].symbol(),
+            "┘",
+            "width {width}: bottom-right corner misaligned:\n{joined}"
+        );
+        for y in (top_y + 1)..bot_y {
+            assert_eq!(
+                buffer[(right_col, y)].symbol(),
+                "│",
+                "width {width} row {y}: right border misaligned:\n{joined}"
+            );
+        }
     }
 }
 

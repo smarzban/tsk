@@ -552,6 +552,7 @@ impl BoardModel {
         self.snapshot = Arc::new(BoardSnapshot::from_domain(state));
         if let Some(quick_add) = self.quick_add.as_mut() {
             quick_add.names.known.take();
+            quick_add.names.branches.borrow_mut().clear();
         }
         self.drop_stale_view();
         self.hidden_assignees = state.hidden_assignees().clone();

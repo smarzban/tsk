@@ -1,10 +1,12 @@
 //! Names for the quick-add line: the list that opens while a title token (`!p`, `!t`, `!a`,
 //! `!b`, `!w`, `!e`, or a lone `!`) is typed.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
+
+use uuid::Uuid;
 
 use crate::capture::QuickAddTokens;
 use crate::domain::{DomainState, EnvId, HumanStatus, TaskScope};
@@ -48,8 +50,11 @@ impl NameKind {
 pub struct Suggestion {
     /// The one word that goes into the line.
     word: String,
-    /// Another word that means the same: a titled project's folder, a task's bare number.
+    /// Another word that means the same: a titled project's folder, a task's bare number,
+    /// or an environment's id.
     also: Option<String>,
+    /// Stable task identity for `!w` suggestions so sync preserves selection across numbering.
+    task_id: Option<Uuid>,
     pub label: String,
     /// Dim text beside the label.
     pub detail: String,
@@ -69,6 +74,7 @@ impl Suggestion {
             lower: vec![word.to_lowercase(), label.to_lowercase()],
             width: display_width(&label) + gap + display_width(&detail),
             also: None,
+            task_id: None,
             word,
             label,
             detail,
@@ -82,6 +88,11 @@ impl Suggestion {
     fn also(mut self, word: Option<String>) -> Self {
         self.lower.extend(word.as_deref().map(str::to_lowercase));
         self.also = word;
+        self
+    }
+
+    fn for_task(mut self, id: Uuid) -> Self {
+        self.task_id = Some(id);
         self
     }
 
@@ -118,6 +129,10 @@ pub struct Completion {
     from_board: bool,
     pub rows: Vec<Rc<Suggestion>>,
     pub selected: usize,
+    /// Vertical line scroll inside a selected suggestion taller than the popup's available rows.
+    pub line_offset: usize,
+    /// Largest valid `line_offset` recorded by the last paint (`0` when the selected row fits).
+    pub max_line_offset: Cell<usize>,
 }
 
 /// Where a base branch is looked up.
@@ -138,7 +153,7 @@ pub(in crate::ui::board) struct NameState {
     closed: Option<ClosedAt>,
     /// Names are read once until the board or active scope changes; local branches once per place.
     pub(super) known: RefCell<BTreeMap<NameKind, Suggestions>>,
-    branches: RefCell<Vec<(Place, Suggestions)>>,
+    pub(super) branches: RefCell<Vec<(Place, Suggestions)>>,
 }
 
 /// The word that ends at the cursor: where it starts, itself, and the word before it.
@@ -211,20 +226,33 @@ impl BoardModel {
         let previous_open = preserve_selection
             .then(|| {
                 let open = quick_add.names.open.as_ref()?;
-                let word = open.rows.get(open.selected)?.word.clone();
-                Some((open.start, open.from_board, word, open.selected))
+                let row = open.rows.get(open.selected)?;
+                Some((
+                    open.start,
+                    open.from_board,
+                    row.task_id,
+                    row.word.clone(),
+                    open.selected,
+                    open.line_offset,
+                ))
             })
             .flatten();
 
         let at_cursor = word_at_cursor(&quick_add.title);
-        if let Some(closed) = quick_add.names.closed.as_ref() {
-            let keep = matches!(
-                &at_cursor,
+        if let Some(closed) = quick_add.names.closed.as_mut() {
+            let keep = match &at_cursor {
                 Some((start, word, before))
-                    if *start == closed.start
-                        && *before == closed.before
-                        && (!closed.was_non_empty || !word.is_empty())
-            );
+                    if *start == closed.start && *before == closed.before =>
+                {
+                    if !word.is_empty() {
+                        closed.was_non_empty = true;
+                        true
+                    } else {
+                        !closed.was_non_empty
+                    }
+                }
+                _ => false,
+            };
             if !keep {
                 quick_add.names.closed = None;
             }
@@ -247,15 +275,22 @@ impl BoardModel {
             }
         }
         let mut open = self.completion_at_cursor(domain);
-        if let (Some(open), Some((prev_start, prev_board, prev_word, prev_selected))) =
-            (open.as_mut(), previous_open)
+        if let (
+            Some(open),
+            Some((prev_start, prev_board, prev_task_id, prev_word, prev_selected, prev_offset)),
+        ) = (open.as_mut(), previous_open)
         {
             if open.start == prev_start && open.from_board == prev_board {
-                open.selected = open
-                    .rows
-                    .iter()
-                    .position(|row| row.word == prev_word)
-                    .unwrap_or_else(|| prev_selected.min(open.rows.len().saturating_sub(1)));
+                let matched = prev_task_id
+                    .and_then(|id| open.rows.iter().position(|row| row.task_id == Some(id)))
+                    .or_else(|| open.rows.iter().position(|row| row.word == prev_word));
+                if let Some(at) = matched {
+                    open.selected = at;
+                    open.line_offset = prev_offset;
+                } else {
+                    open.selected = prev_selected.min(open.rows.len().saturating_sub(1));
+                    open.line_offset = 0;
+                }
             }
         }
         if let Some(quick_add) = self.quick_add.as_mut() {
@@ -281,6 +316,8 @@ impl BoardModel {
                 from_board,
                 rows,
                 selected: 0,
+                line_offset: 0,
+                max_line_offset: Cell::new(0),
             })
         };
         if word == "!" {
@@ -300,7 +337,12 @@ impl BoardModel {
         ranked.sort_by_key(|(rank, _)| *rank);
         let rows: Vec<Rc<Suggestion>> = ranked.into_iter().map(|(_, row)| row.clone()).collect();
         // `!p atlas` needs nothing more: `Tab` opens the details again.
-        if rows.first().is_some_and(|row| row.is(&query)) {
+        // Git branch names are case-sensitive, so `!b release` stays open when only `Release` exists.
+        let exact = match kind {
+            NameKind::Base => rows.iter().any(|row| row.word == word),
+            _ => rows.first().is_some_and(|row| row.is(&query)),
+        };
+        if exact {
             return None;
         }
         list(true, rows)
@@ -332,18 +374,39 @@ impl BoardModel {
             NameKind::Thread => self.thread_rows(scope),
             NameKind::Assignee => self.assignee_rows(),
             NameKind::After => self.after_rows(scope),
-            NameKind::Environment | NameKind::Base => domain
-                .environments()
-                .keys()
-                .map(|env| domain.environment_name(env))
-                .filter(|name| valid_token_word(name))
-                .map(Suggestion::named)
-                .collect(),
+            NameKind::Environment | NameKind::Base => self.environment_rows(domain),
         };
         let rows: Suggestions = Rc::new(rows.into_iter().map(Rc::new).collect());
         let mut known = quick_add.names.known.borrow_mut();
         known.insert(kind, rows.clone());
         Some(rows)
+    }
+
+    /// Joined environments; when multiple share a display name, insert the unique id instead.
+    fn environment_rows(&self, domain: &DomainState) -> Vec<Suggestion> {
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for env in domain.environments().keys() {
+            let name = domain.environment_name(env);
+            *counts.entry(name.to_ascii_lowercase()).or_default() += 1;
+        }
+        domain
+            .environments()
+            .keys()
+            .filter_map(|env| {
+                let name = domain.environment_name(env);
+                let id = env.as_str();
+                let unique = counts.get(&name.to_ascii_lowercase()) == Some(&1);
+                if unique && valid_token_word(name) {
+                    let also = (id != name && valid_token_word(id)).then(|| id.to_string());
+                    Some(Suggestion::named(name).also(also))
+                } else if valid_token_word(id) {
+                    let detail = if id == name { "" } else { id };
+                    Some(Suggestion::new(id, name, detail))
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     /// The branches already on disk where the line's task will run, or already cached from
@@ -359,10 +422,22 @@ impl BoardModel {
                 if let Some((_, rows)) = read.iter().find(|(known, _)| *known == place) {
                     return rows.clone();
                 }
-                let branches = crate::git_base::list_cached_branches(&project).unwrap_or_default();
-                let rows = branch_suggestions(&branches);
-                read.push((place, rows.clone()));
-                rows
+                match crate::git_base::list_cached_branches(&project) {
+                    Ok(branches) => {
+                        let rows = branch_suggestions(&branches);
+                        read.push((place, rows.clone()));
+                        rows
+                    }
+                    Err(_) => {
+                        // Cache empty only for plain non-git folders; a transient Git failure
+                        // must not poison the rest of the quick-add session.
+                        let empty = Rc::default();
+                        if !project.join(".git").exists() {
+                            read.push((place, Rc::clone(&empty)));
+                        }
+                        empty
+                    }
+                }
             }
             Ok(Repository::There(there)) => {
                 // Read cached branches only; never dial/fetch a runner on keystroke.
@@ -485,6 +560,16 @@ impl BoardModel {
     fn assignee_rows(&self) -> Vec<Suggestion> {
         self.assignee_choices()
             .into_iter()
+            .filter(|assignee| {
+                // `capture.rs` always resolves `!a <name>` to an agent profile when one exists
+                // with that name, so omit a shadowed person row to avoid misleading duplicates.
+                !(assignee.is_person()
+                    && assignee.name != crate::domain::OWNER
+                    && self
+                        .agent_names
+                        .iter()
+                        .any(|agent| agent.eq_ignore_ascii_case(&assignee.name)))
+            })
             .map(|assignee| {
                 if assignee.name == crate::domain::OWNER {
                     // As the board shows you.
@@ -516,21 +601,37 @@ impl BoardModel {
                 let word = task.board_identifier()?;
                 let label = format!("{word} {}", task.title);
                 let number = task.number.map(|number| number.to_string());
-                Some(Suggestion::new(word, label, "").also(number))
+                Some(
+                    Suggestion::new(word, label, "")
+                        .also(number)
+                        .for_task(task.id),
+                )
             })
             .collect()
     }
 
-    /// Move the list's cursor, stopping at the ends.
+    /// Move the list's cursor, scrolling within a tall wrapped row first before advancing.
     pub(in crate::ui::board) fn move_completion(&mut self, down: bool) {
         let Some(quick_add) = self.quick_add.as_mut() else {
             return;
         };
         if let Some(open) = quick_add.names.open.as_mut() {
-            open.selected = match down {
-                true => (open.selected + 1).min(open.rows.len() - 1),
-                false => open.selected.saturating_sub(1),
-            };
+            let max_offset = open.max_line_offset.get();
+            if down {
+                if open.line_offset < max_offset {
+                    open.line_offset += 1;
+                } else if open.selected + 1 < open.rows.len() {
+                    open.selected += 1;
+                    open.line_offset = 0;
+                    open.max_line_offset.set(0);
+                }
+            } else if open.line_offset > 0 {
+                open.line_offset -= 1;
+            } else if open.selected > 0 {
+                open.selected -= 1;
+                open.line_offset = 0;
+                open.max_line_offset.set(0);
+            }
         }
     }
 

@@ -1371,6 +1371,8 @@ fn completed_board_names_on_quick_add_never_survive_home_revocation() {
         FailedSaveCompleted,
         /// Pick only a static token (`!p`) from the lone `!` menu — no board text inserted.
         StaticTokenOnly,
+        /// Complete a board name, save-and-next (`shift+Enter`), then type fresh user-only text.
+        SaveAndNextFreshLine,
     }
 
     for case in [
@@ -1378,6 +1380,7 @@ fn completed_board_names_on_quick_add_never_survive_home_revocation() {
         Case::ExpandedWithFreshNotes,
         Case::FailedSaveCompleted,
         Case::StaticTokenOnly,
+        Case::SaveAndNextFreshLine,
     ] {
         let mut work = DomainState::new();
         work.create(
@@ -1453,6 +1456,16 @@ fn completed_board_names_on_quick_add_never_survive_home_revocation() {
                 // Dismiss the `!p` name list without picking any board name.
                 here.press(KeyCode::Esc);
             }
+            Case::SaveAndNextFreshLine => {
+                here.write("first !p can");
+                here.shows("canaryproj");
+                here.press(KeyCode::Tab);
+                here.key(KeyCode::Enter, KeyModifiers::SHIFT);
+                here.until("first task saved and next line ready", |it| {
+                    it.screen().contains("title…")
+                });
+                here.write("fresh user line");
+            }
         }
 
         crate::cli::serve::revoke(&personal.dir, "laptop").expect("revoked");
@@ -1497,6 +1510,15 @@ fn completed_board_names_on_quick_add_never_survive_home_revocation() {
             Case::StaticTokenOnly => {
                 here.shows("Not saved");
                 here.shows("my own draft !p");
+                here.press(KeyCode::Esc);
+            }
+            Case::SaveAndNextFreshLine => {
+                here.shows("Not saved");
+                here.shows("fresh user line");
+                assert!(
+                    kept.contains("fresh user line"),
+                    "fresh post-shift+Enter line must be preserved: {kept:?}"
+                );
                 here.press(KeyCode::Esc);
             }
         }

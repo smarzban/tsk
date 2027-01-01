@@ -1576,7 +1576,9 @@ fn case_17_quick_add_name_list_stays_within_one_home() {
     // types into the draft instead of switching Homes, and zero ssh calls run while completing.
     let mut board = isles.on_a_terminal(&isles.outside(), &["--home", PERSONAL.name]);
     board.read_until_shown(&["personal \u{25be}", &PERSONAL.says("errand 1")]);
-    let heard_before = isles.world().heard().len();
+    let dialled = isles.world().0.join("ssh-words");
+    let work_wire_before = isles.world().words_to(WORK.machine);
+    let _ = std::fs::remove_file(&dialled);
 
     board.send(b"+!");
     board.read_until_screen("lone ! token list hides !b", |rows| {
@@ -1613,10 +1615,14 @@ fn case_17_quick_add_name_list_stays_within_one_home() {
         // Clear the line (`ctrl+u`) for the next token.
         board.send(b"\x15");
     }
+    assert!(
+        !dialled.exists(),
+        "autocompleting must make zero new ssh dials"
+    );
     assert_eq!(
-        isles.world().heard().len(),
-        heard_before,
-        "autocompleting must make zero ssh dials"
+        isles.world().words_to(WORK.machine),
+        work_wire_before,
+        "autocompleting on personal must never send anything to work"
     );
     board.send(b"\x1b\x1b");
     quit(board);
@@ -1628,7 +1634,7 @@ fn case_17_quick_add_name_list_stays_within_one_home() {
     all.output_until("personal \u{b7} online");
     all.send(b"\r");
     all.output_until("add to personal");
-    let heard_all = isles.world().heard().len();
+    let _ = std::fs::remove_file(&dialled);
 
     for token in ["!p ", "!t ", "!a ", "!w "] {
         all.send(format!("{token}{}", WORK.canary).as_bytes());
@@ -1647,10 +1653,9 @@ fn case_17_quick_add_name_list_stays_within_one_home() {
         });
         all.send(b"\x15");
     }
-    assert_eq!(
-        isles.world().heard().len(),
-        heard_all,
-        "All view autocompleting must make zero ssh dials"
+    assert!(
+        !dialled.exists(),
+        "All view autocompleting must make zero new ssh dials"
     );
     all.send(b"\x1b\x1b");
     quit(all);
