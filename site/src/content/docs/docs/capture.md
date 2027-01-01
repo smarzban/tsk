@@ -76,6 +76,24 @@ Buy coffee !p !a
 - `!d` needs a real calendar day. A missing value, wrong format, or nonexistent date keeps the draft open (`due 2026-02-30: that day does not exist in the calendar`).
 - `!w` takes any task number on the board, in any project. A missing or done task refuses and keeps the draft open. [After](/docs/board/#after).
 
+## Name list
+
+A list of names opens over the quick-add line on the board while you type a title token. A lone `!` lists the tokens.
+
+| Action | Key |
+| --- | --- |
+| Put the marked name into the line | `Tab`, or click a name |
+| Move through the names | `↑` / `↓` |
+| Save as typed | `Enter` or `shift+Enter` |
+| Close the list (`Tab` opens details again) | `Esc` |
+
+- Typing narrows the list. Names that start with what you typed come first.
+- Long lists scroll and show a count such as `3/24`. Long names wrap instead of cutting off.
+- `!w` also searches task titles.
+- A project goes in by its one-word title, or by its unique folder name when the title has several words.
+- Branches come from the local disk or the machine's last known list, without fetching. On a paired device, `!b` is hidden from the `!` list.
+- The Herdr, Rex, and `tsk capture` popups open the full draft directly rather than the quick-add line.
+
 ## Thread names
 
 Thread names are lowercased and must:

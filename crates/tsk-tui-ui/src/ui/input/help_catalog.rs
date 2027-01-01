@@ -469,6 +469,12 @@ fn help_bindings() -> Vec<HelpBinding> {
         ),
         help_binding(
             HelpGroup::CreateEdit,
+            "tab / ↑↓ (name list)",
+            "complete a token name (quick-add)",
+            "capture token autocomplete suggest",
+        ),
+        help_binding(
+            HelpGroup::CreateEdit,
             "!p name",
             "set project (quick-add)",
             "capture scope",

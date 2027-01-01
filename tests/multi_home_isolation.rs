@@ -1544,3 +1544,170 @@ fn case_16_the_backup_of_personal_has_nothing_of_work() {
         assert_eq!(is_there, words != "theirs", "{words}");
     }
 }
+
+/// Case 17. Quick-add name completion stays strictly inside one Home (directly and from `All`),
+/// hides `!b` on paired devices, makes zero ssh dials, and keeps `shift+H` switch-locked while
+/// quick-add and its list are open.
+#[test]
+fn case_17_quick_add_name_list_stays_within_one_home() {
+    let isles = Isles::new();
+    for side in SIDES {
+        let project_dir =
+            isles
+                .world()
+                .repository(side.machine, &format!("{}-proj", side.canary), None);
+        isles.there(
+            side,
+            &[
+                "add",
+                "-t",
+                &side.says("completable"),
+                "-p",
+                &project_dir,
+                "--thread",
+                &format!("{}-thr", side.canary),
+                "--assignee",
+                &format!("{}-dev", side.canary),
+            ],
+        );
+    }
+
+    // Align wire marks to complete newline boundaries so a concurrent write cannot split a line.
+    let wire_mark = |machine: &str| {
+        let content = isles.world().words_to(machine);
+        content
+            .rsplit_once('\n')
+            .map_or(0, |(whole, _)| whole.len() + 1)
+    };
+
+    // Every frame appended on an existing Home pipe during completion may only be a background
+    // `watch` or `presence` heartbeat — never `branches`, `snapshot`, `add`, `list`, or `run`.
+    let assert_only_heartbeats = |machine: &str, before_len: usize, forbid_canaries: bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let all = loop {
+            let content = isles.world().words_to(machine);
+            if content.len() >= before_len
+                && (content.len() == before_len || content.ends_with('\n'))
+            {
+                break content;
+            }
+            if std::time::Instant::now() >= deadline {
+                break content;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert!(
+            all.len() >= before_len,
+            "wire log for {machine} shrank below saved mark ({} < {before_len})",
+            all.len()
+        );
+        let full_tail = &all[before_len..];
+        for line in full_tail.lines().filter(|line| !line.trim().is_empty()) {
+            let frame: Value = serde_json::from_str(line).unwrap_or_else(|err| {
+                panic!("unexpected non-JSON wire line on {machine}: {line:?}: {err}")
+            });
+            let method = frame.get("method").and_then(Value::as_str);
+            assert!(
+                matches!(method, Some("watch" | "presence")),
+                "unexpected RPC during completion on {machine}: {line}"
+            );
+        }
+        if forbid_canaries {
+            assert!(
+                !full_tail.contains(PERSONAL.canary) && !full_tail.contains(WORK.canary),
+                "unexpected canary on {machine} wire during completion: {full_tail}"
+            );
+        }
+    };
+
+    // 1) Directly on Personal: `!` hides `!b`, each token lists only Personal's names, `shift+H`
+    // types into the draft instead of switching Homes, and zero new ssh dials run while completing.
+    let mut board = isles.on_a_terminal(&isles.outside(), &["--home", PERSONAL.name]);
+    board.read_until_shown(&["personal \u{25be}", &PERSONAL.says("errand 1")]);
+    let dialled = isles.world().0.join("ssh-words");
+    let work_wire_len = wire_mark(WORK.machine);
+    let personal_wire_len = wire_mark(PERSONAL.machine);
+    let _ = std::fs::remove_file(&dialled);
+
+    board.send(b"+!");
+    board.read_until_screen("lone ! token list hides !b", |rows| {
+        let joined = rows.join("\n");
+        joined.contains("!p project") && joined.contains("tab complete")
+    });
+    assert!(
+        !board.shows("!b base branch"),
+        "paired device must hide !b from the token menu"
+    );
+    // Press shift+H while quick-add completion is open: must stay on Personal, not open switcher.
+    board.send(b"H");
+    board.read_until_screen("shift+H typed into line", |rows| {
+        let joined = rows.join("\n");
+        joined.contains("!H") && joined.contains("personal \u{25be}")
+    });
+    // Backspace `!H` and check `!p `, `!t `, `!a `, `!w ` never show Work's canary.
+    board.send(b"\x7f\x7f");
+    for (token, expected) in [
+        ("!p ", format!("{}-proj", PERSONAL.canary)),
+        ("!t ", format!("{}-thr", PERSONAL.canary)),
+        ("!a ", format!("{}-dev", PERSONAL.canary)),
+        ("!w comp", PERSONAL.says("completable")),
+    ] {
+        board.send(token.as_bytes());
+        board.read_until_screen(&format!("{token} lists personal only"), |rows| {
+            let joined = rows.join("\n");
+            joined.contains(&expected) && joined.contains("tab complete")
+        });
+        assert!(
+            !board.shows(WORK.canary),
+            "{token} leaked work canary onto personal completion"
+        );
+        // Clear the line (`ctrl+u`) for the next token.
+        board.send(b"\x15");
+    }
+    assert!(
+        !dialled.exists(),
+        "autocompleting must make zero new ssh dials"
+    );
+    assert_only_heartbeats(WORK.machine, work_wire_len, true);
+    assert_only_heartbeats(PERSONAL.machine, personal_wire_len, false);
+    board.send(b"\x1b\x1b");
+    quit(board);
+
+    // 2) From All view after picking Personal: Work's names never open completion, Personal's do.
+    let mut all = isles.on_a_terminal(&isles.outside(), &["--home", "all"]);
+    all.read_until_shown(&[PERSONAL.name, WORK.name, &PERSONAL.says("errand 1")]);
+    all.send(b"+");
+    all.output_until("personal \u{b7} online");
+    all.send(b"\r");
+    all.output_until("add to personal");
+    let work_wire_all = wire_mark(WORK.machine);
+    let personal_wire_all = wire_mark(PERSONAL.machine);
+    let _ = std::fs::remove_file(&dialled);
+
+    for token in ["!p ", "!t ", "!a ", "!w "] {
+        all.send(format!("{token}{}", WORK.canary).as_bytes());
+        all.read_until_screen("work query typed", |rows| {
+            rows.join("\n").contains(&format!("{token}{}", WORK.canary))
+        });
+        assert!(
+            !all.shows("tab complete"),
+            "All view quick-add for personal must not complete work's names for {token}"
+        );
+        all.send(b"\x15");
+
+        all.send(format!("{token}{}", PERSONAL.canary).as_bytes());
+        all.read_until_screen("personal query completes", |rows| {
+            rows.join("\n").contains("tab complete")
+        });
+        all.send(b"\x15");
+    }
+    assert!(
+        !dialled.exists(),
+        "All view autocompleting must make zero new ssh dials"
+    );
+    assert_only_heartbeats(WORK.machine, work_wire_all, true);
+    assert_only_heartbeats(PERSONAL.machine, personal_wire_all, false);
+    all.send(b"\x1b\x1b");
+    quit(all);
+    isles.sealed();
+}

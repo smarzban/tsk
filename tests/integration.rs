@@ -78,6 +78,7 @@ mod queue_board_mouse;
 mod queue_board_render;
 mod queue_board_verbs;
 mod quick_add_capture;
+mod quick_add_names;
 mod quick_capture_process;
 mod scope_resolver;
 mod setup_herdr;

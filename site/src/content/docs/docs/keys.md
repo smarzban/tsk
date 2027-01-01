@@ -211,6 +211,7 @@ Some terminals send a plain line feed for `shift+Enter`, such as Ghostty with `k
 | Save and keep adding | `shift+Enter` |
 | Open notes and details | `Tab` |
 | Cancel the line, or return from details | `Esc` |
+| In the [name list](/docs/capture/#name-list): complete, move, close | `Tab`, `↑` / `↓`, `Esc` |
 
 `!e devbox` in the line chooses where the task runs. All tokens: [Title tokens](/docs/capture/#title-tokens).
 

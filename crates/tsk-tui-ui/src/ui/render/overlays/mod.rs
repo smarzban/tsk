@@ -28,7 +28,39 @@ use super::task_page::{paint_page_form_dropdown, paint_task_page, TaskPagePaint}
 use super::types::{local_rect, QueueHitMap, QueueOverlay, VerbEntry};
 use super::{editor_field_width, editor_row_budget, style_bold};
 
-pub(crate) const QUICK_ADD_VERBS: &[VerbEntry<'static>] = &[
+/// The quick-add line's verbs, and those of the list of names while it is open.
+pub(crate) fn quick_add_verbs(completing: bool) -> &'static [VerbEntry<'static>] {
+    if completing {
+        COMPLETION_VERBS
+    } else {
+        QUICK_ADD_VERBS
+    }
+}
+
+const COMPLETION_VERBS: &[VerbEntry<'static>] = &[
+    VerbEntry {
+        key: "tab",
+        label: "complete",
+        shed: 0,
+    },
+    VerbEntry {
+        key: "↑↓",
+        label: "move",
+        shed: 1,
+    },
+    VerbEntry {
+        key: "enter",
+        label: "add",
+        shed: 0,
+    },
+    VerbEntry {
+        key: "esc",
+        label: "close list",
+        shed: 0,
+    },
+];
+
+const QUICK_ADD_VERBS: &[VerbEntry<'static>] = &[
     VerbEntry {
         key: "enter",
         label: "add",

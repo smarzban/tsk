@@ -108,6 +108,11 @@ fn follow_text(draft: &mut EditBuffer, value: &str) {
 #[derive(Debug, Clone)]
 pub(in crate::ui::board) struct BoardForm {
     pub(in crate::ui::board) title: EditBuffer,
+    /// Whether `title`, `thread`, or `due` on a capture form was seeded from a quick-add line
+    /// that accepted board-supplied completion text. Such fields leave with a revoked Home.
+    pub(in crate::ui::board) title_from_board: bool,
+    pub(in crate::ui::board) thread_from_board: bool,
+    pub(in crate::ui::board) due_from_board: bool,
     pub(in crate::ui::board) notes: EditBuffer,
     pub(in crate::ui::board) scope: TaskScope,
     /// Optional thread draft shared by task-page and expanded-capture forms.
@@ -315,6 +320,9 @@ impl BoardForm {
             .unwrap_or(0);
         Self {
             title: seeded_draft(title),
+            title_from_board: false,
+            thread_from_board: false,
+            due_from_board: false,
             notes: seeded_draft(notes),
             scope,
             thread: seeded_draft(""),

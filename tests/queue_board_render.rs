@@ -1124,6 +1124,7 @@ fn quick_add_refusal_message_uses_the_reserved_blank_row_without_color_or_overfl
             },
             destination: "desk".to_string(),
             recovery: false,
+            completion: None,
         };
         let (rows, geo) = paint(width, height, &model);
         // Quick-add reserves two rows by shifting its input up one from ordinary status

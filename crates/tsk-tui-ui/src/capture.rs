@@ -153,6 +153,69 @@ pub struct QuickAddTokens {
     pub after_ids: Vec<Uuid>,
 }
 
+/// Lift only the destination (`!p`) and machine (`!e`) of a quick-add line, without validating
+/// branches or touching Git/runners while the user is typing.
+pub fn lift_quick_add_place(
+    value: &str,
+    domain: &DomainState,
+    snapshot: Option<&InvocationSnapshot>,
+    default_scope: &TaskScope,
+) -> Result<(TaskScope, Option<EnvId>), String> {
+    let words: Vec<&str> = value.split_whitespace().collect();
+    let mut scope = None;
+    let mut env = None;
+    let mut index = 0;
+
+    while let Some(word) = words.get(index) {
+        match *word {
+            "!p" => {
+                let argument = quick_add_token_argument(&words, index);
+                scope = Some(match argument {
+                    Some(path) => {
+                        let resolved = crate::scope::resolve_project_path(path, domain, snapshot)
+                            .map_err(|error| error.message(path))?;
+                        if domain.is_project_archived(&resolved) {
+                            return Err(format!(
+                                "project {} is archived",
+                                domain.project_name(&resolved)
+                            ));
+                        }
+                        TaskScope::Project { path: resolved }
+                    }
+                    None => TaskScope::Global,
+                });
+                index += usize::from(argument.is_some()) + 1;
+            }
+            "!e" => {
+                let argument = quick_add_token_argument(&words, index);
+                env = match argument {
+                    Some(word) => {
+                        Some(domain.find_environment(word).map_err(|error| match error {
+                            EnvironmentWordError::Unknown => {
+                                format!("the board knows no environment {word}")
+                            }
+                            EnvironmentWordError::Ambiguous => {
+                                format!("more than one environment matches {word}")
+                            }
+                        })?)
+                    }
+                    None => None,
+                };
+                index += usize::from(argument.is_some()) + 1;
+            }
+            "!t" | "!a" | "!b" | "!d" | "!w" => {
+                let argument = quick_add_token_argument(&words, index);
+                index += usize::from(argument.is_some()) + 1;
+            }
+            _ => {
+                index += 1;
+            }
+        }
+    }
+
+    Ok((scope.unwrap_or_else(|| default_scope.clone()), env))
+}
+
 /// Lift and validate whitespace-delimited `!p`, `!t`, `!a`, `!e`, `!b`, `!d`, and `!w`
 /// directives.
 ///

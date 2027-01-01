@@ -250,10 +250,13 @@ pub(in crate::app) fn mouse_intent_target(
                 | BoardIntent::SelectProjectRow(_)
                 | BoardIntent::PressHomeProject(..)
         );
+    // The list of names over the footer's quick-add line is the line's, whatever it covers.
+    let in_footer = painted_hits
+        .footer
+        .is_some_and(|footer| footer.contains(pos))
+        || matches!(intent, BoardIntent::QuickAddCompleteAt(_));
     let right_footer = model.project_right_seat_focused()
-        && painted_hits
-            .footer
-            .is_some_and(|footer| footer.contains(pos))
+        && in_footer
         && !matches!(intent, BoardIntent::ListScrollTo(_));
     if right_surface || right_footer {
         BoardIntentTarget::Focused

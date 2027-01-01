@@ -69,6 +69,7 @@ this file names things.
 - **after token**: the `!w T12` capture directive ("wait for"), sibling of `!p` / `!t` /
   `!a` / `!b`. Adds a prerequisite by task number (`!w 12` works too). Repeatable.
   Stripped from the saved title.
+- **name list**: the list over the quick-add line that completes the name of a title token.
 - **after / before**: a task runs *after* the tasks it names by number and waits while any
   of them is not done. Each unfinished prerequisite shows its waiters as *before*. When the
   last prerequisite is done, a waiting `ready` task starts.

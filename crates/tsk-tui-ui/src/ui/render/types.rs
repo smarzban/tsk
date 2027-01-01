@@ -199,6 +199,8 @@ pub enum QueueOverlay<'a> {
         /// Where Enter saves this draft, named for the user (`desk` / project name).
         destination: String,
         recovery: bool,
+        /// The list of names open over the line.
+        completion: Option<super::CompletionPaint<'a>>,
     },
     /// Active-lens search, painted in the same shared footer slot as quick-add.
     Search { input: BottomInputSlot<'a> },
@@ -558,6 +560,10 @@ pub enum QueueHitTarget {
     ProjectRow(usize),
     /// The quick-add input row. Clicking it keeps the already-focused line focused.
     QuickAddInput,
+    /// One row of the list of names over the quick-add line.
+    QuickAddSuggestion(usize),
+    /// The frame of that list. A click there does nothing.
+    QuickAddList,
     Task(Uuid),
     /// Dim presentation-only identifier on a persisted task.
     TaskNumber(Uuid),

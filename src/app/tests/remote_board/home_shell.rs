@@ -1354,3 +1354,173 @@ fn an_approval_says_which_home_it_is_for() {
     assert!(here.screen().contains("work ▾"), "{}", here.screen());
     assert_eq!(both.home("work").load().launch_approved(id), Some(true));
 }
+
+/// A board-supplied completion inserted into quick-add leaves with a revoked Home: it never
+/// survives on `Not saved` or reaches the clipboard, whether left on the line, edited further,
+/// expanded to the full draft, or held behind save recovery. A static `!` token pick without any
+/// board name keeps the user's own typed text.
+#[test]
+fn completed_board_names_on_quick_add_never_survive_home_revocation() {
+    #[derive(Debug, Clone, Copy)]
+    enum Case {
+        /// Pick a board project name via `!p` and keep typing on the line.
+        LineCompleted,
+        /// Pick a board thread name via `!t`, expand with `Tab`, and add fresh notes.
+        ExpandedWithFreshNotes,
+        /// Pick a board project name via `!p`, fail the save (`SaveRecovery`), then revoke.
+        FailedSaveCompleted,
+        /// Pick only a static token (`!p`) from the lone `!` menu — no board text inserted.
+        StaticTokenOnly,
+        /// Complete a board name, save-and-next (`shift+Enter`), then type fresh user-only text.
+        SaveAndNextFreshLine,
+    }
+
+    for case in [
+        Case::LineCompleted,
+        Case::ExpandedWithFreshNotes,
+        Case::FailedSaveCompleted,
+        Case::StaticTokenOnly,
+        Case::SaveAndNextFreshLine,
+    ] {
+        let mut work = DomainState::new();
+        work.create(
+            "at work",
+            None,
+            TaskScope::Global,
+            ProvenanceOrigin::Manual,
+            None,
+        )
+        .expect("work task");
+        let mut state = DomainState::new();
+        state
+            .create(
+                "secret task",
+                None,
+                TaskScope::Global,
+                ProvenanceOrigin::Manual,
+                Some("canarythr".into()),
+            )
+            .expect("personal desk task");
+        state
+            .create(
+                "project task",
+                None,
+                project("/repos/canaryproj"),
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("personal project task");
+        let both = Both::with(&work, &state);
+        let personal = both.home("personal");
+        let mut here = both.open(Some("personal"), None);
+        here.shows("secret task");
+        here.closed_says = Some("canary");
+
+        here.press(KeyCode::Char('+'));
+        match case {
+            Case::LineCompleted => {
+                here.write("draft !p can");
+                here.shows("canaryproj");
+                here.press(KeyCode::Tab);
+                here.write("more words");
+                assert!(
+                    here.shell
+                        .session("personal")
+                        .model
+                        .quick_add_title_value()
+                        .contains("canaryproj"),
+                    "completion must have inserted board project name"
+                );
+            }
+            Case::ExpandedWithFreshNotes => {
+                here.write("draft !t can");
+                here.shows("canarythr");
+                here.press(KeyCode::Tab);
+                // Now expand to Notes and type user-owned notes.
+                here.press(KeyCode::Tab);
+                here.write("user owned note");
+                here.shows("user owned note");
+            }
+            Case::FailedSaveCompleted => {
+                here.write("draft !p can");
+                here.shows("canaryproj");
+                here.press(KeyCode::Tab);
+                personal.way.cut(Cut::BeforeTheSave);
+                here.press(KeyCode::Enter);
+                here.shows("save failed");
+            }
+            Case::StaticTokenOnly => {
+                here.write("my own draft !");
+                here.shows("!p project");
+                here.press(KeyCode::Tab);
+                // Dismiss the `!p` name list without picking any board name.
+                here.press(KeyCode::Esc);
+            }
+            Case::SaveAndNextFreshLine => {
+                here.write("first !p can");
+                here.shows("canaryproj");
+                here.press(KeyCode::Tab);
+                here.key(KeyCode::Enter, KeyModifiers::SHIFT);
+                here.until("first task saved and next line ready", |it| {
+                    it.screen().contains("title…")
+                });
+                here.write("fresh user line");
+            }
+        }
+
+        crate::cli::serve::revoke(&personal.dir, "laptop").expect("revoked");
+        here.until("it is closed", |it| !it.shell.is_open("personal"));
+        let screen = here.screen();
+        assert!(
+            !screen.contains("canary"),
+            "{case:?}: leaked to screen:\n{screen}"
+        );
+        let kept = here.shell.session("personal").model.typed_text().plain();
+        assert!(
+            !kept.contains("canary"),
+            "{case:?}: leaked to typed_text: {kept:?}"
+        );
+
+        match case {
+            Case::LineCompleted | Case::FailedSaveCompleted => {
+                assert!(
+                    !screen.contains("Not saved"),
+                    "{case:?}: board-tainted line must not open Not saved:\n{screen}"
+                );
+            }
+            Case::ExpandedWithFreshNotes => {
+                here.shows("Not saved");
+                here.shows("user owned note");
+                assert!(
+                    !kept.contains("draft"),
+                    "{case:?}: tainted title must stay out"
+                );
+                assert!(
+                    !kept.contains("canarythr"),
+                    "{case:?}: tainted thread must stay out"
+                );
+                assert!(
+                    kept.contains("user owned note"),
+                    "{case:?}: fresh notes kept"
+                );
+                here.press(KeyCode::Char('c'));
+                here.shows("copy ");
+                here.press(KeyCode::Esc);
+            }
+            Case::StaticTokenOnly => {
+                here.shows("Not saved");
+                here.shows("my own draft !p");
+                here.press(KeyCode::Esc);
+            }
+            Case::SaveAndNextFreshLine => {
+                here.shows("Not saved");
+                here.shows("fresh user line");
+                assert!(
+                    kept.contains("fresh user line"),
+                    "fresh post-shift+Enter line must be preserved: {kept:?}"
+                );
+                here.press(KeyCode::Esc);
+            }
+        }
+    }
+}

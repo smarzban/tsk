@@ -331,6 +331,19 @@ impl OverlayPayloads {
                 },
                 destination,
                 recovery: model.input_mode() == BoardInputMode::SaveRecovery,
+                completion: model
+                    .quick_add_completion()
+                    .filter(|_| model.input_mode() == BoardInputMode::QuickAdd)
+                    .map(|open| crate::ui::render::CompletionPaint {
+                        rows: &open.rows,
+                        selected: open.selected,
+                        line_offset: &open.line_offset,
+                        max_line_offset: &open.max_line_offset,
+                        x: u16::try_from(
+                            (cursor_column + 2).saturating_sub(model.completion_word_width()),
+                        )
+                        .unwrap_or(u16::MAX),
+                    }),
             });
         }
         if model.input_mode() == BoardInputMode::Help {

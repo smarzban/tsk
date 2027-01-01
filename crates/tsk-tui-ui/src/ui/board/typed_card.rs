@@ -52,12 +52,20 @@ impl TypedText {
     }
 
     fn add_form(&mut self, form: &BoardForm) {
-        // The fields of a stored task are the board's, whatever was done to them.
+        // The fields of a stored task are the board's, whatever was done to them. A new capture
+        // field seeded from a quick-add line that accepted board-supplied completion text leaves
+        // with the board too.
         if !form.is_task() {
-            self.add("title", form.title.value());
+            if !form.title_from_board {
+                self.add("title", form.title.value());
+            }
             self.add("notes", form.notes.value());
-            self.add("thread", form.thread.value());
-            self.add("due", form.due.value());
+            if !form.thread_from_board {
+                self.add("thread", form.thread.value());
+            }
+            if !form.due_from_board {
+                self.add("due", form.due.value());
+            }
         }
         let steps = &form.steps;
         let editor = steps.editor.as_ref();
@@ -109,7 +117,7 @@ impl BoardModel {
         }
         // A new task that is expanded has its title on the page. The line below it is an older one.
         let is_expanded = self.form.as_ref().is_some_and(|form| !form.is_task());
-        if !is_expanded {
+        if !is_expanded && !self.quick_add_has_board_text() {
             typed.add("title", self.quick_add_title_value());
         }
         if let Some(form) = &self.form {

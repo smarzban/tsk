@@ -9,11 +9,12 @@ use crate::ui::edit::place_edit_cursor;
 use crate::ui::present_line;
 use crate::ui::tier::TierGeometry;
 
+use super::completion::paint_completion;
 use super::frame::StatusHint;
 use super::header_verbs::{paint_verb_bar, VERB_SEPARATOR};
 use super::overlays::{
-    form_verb_items, paint_palette_query, wrapped_rows, EDIT_NOTES_VERBS, EDIT_TITLE_VERBS,
-    QUICK_ADD_VERBS,
+    form_verb_items, paint_palette_query, quick_add_verbs, wrapped_rows, EDIT_NOTES_VERBS,
+    EDIT_TITLE_VERBS,
 };
 use super::primitives::{bound_line, paint_bounded_line, put_line};
 use super::projects_index::paint_rule_row;
@@ -95,9 +96,36 @@ pub(super) fn paint_footer(
                 }
             }
             paint_bottom_input_slot(frame, surface, row, width, input);
-            match model.overlay {
-                QueueOverlay::QuickAdd { .. } => {
+            match &model.overlay {
+                QueueOverlay::QuickAdd {
+                    destination,
+                    recovery,
+                    completion,
+                    ..
+                } => {
                     hits.push(QueueHitTarget::QuickAddInput, Rect::new(0, row, width, 1));
+                    // When the quick-add draft wraps onto the reserved row above the input line,
+                    // keep the destination row visible on the blank row below the input (leaving
+                    // the rule row above untouched).
+                    if !input.above_rows.is_empty() && !recovery {
+                        if let Some(dest_y) = row
+                            .checked_add(1)
+                            .filter(|y| geo.verb_row.is_some_and(|verb| *y < verb))
+                        {
+                            let context = format!(" add to {destination}");
+                            put_line(
+                                frame,
+                                surface,
+                                dest_y,
+                                width,
+                                &paint_bounded_line(&context, width, style_dim()),
+                            );
+                        }
+                    }
+                    if let Some(list) = *completion {
+                        let bottom = row.saturating_sub((input.above_rows.len() as u16).max(1));
+                        paint_completion(frame, surface, bottom, width, list, hits);
+                    }
                 }
                 QueueOverlay::Search { .. } => {
                     hits.push(QueueHitTarget::Search, Rect::new(0, row, width, 1));
@@ -164,7 +192,7 @@ pub(super) fn paint_footer(
             | QueueOverlay::ScopeDropdown { .. }
             | QueueOverlay::AfterPicker(_) => &[],
             QueueOverlay::QuickAdd { recovery, .. } if *recovery => &[],
-            QueueOverlay::QuickAdd { .. } => QUICK_ADD_VERBS,
+            QueueOverlay::QuickAdd { completion, .. } => quick_add_verbs(completion.is_some()),
             QueueOverlay::Search { .. } => model.verb_items,
             // The page's field edits keep the form legends; its view mode reads the
             // model-computed page verbs (status-dependent, like the board row's own).
@@ -210,7 +238,12 @@ pub(super) fn paint_footer(
             let (line, verb_hits) = paint_verb_bar(verb_items, budget, width, prefix_verbs);
             put_line(frame, surface, row, width, &line);
             for (index, x, w) in verb_hits {
-                hits.push(QueueHitTarget::Verb(index), Rect::new(x, row, w, 1));
+                let target = if verb_items.get(index).is_some_and(|entry| entry.key == "↑↓") {
+                    QueueHitTarget::ModalChrome
+                } else {
+                    QueueHitTarget::Verb(index)
+                };
+                hits.push(target, Rect::new(x, row, w, 1));
             }
         }
     }

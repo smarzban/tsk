@@ -1682,3 +1682,73 @@ fn number_keys_pick_an_option_in_the_focused_wide_task_column() {
     assert_eq!(model.input_mode(), BoardInputMode::EditReply);
     assert_eq!(model.reply_draft(), Some("two"));
 }
+
+/// Clicking a quick-add completion row painted over the left column routes to the focused
+/// right-hand Projects preview through full app `mouse_intent_target_mut` dispatch.
+#[test]
+fn projects_preview_quick_add_completion_click_over_left_column_routes_to_preview() {
+    let (mut domain, mut model) = projects_overview_fixture();
+    let profiles = crate::agents::ConfigDocument::parse(
+        "[agent.claude]\ncommand = [\"true\"]\n[agent.codex]\ncommand = [\"true\"]\n",
+    );
+    let profiles = profiles.agent_profiles().expect("profiles");
+    model.set_agent_profiles(&profiles);
+
+    let area = Rect::new(0, 0, 140, 30);
+    sync_frame_presentation(area, &model);
+    stage_right(&mut domain, &mut model, 2);
+    assert!(model.project_right_seat_focused());
+
+    // Open quick-add in the focused right-hand preview and type a short draft so the completion
+    // popup paints over the left column, well above the footer.
+    apply_intent(
+        &mut domain,
+        model.input_target_mut(),
+        BoardIntent::OpenCapture,
+        None,
+    )
+    .expect("open quick-add in preview");
+    for ch in "Fix !a c".chars() {
+        apply_intent(
+            &mut domain,
+            model.input_target_mut(),
+            BoardIntent::QuickAddInsert(ch),
+            None,
+        )
+        .expect("type in preview quick-add");
+    }
+
+    let hits = board_hit_map(area, &model);
+    let responsive = model.responsive_geometry(area);
+    let split_x = responsive.board.x + responsive.board.width;
+    let footer_top = hits.footer.expect("footer").y;
+    let row = hits
+        .regions
+        .iter()
+        .find(|hit| hit.target == crate::ui::render::QueueHitTarget::QuickAddSuggestion(1))
+        .expect("codex suggestion row")
+        .area;
+    assert!(
+        row.x < split_x && row.y < footer_top,
+        "suggestion must paint over the left column above the footer: row={row:?} split_x={split_x} footer_top={footer_top}"
+    );
+
+    let click = left_click(row.x + 2, row.y);
+    let intent =
+        map_responsive_board_mouse(&model, &hits, area, click).expect("completion click intent");
+    assert_eq!(intent, BoardIntent::QuickAddCompleteAt(1));
+    let seat = mouse_intent_target_mut(&mut model, area, click, &hits, &intent);
+    apply_intent(&mut domain, seat, intent, None).expect("apply completion click");
+
+    assert_eq!(
+        model
+            .right_seat()
+            .expect("right seat")
+            .quick_add_title_value(),
+        "Fix !a codex "
+    );
+    assert!(
+        !model.quick_add_open(),
+        "left index seat must remain untouched"
+    );
+}

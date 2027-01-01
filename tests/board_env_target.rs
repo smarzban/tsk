@@ -589,6 +589,351 @@ fn a_base_is_looked_up_on_the_machine_the_line_names() {
     std::fs::remove_dir_all(here).expect("clean up");
 }
 
+/// Typing `!b ` for a remote machine NEVER dials or fetches branches from its runner; once a
+/// save or picker has cached the machine's branches, `!b ` completes from that cache immediately.
+#[test]
+fn quick_add_base_completion_uses_cached_remote_branches_and_never_fetches_while_typing() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[derive(Clone)]
+    struct CountingRunner {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl Handler for CountingRunner {
+        fn request(&self, _: &Peer, method: &str, _params: Value) -> Result<Value, RpcError> {
+            assert_eq!(method, "branches");
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(json!({"names": ["main", "release"], "default": "main", "warning": null}))
+        }
+    }
+
+    impl Connector for CountingRunner {
+        fn connect(&self, machine: &EnvId) -> Result<Linked, LinkError> {
+            const WAIT: Duration = Duration::from_secs(20);
+            assert_eq!(machine, &env("vps-1"), "only this one is asked");
+            let (board_reads, there_writes) = pipe().expect("pipe");
+            let (there_reads, board_writes) = pipe().expect("pipe");
+            let hello = Hello::new(machine.clone(), &METHODS);
+            let handler = self.clone();
+            std::thread::spawn(move || {
+                let streams = Streams::new(there_reads, there_writes, || {});
+                if let Ok(connection) = connect(streams, &hello, None, handler, WAIT) {
+                    connection.wait();
+                }
+            });
+            let streams = Streams::new(board_reads, board_writes, || {});
+            let hello = Hello::new(env("board-9"), &[]);
+            let connection = connect(streams, &hello, Some(machine), RefuseAll, WAIT);
+            Ok(Linked {
+                name: "vps".into(),
+                link: 1,
+                connection: connection.expect("connect"),
+            })
+        }
+    }
+
+    let mut state = DomainState::new();
+    let vps = env("vps-1");
+    state.register_environment(&vps, "vps").expect("env");
+    let here = std::env::temp_dir().join(format!("tsk-no-repository-{}", Uuid::new_v4()));
+    std::fs::create_dir(&here).expect("directory");
+    let path = here.to_str().expect("utf-8").to_string();
+    let checkout = state.add_checkout(&path, Some(&vps), "/srv/app");
+    checkout.expect("checkout");
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut board = Board::new(state);
+    let hub = WorkerHub::new();
+    let router = ExecutionRouter::through(
+        CountingRunner {
+            calls: Arc::clone(&calls),
+        },
+        OwnerApprovals::new("/nonexistent", true),
+    );
+    let linked = LinkedBranches::new(router, hub.waker());
+    board.model.attach_linked_branches(linked.clone());
+
+    // Typing `!e vps !b `, `!b rel`, and `!b release` while uncached queues ZERO background
+    // asks and makes ZERO runner calls.
+    quick_add_in(&mut board, &path, "ship it !e vps !b ");
+    assert!(board.model.quick_add_completion().is_none());
+    assert!(
+        !linked.has_pending_asks(),
+        "typing !b must not queue a background branch ask"
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "typing must not dial runner"
+    );
+    assert!(hub.drain().is_empty(), "typing must not start a branch job");
+
+    for character in "rel".chars() {
+        board.intent(BoardIntent::QuickAddInsert(character));
+    }
+    assert!(board.model.quick_add_completion().is_none());
+    assert!(!linked.has_pending_asks());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    for character in "ease".chars() {
+        board.intent(BoardIntent::QuickAddInsert(character));
+    }
+    assert!(board.model.quick_add_completion().is_none());
+    assert!(!linked.has_pending_asks());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // An explicit save asks the runner once and caches the list.
+    act(&mut board, BoardIntent::QuickAddSave);
+    assert_eq!(
+        board.model.message(),
+        Some("asking vps for its branches; try again in a moment")
+    );
+    let asked = Instant::now();
+    while !hub.drain().contains(&WorkerEvent::BranchLookup) {
+        assert!(asked.elapsed() < Duration::from_secs(20), "never listed");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // Now that the branches are cached, typing `!e vps !b rel` completes immediately with ZERO
+    // additional runner calls.
+    board.intent(BoardIntent::CancelQuickAdd);
+    quick_add_in(&mut board, &path, "ship it !e vps !b rel");
+    let open = board.model.quick_add_completion().expect("cached list");
+    assert_eq!(
+        open.rows
+            .iter()
+            .map(|row| row.label.as_str())
+            .collect::<Vec<_>>(),
+        ["release"]
+    );
+    assert!(
+        !linked.has_pending_asks(),
+        "cached completion must not queue a background branch ask"
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "cached completion must not dial runner again"
+    );
+    board.intent(BoardIntent::ExpandQuickAdd);
+    assert_eq!(
+        board.model.quick_add_title_value(),
+        "ship it !e vps !b release "
+    );
+    act(&mut board, BoardIntent::QuickAddSave);
+    assert_eq!(added(&board).title, "ship it");
+    assert_eq!(added(&board).base.as_deref(), Some("release"));
+
+    std::fs::remove_dir_all(here).expect("clean up");
+}
+
+/// On a board with joined machines, lone `!` includes `!e machine`, `!e` completes a unique
+/// display name, and duplicate display names insert their unique environment IDs so save succeeds.
+#[test]
+fn quick_add_token_list_completes_joined_machine_and_disambiguates_duplicate_names() {
+    let (mut board, _) = linked();
+    quick_add(&mut board, "ship it !");
+    let tokens: Vec<&str> = board
+        .model
+        .quick_add_completion()
+        .expect("token list")
+        .rows
+        .iter()
+        .map(|row| row.label.as_str())
+        .collect();
+    assert!(
+        tokens.contains(&"!e machine"),
+        "joined board must offer !e machine: {tokens:?}"
+    );
+    board.intent(BoardIntent::CancelQuickAdd);
+    board.intent(BoardIntent::CancelQuickAdd);
+
+    // Complete `!e v` -> `vps`, preview updates to `add to app · vps`, Enter saves on `vps-1`.
+    quick_add(&mut board, "ship it !e v");
+    let open = board.model.quick_add_completion().expect("env list");
+    assert_eq!(
+        open.rows
+            .iter()
+            .map(|row| row.label.as_str())
+            .collect::<Vec<_>>(),
+        ["vps"]
+    );
+    board.intent(BoardIntent::ExpandQuickAdd);
+    assert_eq!(board.model.quick_add_title_value(), "ship it !e vps ");
+    assert!(board.text(80, 30).contains("add to app · vps"));
+    act(&mut board, BoardIntent::QuickAddSave);
+    assert_eq!(added(&board).title, "ship it");
+    assert_eq!(added(&board).env, Some(env("vps-1")));
+
+    // Two machines sharing the display name `build` insert their unique IDs (`build-1`, `build-2`),
+    // even when typing the full ambiguous word `!e build`.
+    board
+        .domain
+        .register_environment(&env("build-1"), "build")
+        .expect("build-1");
+    board
+        .domain
+        .register_environment(&env("build-2"), "build")
+        .expect("build-2");
+    board.model.sync_from_domain(&board.domain);
+    quick_add(&mut board, "ship it !e build");
+    let open = board
+        .model
+        .quick_add_completion()
+        .expect("full ambiguous name must keep list open");
+    let pairs: Vec<(&str, &str)> = open
+        .rows
+        .iter()
+        .map(|row| (row.label.as_str(), row.detail.as_str()))
+        .collect();
+    assert_eq!(pairs, [("build", "build-1"), ("build", "build-2")]);
+    board.intent(BoardIntent::ExpandQuickAdd);
+    assert_eq!(board.model.quick_add_title_value(), "ship it !e build-1 ");
+    act(&mut board, BoardIntent::QuickAddSave);
+    assert_eq!(added(&board).title, "ship it");
+    assert_eq!(added(&board).env, Some(env("build-1")));
+
+    // ID-vs-name collision (F-5): env A has id="build", name="alpha"; env B has id="build-2",
+    // name="build". `find_environment("build")` is Ambiguous, so `!e build` must offer `build-2`
+    // (NOT bare `build`) and save on `build-2`.
+    let (mut collision, _) = linked();
+    collision
+        .domain
+        .register_environment(&env("build"), "alpha")
+        .expect("env A");
+    collision
+        .domain
+        .register_environment(&env("build-2"), "build")
+        .expect("env B");
+    collision.model.sync_from_domain(&collision.domain);
+    quick_add(&mut collision, "ship it !e build");
+    let open = collision
+        .model
+        .quick_add_completion()
+        .expect("id-vs-name collision keeps list open");
+    let pairs: Vec<(&str, &str)> = open
+        .rows
+        .iter()
+        .map(|row| (row.label.as_str(), row.detail.as_str()))
+        .collect();
+    assert_eq!(pairs, [("build", "build-2")]);
+    collision.intent(BoardIntent::ExpandQuickAdd);
+    assert_eq!(
+        collision.model.quick_add_title_value(),
+        "ship it !e build-2 "
+    );
+    act(&mut collision, BoardIntent::QuickAddSave);
+    assert_eq!(added(&collision).title, "ship it");
+    assert_eq!(added(&collision).env, Some(env("build-2")));
+
+    // Unsaveable collision (F-5): env A has id="build", name="build"; env B has id="build-2",
+    // name="build". Neither A's name nor its id resolves uniquely, so A is omitted while B still
+    // completes to `build-2`.
+    let (mut unsaveable, _) = linked();
+    unsaveable
+        .domain
+        .register_environment(&env("build"), "build")
+        .expect("env A");
+    unsaveable
+        .domain
+        .register_environment(&env("build-2"), "build")
+        .expect("env B");
+    unsaveable.model.sync_from_domain(&unsaveable.domain);
+    quick_add(&mut unsaveable, "ship it !e build");
+    let open = unsaveable
+        .model
+        .quick_add_completion()
+        .expect("only saveable build-2 offered");
+    let pairs: Vec<(&str, &str)> = open
+        .rows
+        .iter()
+        .map(|row| (row.label.as_str(), row.detail.as_str()))
+        .collect();
+    assert_eq!(pairs, [("build", "build-2")]);
+    unsaveable.intent(BoardIntent::ExpandQuickAdd);
+    assert_eq!(
+        unsaveable.model.quick_add_title_value(),
+        "ship it !e build-2 "
+    );
+    act(&mut unsaveable, BoardIntent::QuickAddSave);
+    assert_eq!(added(&unsaveable).env, Some(env("build-2")));
+
+    // Sync selection preservation (V3-R1): when `build-2` is uniquely named `build` and
+    // highlighted under `!e bu`, a newly joined `build-1` also named `build` switches both rows
+    // to ID insertion; selection must remain on `build-2` (index 1), not reset to `build-1`.
+    let (mut sync_board, _) = linked();
+    sync_board
+        .domain
+        .register_environment(&env("build-2"), "build")
+        .expect("build-2");
+    sync_board.model.sync_from_domain(&sync_board.domain);
+    quick_add(&mut sync_board, "ship it !e bu");
+    let before_sync = sync_board
+        .model
+        .quick_add_completion()
+        .expect("single build row");
+    assert_eq!(before_sync.selected, 0);
+    assert_eq!(before_sync.rows[0].label, "build");
+    sync_board
+        .domain
+        .register_environment(&env("build-1"), "build")
+        .expect("build-1");
+    sync_board.model.sync_from_domain(&sync_board.domain);
+    let after_sync = sync_board
+        .model
+        .quick_add_completion()
+        .expect("both build rows after sync");
+    let pairs: Vec<(&str, &str)> = after_sync
+        .rows
+        .iter()
+        .map(|row| (row.label.as_str(), row.detail.as_str()))
+        .collect();
+    assert_eq!(pairs, [("build", "build-1"), ("build", "build-2")]);
+    assert_eq!(
+        after_sync.selected, 1,
+        "sync must keep selection on build-2 via stable env identity"
+    );
+    sync_board.intent(BoardIntent::ExpandQuickAdd);
+    assert_eq!(
+        sync_board.model.quick_add_title_value(),
+        "ship it !e build-2 "
+    );
+    act(&mut sync_board, BoardIntent::QuickAddSave);
+    assert_eq!(added(&sync_board).env, Some(env("build-2")));
+
+    // Case-sensitive ID validation on auto-close (V3-R2): `!e BUILD-2` is rejected by
+    // `find_environment` (IDs require lowercase ASCII), so the list stays open and `Tab` corrects
+    // it to `build-2`; whereas `!e VPS` resolves the unique display name and still auto-closes.
+    quick_add(&mut sync_board, "ship it !e BUILD-2");
+    let upper = sync_board
+        .model
+        .quick_add_completion()
+        .expect("invalid uppercase env id must keep completion open");
+    assert_eq!(upper.rows.len(), 1);
+    assert_eq!(
+        (upper.rows[0].label.as_str(), upper.rows[0].detail.as_str()),
+        ("build", "build-2")
+    );
+    sync_board.intent(BoardIntent::ExpandQuickAdd);
+    assert_eq!(
+        sync_board.model.quick_add_title_value(),
+        "ship it !e build-2 "
+    );
+    act(&mut sync_board, BoardIntent::QuickAddSave);
+    assert_eq!(added(&sync_board).env, Some(env("build-2")));
+
+    quick_add(&mut sync_board, "ship it !e VPS");
+    assert!(
+        sync_board.model.quick_add_completion().is_none(),
+        "valid case-insensitive unique display name !e VPS must still auto-close"
+    );
+    act(&mut sync_board, BoardIntent::QuickAddSave);
+    assert_eq!(added(&sync_board).env, Some(env("vps-1")));
+}
+
 #[test]
 fn a_relaunch_card_says_which_machine_it_is_for() {
     let card = |board: &mut Board, on: TargetEnv| {

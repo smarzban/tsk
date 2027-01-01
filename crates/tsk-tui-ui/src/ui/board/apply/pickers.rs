@@ -346,7 +346,7 @@ pub(super) fn apply_list_pickers(
                     None => form.and_then(|form| form.env.as_ref()),
                 };
                 let scope = form.map(|form| &form.scope);
-                repository_of(domain, scope.unwrap_or(&TaskScope::Global), env)
+                Repository::of(domain, scope.unwrap_or(&TaskScope::Global), env)
             } else {
                 base_target_project(domain, &ids)
             };
