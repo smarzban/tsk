@@ -525,14 +525,22 @@ impl Session {
         self.read_until_screen(&format!("{texts:?}"), shows);
     }
 
+    /// Current decoded screen rows as last read from the terminal.
+    #[allow(dead_code)]
+    pub fn screen_rows(&self) -> Vec<String> {
+        self.screen
+            .rows
+            .iter()
+            .map(|row| row.iter().filter(|cell| **cell != COVERED).collect())
+            .collect()
+    }
+
     /// Read until the rows of one whole frame are as `is_it` says.
     #[allow(dead_code)]
     pub fn read_until_screen(&mut self, what: &str, is_it: impl Fn(&[String]) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            let rows = self.screen.rows.iter();
-            let rows = rows.map(|row| row.iter().filter(|cell| **cell != COVERED).collect());
-            let rows: Vec<String> = rows.collect();
+            let rows = self.screen_rows();
             if self.screen.is_whole && is_it(&rows) {
                 return;
             }
