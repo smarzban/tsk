@@ -110,7 +110,7 @@ PI_PROVIDER = "anthropic"
 | `prompt` | No | The agent's first message. Replaces project `prompt`, `[dispatch] prompt`, and the default |
 | `prompt_append` | No | Text added after the prompt, after `[dispatch]` and project `prompt_append`. A table sets `prompt` or `prompt_append`, not both |
 | `env` | No | Environment variables for this agent only, as strings |
-| `placement` | No | `tab`, `split`, or `minimized`: where this agent [opens in Rex](#placement). Overrides the project's and `[dispatch]` `placement` |
+| `placement` | No | `tab`, `split`, or `minimized`: where this agent [opens](#placement). Overrides the project's and `[dispatch]` `placement` |
 
 - A name follows the thread rules: lowercase letters, digits, `-` and `.`, starting with a letter or digit, up to 32 characters. Quote a name with dots: `[agent."review.strict"]`.
 - tsk sets `TSK_AGENT` to the profile name, so the agent's blocks, reviews, and replies carry that name.
@@ -267,7 +267,7 @@ prompt_append = "Skip opening a pull request until tests pass."
 
 ### Placement
 
-`placement` says where a dispatched agent opens in Rex. Set it for every project, for one project, or for one agent:
+`placement` says where a dispatched agent opens in Rex or Herdr. Set it for every project, for one project, or for one agent:
 
 ```toml
 [dispatch]
@@ -278,23 +278,22 @@ command = ["claude"]
 placement = "tab"
 ```
 
-| Value | The agent opens |
-| --- | --- |
-| `tab` | In a new tab |
-| `split` | In a new pane to the right of the one you dispatch from |
-| `minimized` | In a minimized floating pane of the tab you dispatch from |
+| Value | In Rex, the agent opens | In Herdr, the agent opens |
+| --- | --- | --- |
+| `tab` | In a new tab | In a new workspace |
+| `split` | In a new pane to the right of the one you dispatch from | The same |
+| `minimized` | In a minimized floating pane of the tab you dispatch from | In a new workspace, as with `tab` |
 
 The first one set decides:
 
 1. `placement` in the assignee's [`[agent.<name>]`](#agent-profiles).
 2. `placement` in [`[project."<path>"]`](#project-settings).
 3. `placement` in `[dispatch]`.
-4. A new tab.
+4. `tab`.
 
 - No value takes the focus from the pane you work in.
-- With several tasks marked, each one gets its own tab or pane. With `split`, each pane opens beside the one before it, so yours keeps half of the space.
-- An agent always gets a tab when tsk does not know its own Rex pane, and on [another machine](/docs/dispatch/#on-another-machine).
-- Herdr ignores the setting: each dispatch gets a workspace.
+- With several tasks marked, each one gets its own tab, workspace, or pane. With `split`, each pane opens beside the one before it, so yours keeps half of the space.
+- `tab` applies when tsk does not know its own Rex or Herdr pane, and always on [another machine](/docs/dispatch/#on-another-machine).
 
 What a pane means for relaunch and cleanup: [tab or pane](/docs/dispatch/#tab-or-pane).
 

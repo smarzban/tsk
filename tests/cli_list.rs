@@ -1868,8 +1868,27 @@ fn direct_json_includes_the_full_existing_dispatch_base_and_commit() {
         "a Herdr dispatch keeps its workspace id under the original key"
     );
 
-    // A Rex dispatch names its session only.
+    // An agent in one pane of a workspace names the workspace there.
     let mut record = state.get(id).unwrap().dispatch.clone().unwrap();
+    record.session = "w1/w1:p2".into();
+    assert_eq!(record.herdr_workspace(), Some("w1"));
+    state
+        .record_dispatch(id, record.clone())
+        .expect("record split dispatch");
+    TaskStore::new(&dir).save(&state).expect("save");
+    let output = list(&[
+        "tsk".into(),
+        "list".into(),
+        "T1".into(),
+        "--json".into(),
+        "--state-dir".into(),
+        state_dir_arg(&dir),
+    ]);
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&output.stdout).expect("JSON rows");
+    assert_eq!(rows[0]["dispatch"]["session"], "w1/w1:p2");
+    assert_eq!(rows[0]["dispatch"]["herdr_workspace_id"], "w1");
+
+    // A Rex dispatch names its session only.
     record.host = tsk_tui::domain::AgentHost::Rex;
     record.session = "session:s1".into();
     state

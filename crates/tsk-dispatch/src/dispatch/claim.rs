@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::domain::{Dispatch, DomainState, HumanStatus, Task};
+use crate::domain::{AgentHost, Dispatch, DomainState, HumanStatus, Task};
 use crate::fsperm;
 use crate::store::{StoreError, TaskStore};
 
@@ -24,6 +24,7 @@ use super::{
     check::{checkouts_here, project_there, status_touched, EligibleDispatch},
     cleanup::CleanupError,
     exec::{look_up, FoundLaunch, LaunchAck},
+    herdr_pane,
     launch::LaunchUndo,
     naming::workspace_label,
     record, AgentNaming, DispatchError, DispatchHost, HostKind,
@@ -233,6 +234,17 @@ impl LaunchClaim {
         };
         note.stage = stage;
         note.record.at = SystemTime::now();
+        self.note(&note)
+    }
+
+    /// Note the pane that the launch opened, at `stage`.
+    pub(super) fn note_session(&self, stage: LaunchStage, session: &str) -> Result<(), String> {
+        let last = self.held().and_then(|held| held.last.clone());
+        let Some(mut note) = last else {
+            return Ok(());
+        };
+        note.stage = stage;
+        note.record.session = session.to_string();
         self.note(&note)
     }
 
@@ -595,6 +607,18 @@ pub(super) fn leftover(
         LaunchStage::Creating | LaunchStage::Created => {
             // Whoever noted that may have stopped before the launcher went.
             retire_launcher(host, &note.launcher)?;
+            // An agent in a split has no workspace to open. Its pane may be there already.
+            let has_pane = herdr_pane::names_pane(&record.session);
+            if record.host == AgentHost::Herdr && (note.shares_tab || has_pane) {
+                record.worktree = worktree.path.to_string_lossy().into_owned();
+                let note = LaunchNote {
+                    record: record.clone(),
+                    ..note.clone()
+                };
+                let opened = host.launched_session(&note).map_err(DispatchError::Host)?;
+                record.session = opened.unwrap_or_else(|| herdr_pane::pending_id(&worktree.path));
+                return Ok(Leftover::Worktree(record));
+            }
             // Opening a worktree that is open already answers with its workspace.
             let opened = host
                 .open_worktree(&note.project, &worktree.path, label)

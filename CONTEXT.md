@@ -260,7 +260,7 @@ this file names things.
 - **unassigned**: carrying no assignee.
 - **dispatch**: what starting an assigned, never-dispatched task does (`ctrl+s`,
   `tsk status T12 started`, `tsk dispatch`). It creates a worktree from the task's base,
-  launches the assignee's profile there in a Herdr workspace, or in a Rex tab or pane as `placement` says (in the session tsk runs in), records the launch on the
+  launches the assignee's profile there in a Herdr workspace, a Rex tab (in the session tsk runs in), or a pane beside tsk as `placement` says, records the launch on the
   task, and sets `started`.
 - **start route**: how a start treats a task: plain for an unassigned task, a running agent,
   or the agent's own start; dispatch for an assigned task never dispatched; ask (board) or

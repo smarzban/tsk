@@ -74,7 +74,7 @@ fn is_full_session_id(id: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
 }
 
-fn is_session_id(id: &str) -> bool {
+pub(super) fn is_session_id(id: &str) -> bool {
     id.starts_with("session:") || id.starts_with(PENDING_PREFIX)
 }
 
@@ -1733,7 +1733,7 @@ fn resume_dirs(program: &Path, pane: &str) -> Result<Vec<String>, String> {
 }
 
 /// Whether `dir` is in `worktree`, which may be deleted by now.
-fn is_in(dir: &Path, worktree: &Path) -> bool {
+pub(super) fn is_in(dir: &Path, worktree: &Path) -> bool {
     if worktree.exists() {
         return super::reply::path_within(dir, worktree);
     }
@@ -1742,15 +1742,21 @@ fn is_in(dir: &Path, worktree: &Path) -> bool {
 }
 
 /// The number of the task whose agent or reviewer a pane labelled `label` is for.
-fn labelled_task(label: &str) -> Option<&str> {
+pub(super) fn labelled_task(label: &str) -> Option<&str> {
     agent_task(label).or_else(|| super::review::reviewed_task(label))
 }
 
 /// The number in `t<digits>-<profile>`, the label [`super::agent_name`] gives.
-fn agent_task(label: &str) -> Option<&str> {
-    let (number, profile) = label.strip_prefix('t')?.split_once('-')?;
+pub(super) fn agent_task(label: &str) -> Option<&str> {
+    let (number, profile) = split_agent_name(label)?;
+    (!profile.is_empty()).then_some(number)
+}
+
+/// The number and the profile in `t<digits>-<profile>`, or in the prefix `t<digits>-` of it.
+pub(super) fn split_agent_name(name: &str) -> Option<(&str, &str)> {
+    let (number, profile) = name.strip_prefix('t')?.split_once('-')?;
     let digits = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
-    (digits && !profile.is_empty()).then_some(number)
+    digits.then_some((number, profile))
 }
 
 /// Whether `label` is one that [`super::agent_name`] gives.
@@ -2381,7 +2387,7 @@ pub fn close_workspace(
 pub enum Closing {
     /// Its dispatch is cleaned up, the task's reviewers with it.
     Dispatch,
-    /// Its launch is taken back: the agent was just started there, so not finding it is unsure.
+    /// Its launch is taken back, and only what that opened closes: reviewers stay.
     Launch,
 }
 
@@ -2418,6 +2424,7 @@ fn close_agent_tab(
             done.closed |= close_exited_reviewers(program, found, None, number, worktree)?;
         }
         let own = own_agent_panes(program, found, (&ours, &theirs), here, worktree)?;
+        // The agent was just started there, so not finding it is unsure.
         if own.is_empty() && closing == Closing::Launch {
             return Err(format!(
                 "rex tab {tab} holds {}, and tsk cannot tell which pane this launch opened; close \

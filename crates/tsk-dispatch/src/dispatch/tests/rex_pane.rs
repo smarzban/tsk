@@ -1019,7 +1019,7 @@ fn a_tab_that_holds_no_other_task_closes_whole() {
         ("block:b", AGENT, "window:w"),
         ("block:r1", "review-t1-strict", "window:w"),
         ("block:r2", "review-t1-pi", "window:w"),
-        ("block:d", "diff-t1", "window:w"),
+        ("block:d", "notes", "window:w"),
         ("block:x", "notes", "window:w"),
     ];
     rex_layout(&shared.root, &["window:w"], &panes);

@@ -1,6 +1,6 @@
 ---
 title: Dispatch
-description: "Dispatch hands a tsk task to a coding agent in its own Git branch, worktree, and Herdr workspace or Rex tab or pane, then tidies them up when you complete it."
+description: "Dispatch hands a tsk task to a coding agent in its own Git branch, worktree, and Herdr workspace, Rex tab, or pane, then tidies them up when you complete it."
 head:
   - tag: title
     content: "tsk dispatch: hand a task to an agent in its own worktree"
@@ -10,7 +10,7 @@ head:
       content: "tsk dispatch: hand a task to an agent in its own worktree"
 ---
 
-Dispatch hands a task to a coding agent. The agent gets its own Git branch, worktree, and a Herdr workspace or Rex [tab or pane](#tab-or-pane). When you complete the task, tsk tidies them up.
+Dispatch hands a task to a coding agent. The agent gets its own Git branch, worktree, and a Herdr workspace, a Rex tab, or a [pane beside yours](#tab-or-pane). When you complete the task, tsk tidies them up.
 
 Dispatch needs [Herdr](/docs/install/#add-to-herdr) or [Rex](/docs/install/#add-to-rex), a task in a project that is a Git repository, and an agent assignee. The agent can also run [on another machine](#on-another-machine). Assigning works everywhere. On Windows, dispatch is a [preview](#windows-preview).
 
@@ -58,7 +58,7 @@ The picker lists every person ever assigned, so a typo stays. In the picker, sel
 Start an assigned task to dispatch it: `ctrl+s`, palette **set status: started**, or [`tsk status T12 started`](/docs/cli/#status). A dispatch:
 
 1. creates a branch and worktree from the task's [base branch](#base-branch),
-2. opens a Herdr workspace in the worktree, or in Rex a [tab or pane](#tab-or-pane) there, in the session you dispatch from,
+2. opens a Herdr workspace there, a Rex tab in the session you dispatch from, or a [pane where you dispatch from](#tab-or-pane),
 3. runs the assignee's profile command there,
 4. records the dispatch on the task and sets it to started, in one save.
 
@@ -112,16 +112,26 @@ When the host cannot say whether the agent still runs, the start is plain and la
 
 ### Tab or pane
 
-In Rex, an agent opens in a new tab. With the [`placement`](/docs/storage/#placement) setting it opens in the tab you dispatch from instead: in a pane beside yours, or in a minimized floating pane.
+An agent opens in a new Rex tab, or in a Herdr workspace of its own. The [`placement`](/docs/storage/#placement) setting opens it where you dispatch from instead:
 
-An agent in a pane shares its tab with you:
+| `placement` | In Rex | In Herdr |
+| --- | --- | --- |
+| `split` | A pane beside yours | A pane beside yours |
+| `minimized` | A minimized floating pane in your tab | A workspace, as with `tab` |
 
-- Only that pane is the agent's. Your other panes in the tab are left alone.
-- Cleanup closes that pane and the panes of the task's reviewers. The tab stays.
+An agent in a pane shares its Rex tab or Herdr workspace with you:
+
+- Only that pane is the agent's. Your other panes there are left alone.
+- Cleanup closes that pane and the panes of the task's reviewers. The tab or workspace stays.
+- In Herdr, keep the pane in its workspace and keep its name. tsk finds the agent by them. While it cannot tell whether a renamed or moved pane is the agent's, relaunch and cleanup refuse. Restore the name or the place, or close the pane.
 - Going to the agent with [`ctrl+g`](/docs/task-page/#go-to-the-agent) brings a minimized pane back.
 - If Rex cannot minimize the pane, the agent runs in the open floating pane and the status row says so.
 
-An agent's own tab can be shared too: the agent may dispatch another task from it, or you may open the board there. While the tab holds another task's agent or reviewer, or the pane tsk runs in, cleanup closes only the finished task's panes. The tab stays, and the result names what it holds.
+An agent's own tab or workspace can be shared too: the agent may dispatch another task from it, or you may open the board there. Cleanup then closes only the finished task's panes, and the result names what stays:
+
+- A Rex tab stays while it holds another task's agent or reviewer, or the pane tsk runs in.
+- A Herdr workspace stays while it holds another task's agent or reviewer.
+- When only other tasks' panes are left in a Herdr workspace, a relaunch opens the agent beside them.
 
 ### Names
 
@@ -139,7 +149,7 @@ Names come from the task number and title. For T12 `Fix login timeout`, assigned
 - When a name is taken, tsk appends `-2`, `-3`, and so on.
 - The worktree goes under `<worktrees>/<repo>/`, such as `~/.tsk/worktrees/app/tsk-t12-fix-login-timeout`. `<worktrees>` comes from [`[project."<path>"]`](/docs/storage/#project-settings), then [`[dispatch]`](/docs/storage/#worktree-location), then the `worktrees` folder in the [state directory](/docs/storage/#location).
 - tsk names the agent once Herdr detects it, so `herdr agent get t12-claude` finds it. If Herdr detects no agent within 30 seconds, it stays unnamed.
-- Once the agent has its name, tsk gives its Herdr pane the same name. The pane name outlives a [Herdr restart](#after-a-herdr-restart); the agent name does not.
+- Once the agent has its name, tsk gives its Herdr pane the same name. A [pane beside yours](#tab-or-pane) has it from the start. The pane name outlives a [Herdr restart](#after-a-herdr-restart); the agent name does not.
 - In Rex, the tab or pane opens in the session you dispatch from, without taking focus. It carries the agent name from the start. tsk finds the agent by its pane name, so renaming the tab is safe.
 - A Rex tab you move to another session with `rex window move --to` stays the agent's tab. Checks, replies, relaunch, and cleanup find it there.
 - In Rex, the pane stays open after the agent exits, so an error it printed stays readable. Cleanup closes the agent's tab or pane, never the session.
@@ -368,7 +378,7 @@ worktree  ~/.tsk/worktrees/app/tsk-t12-fix-login-timeout
 
 `y` relaunches and starts, `n` only starts, and `Esc` changes nothing. Palette **dispatch again** relaunches the cursor task without asking.
 
-A relaunch keeps the recorded base and names, even if the task's base changed since. In Herdr, it opens a new workspace on the kept worktree when the old one is closed. After a cleanup, it recreates the worktree from the kept branch, or from the original starting commit when the branch was deleted.
+A relaunch keeps the recorded base and names, even if the task's base changed since. In Herdr, it opens a new workspace on the kept worktree when the old one is closed, or a pane beside yours if [`placement`](/docs/storage/#placement) says so. After a cleanup, it recreates the worktree from the kept branch, or from the original starting commit when the branch was deleted.
 
 In Rex, a relaunch of an agent in its own tab picks where it runs from what is left in that tab. Panes in your other tabs never count:
 
@@ -413,7 +423,7 @@ branch    tsk/t12-fix-login-timeout
                                                      esc cancel
 ```
 
-On the card, **agent pane** means the dispatch's Herdr workspace. For a Rex dispatch in its own tab the card says **agent tab**.
+On the card, **agent pane** means the dispatch's Herdr workspace, or its pane when it [shares one](#tab-or-pane). For a Rex dispatch in its own tab the card says **agent tab**.
 
 The card opens once tsk has checked the worktree, which runs in the background. Meanwhile the status row says `checking T12's worktree…` and the board stays usable. `Esc` cancels the check. If the task, the cursor, or the marked set changes first, nothing opens and the status row says `cleanup check dropped · ctrl+d again`.
 
@@ -439,9 +449,9 @@ Completion is one save and one undo step, saved before any worktree is touched. 
 
 ### What cleanup removes
 
-Cleanup closes the dispatch's Herdr workspace, or its Rex tab or pane, and removes its worktree. It never closes your other tabs or panes, or your Rex session unless it is a [dispatch made before tabs](#names) holding only that task's agent.
+Cleanup closes the dispatch's Herdr workspace, Rex tab, or pane, and removes its worktree. It never closes your other tabs or panes, or your Rex session unless it is a [dispatch made before tabs](#names) holding only that task's agent.
 
-In Rex, cleanup removes only a worktree Git lists at the recorded path, inside the folder dispatch names for the branch. It deletes the branch only when merged into the recorded base:
+In Rex, and for an agent in a Herdr [pane](#tab-or-pane), cleanup removes only a worktree Git lists at the recorded path, inside the folder dispatch names for the branch. It deletes the branch only when merged into the recorded base:
 
 - It fetches the base first, so a merge on GitHub counts without a local pull. Right after `m` or `--merge`, it reuses the merge's pull request check and skips the fetch.
 - A squash or rebase merge leaves no Git ancestry, so with `gh` logged in, cleanup asks GitHub. It deletes the branch only when the pull request merged into the recorded base and its head is exactly the local branch tip.

@@ -400,8 +400,12 @@ impl TempDir {
     }
 
     fn herdr_request(&self) -> FocusRequest {
+        self.herdr_request_of("w9")
+    }
+
+    fn herdr_request_of(&self, session: &str) -> FocusRequest {
         let record = Dispatch {
-            session: "w9".into(),
+            session: session.into(),
             worktree: self.0.join("worktree").to_string_lossy().into_owned(),
             ..record(AgentHost::Herdr)
         };
@@ -420,6 +424,16 @@ fn in_herdr_the_agents_tab_comes_into_view_before_its_pane_gets_the_focus() {
         temp.herdr_focus_calls(),
         ["tab focus w9:t3", "agent focus w9:p2"]
     );
+}
+
+#[test]
+fn a_herdr_agent_in_a_split_is_found_as_its_pane() {
+    let temp = TempDir::new();
+    let mut host = temp.herdr(Some("t1-builder"), Some("t1-builder"));
+    let focus = focus_agent_with_host(&temp.herdr_request_of("w9/w9:p2"), &mut host);
+    assert_eq!(focus, Ok(PaneFocus::Shown));
+    let went = ["tab focus w9:t3", "agent focus w9:p2"];
+    assert_eq!(temp.herdr_focus_calls(), went);
 }
 
 #[test]

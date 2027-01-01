@@ -17,9 +17,12 @@ use crate::domain::{AgentHost, Dispatch};
 
 use serde_json::Value;
 
+use super::herdr_pane::{self, HerdrHere};
 use super::naming::Rename;
 use super::system::git::{canonical_cleanup_path, same_path};
-use super::system::herdr::{herdr_checkout_path, herdr_error_code, herdr_json};
+use super::system::herdr::{
+    herdr_checkout_path, herdr_json, herdr_refused_with, AGENT_NOT_FOUND, WORKSPACE_NOT_FOUND,
+};
 use super::AgentNaming;
 
 /// Which terminal host this invocation runs inside.
@@ -49,14 +52,18 @@ impl HostKind {
     /// Where in Rex this process runs (`REX_BLOCK`, `REX_SESSION`), which decides the session a
     /// Rex dispatch opens its tab in. Blank values count as unset.
     pub fn rex_here() -> super::rex::RexHere {
-        let var = |name: &str| {
-            std::env::var(name)
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-        };
         super::rex::RexHere {
-            block: var("REX_BLOCK"),
-            session: var("REX_SESSION"),
+            block: env_var("REX_BLOCK"),
+            session: env_var("REX_SESSION"),
+        }
+    }
+
+    /// The Herdr workspace and pane this process runs in (`HERDR_WORKSPACE_ID`, `HERDR_PANE_ID`),
+    /// which a diff and a split agent open beside.
+    pub fn herdr_here() -> HerdrHere {
+        HerdrHere {
+            workspace: env_var("HERDR_WORKSPACE_ID"),
+            pane: env_var("HERDR_PANE_ID"),
         }
     }
 
@@ -122,8 +129,10 @@ impl HostKind {
     /// host's own command.
     pub(super) fn workspace_open_on(self, cli: &Path, record: &Dispatch, worktree: &Path) -> bool {
         match self {
-            Self::Herdr => herdr_workspace_open_on(cli, &record.session, worktree),
-            Self::Rex => rex_dispatch_open(cli, record, worktree).unwrap_or(true),
+            Self::Herdr if !herdr_pane::names_pane(&record.session) => {
+                herdr_workspace_open_on(cli, &record.session, worktree)
+            }
+            Self::Herdr | Self::Rex => self.dispatch_open(cli, record, worktree).unwrap_or(true),
             Self::Standalone => false,
         }
     }
@@ -132,14 +141,14 @@ impl HostKind {
     /// than `worktree`. One that is closed gets a new workspace.
     ///
     /// Rex tabs name no checkout. A relaunch there opens its block in `worktree`, or types into a
-    /// shell it finds in it.
+    /// shell it finds in it. A pane in a shared Herdr workspace is found by its agent and worktree.
     pub(super) fn confirm_workspace(
         self,
         herdr: &Path,
         workspace_id: &str,
         worktree: &Path,
     ) -> Result<(), String> {
-        if self != Self::Herdr {
+        if self != Self::Herdr || herdr_pane::names_pane(workspace_id) {
             return Ok(());
         }
         match herdr_workspace_checkout(herdr, workspace_id)? {
@@ -157,7 +166,8 @@ impl HostKind {
     ///
     /// Rex knows no worktrees: the tab is looked up by its recorded id, and `worktree`
     /// (already registered with git at the recorded path) must sit where tsk puts a checkout of
-    /// its branch, `<root>/<repo>/<directory>`, whether or not the session is still open.
+    /// its branch, `<root>/<repo>/<directory>`, whether or not the session is still open. So it is for
+    /// an agent in one pane of a Herdr workspace, whose worktree git made.
     pub(super) fn worktree_workspace(
         self,
         cli: &Path,
@@ -166,12 +176,25 @@ impl HostKind {
         worktree: &Path,
     ) -> Result<(bool, bool), String> {
         match self {
-            Self::Herdr => herdr_worktree_workspace(cli, project, &record.session, worktree),
-            Self::Rex => Ok((
-                rex_dispatch_open(cli, record, worktree)?,
+            Self::Herdr if !herdr_pane::names_pane(&record.session) => {
+                herdr_worktree_workspace(cli, project, &record.session, worktree)
+            }
+            Self::Herdr | Self::Rex => Ok((
+                self.dispatch_open(cli, record, worktree)?,
                 follows_path_rule(project, &record.branch, worktree),
             )),
             Self::Standalone => Ok((false, true)),
+        }
+    }
+
+    /// Whether a dispatch whose worktree git made still has its tab or pane, or a reviewer's, open: for
+    /// the task that the branch of `record` names.
+    fn dispatch_open(self, cli: &Path, record: &Dispatch, worktree: &Path) -> Result<bool, String> {
+        let number = super::naming::task_of_branch(&record.branch);
+        match self {
+            Self::Rex => super::rex::dispatch_open(cli, &record.session, number, worktree),
+            Self::Herdr => herdr_pane::is_open(cli, &record.session, number, worktree),
+            Self::Standalone => Ok(false),
         }
     }
 
@@ -221,10 +244,10 @@ fn follows_path_rule_on(project: &Path, branch: &str, worktree: &Path, windows: 
         && same(repo, project.file_name())
 }
 
-/// [`super::rex::dispatch_open`] for the task that the branch of `record` names.
-fn rex_dispatch_open(cli: &Path, record: &Dispatch, worktree: &Path) -> Result<bool, String> {
-    let number = super::naming::task_of_branch(&record.branch);
-    super::rex::dispatch_open(cli, &record.session, number, worktree)
+/// The environment variable `name`. A blank value counts as unset.
+fn env_var(name: &str) -> Option<String> {
+    let value = std::env::var(name).ok();
+    value.filter(|value| !value.trim().is_empty())
 }
 
 /// Whether the recorded workspace is still open on `worktree`, a checkout already deleted.
@@ -251,11 +274,11 @@ fn herdr_workspace_checkout(
         "herdr",
         super::HERDR_CALL_TIMEOUT,
     )?;
+    if herdr_refused_with(&output, WORKSPACE_NOT_FOUND) {
+        return Ok(None);
+    }
     if !output.status.success() {
-        return match herdr_error_code(&output.stderr).as_deref() {
-            Some("workspace_not_found") => Ok(None),
-            _ => Err(herdr_json(output).expect_err("a failed call")),
-        };
+        return Err(herdr_json(output).expect_err("a failed call"));
     }
     let value = serde_json::from_slice::<Value>(&output.stdout).unwrap_or(Value::Null);
     Ok(Some(
@@ -308,8 +331,7 @@ fn herdr_rename_agent(naming: &AgentNaming, left: Duration) -> Rename {
         Ok(output) => output,
         Err(error) => return Rename::Final(Err(error)),
     };
-    let undetected = !output.status.success()
-        && herdr_error_code(&output.stderr).as_deref() == Some("agent_not_found");
+    let undetected = herdr_refused_with(&output, AGENT_NOT_FOUND);
     let result = herdr_json(output).map(|_| ());
     match result {
         Err(error) if undetected => Rename::Undetected(error),

@@ -25,6 +25,7 @@ use super::{
     },
     exec::ExecutionRouter,
     focus::{FocusError, FocusJob, FocusRequest, PaneFocus},
+    herdr_pane::HerdrHere,
     launcher::{launcher_file_name, launcher_stem},
     pr,
     reply::ReplyJob,
@@ -95,6 +96,8 @@ pub struct SystemDispatchHost {
     /// Where in Rex tsk runs (`REX_BLOCK`, `REX_SESSION`): a dispatch opens its tab in that
     /// session.
     rex_here: rex::RexHere,
+    /// Where in Herdr tsk runs: diffs and split agents open beside that pane.
+    herdr_here: HerdrHere,
     /// Pull requests a merge just saw merged, by project and branch, until the cleanup after
     /// it looks them up once ([`DispatchHost::note_merged`]). Shared with the clones that run
     /// merges and cleanups off the event loop.
@@ -104,8 +107,8 @@ pub struct SystemDispatchHost {
     /// Set for the length of one batch dispatch or bulk cleanup: what it learned of each
     /// repository once.
     probes: Option<RepoProbeCache>,
-    /// Set for the length of one batch dispatch: the Rex block that its last split opened. The next
-    /// one opens beside that, so the pane tsk runs in is halved once.
+    /// Set for the length of one batch dispatch: the Rex block or Herdr pane that its last split opened.
+    /// The next one opens beside that, so the pane tsk runs in is halved once.
     last_split: Option<std::sync::Arc<std::sync::Mutex<Option<String>>>>,
     /// Tells the board that work this host runs off its event loop landed.
     waker: WorkerWaker,
@@ -133,6 +136,7 @@ impl SystemDispatchHost {
             herdr: PathBuf::from("herdr"),
             rex: PathBuf::from("rex"),
             rex_here: rex::RexHere::default(),
+            herdr_here: HerdrHere::default(),
             merged: MergedPrs::default(),
             delete_on_merge: std::sync::Arc::default(),
             probes: None,
@@ -185,11 +189,18 @@ impl SystemDispatchHost {
         Self::in_state_dir(state_dir)
             .on(HostKind::detect())
             .in_rex(HostKind::rex_here())
+            .in_herdr(HostKind::herdr_here())
     }
 
     /// Open Rex dispatch tabs in the session `here` names. Tests name the stub's.
     pub fn in_rex(mut self, here: rex::RexHere) -> Self {
         self.rex_here = here;
+        self
+    }
+
+    /// Open diffs and split agents beside this Herdr pane.
+    pub fn in_herdr(mut self, here: HerdrHere) -> Self {
+        self.herdr_here = here;
         self
     }
 
@@ -400,6 +411,23 @@ impl DispatchHost for SystemDispatchHost {
 
     fn placement(&self, wanted: AgentPlacement) -> AgentPlacement {
         self.placement_impl(wanted)
+    }
+
+    fn create_checkout(
+        &mut self,
+        project: &Path,
+        branch: &str,
+        base: Option<&str>,
+    ) -> Result<CreatedWorktree, String> {
+        self.create_checkout_impl(project, branch, base)
+    }
+
+    fn open_agent_split(
+        &mut self,
+        agent: &str,
+        worktree: &Path,
+    ) -> Result<(String, String), String> {
+        self.open_agent_split_impl(agent, worktree)
     }
 
     fn open_agent_session(
@@ -668,6 +696,10 @@ impl DispatchHost for SystemDispatchHost {
 
     fn wait_before_retry(&mut self) {
         self.wait_before_retry_impl()
+    }
+
+    fn shares_workspace(&mut self, record: &Dispatch, number: u64) -> Result<bool, String> {
+        self.shares_workspace_impl(record, number)
     }
 
     fn close_task_workspace(

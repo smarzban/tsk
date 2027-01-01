@@ -9,6 +9,7 @@ mod elsewhere;
 mod error;
 pub mod exec;
 mod focus;
+mod herdr_pane;
 mod host;
 mod launch;
 mod launcher;
@@ -62,6 +63,7 @@ pub use exec::{EnvironmentExecutor, ExecServer, ExecutionRouter, LocalExecutor, 
 pub use focus::{
     focus_agent_with_host, FocusError, FocusJob, FocusRequest, PaneFocus, FOCUS_ELSEWHERE,
 };
+pub use herdr_pane::HerdrHere;
 pub use host::HostKind;
 pub use launch::{
     commit_launch, launch_bulk_job, launch_with_host, run_with_host, run_with_host_base,

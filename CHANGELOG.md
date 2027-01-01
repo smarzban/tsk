@@ -51,7 +51,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - `--fields` on `tsk list` and `tsk watch` picks one key inside an object, such as `block.why` or `review.done` ([short output](https://gettsk.sh/docs/cli/#short-output)).
 - A command in a terminal says once when an installed agent skill is older than your `tsk`, and how to update it ([agent skill](https://gettsk.sh/docs/install/#agent-skill)).
 - `ctrl+g` on a dispatched task, or `tsk focus T12`, goes to the pane its agent runs in, in Herdr and Rex ([go to the agent](https://gettsk.sh/docs/task-page/#go-to-the-agent)).
-- `placement = "split"` or `"minimized"` in `config.toml` opens agents in Rex as a pane in the tab you dispatch from, not a new tab ([setting](https://gettsk.sh/docs/storage/#placement)).
+- `placement = "split"` in `config.toml` opens agents in a pane beside yours, in Herdr and Rex. `"minimized"` opens a minimized pane in Rex ([setting](https://gettsk.sh/docs/storage/#placement)).
 - A name list completes projects, threads, assignees, machines, branches, and tasks while you type a quick-add token ([name list](https://gettsk.sh/docs/capture/#name-list)).
 
 ### Changed

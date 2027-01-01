@@ -213,7 +213,7 @@ pub trait DispatchHost {
         Err("checking a recorded dispatch is not supported".into())
     }
     /// The workspace an interrupted launch sent its agent to, `None` when it never opened one or
-    /// that one is closed.
+    /// that one is closed. For a launch that stopped before that, the pane it opened to send it to.
     /// Only a host that launches as a command learns the id after the launch: it looks for a tab
     /// with the agent's name that was not there before ([`Self::tabs_named`]).
     fn launched_session(&mut self, note: &LaunchNote) -> Result<Option<String>, String> {
@@ -450,7 +450,8 @@ pub trait DispatchHost {
         Err("this host cannot replace an agent pane".into())
     }
     /// Open a new pane running `command` in `worktree`, labelled `label`, beside `anchor` in its
-    /// session, after the agent's own pane was closed: the new pane id. Nothing is closed.
+    /// session, after the agent's own pane was closed: the new pane id. Nothing is closed. A host
+    /// that types the launch line opens a shell there, whatever `command` is.
     fn add_agent_pane(
         &mut self,
         _anchor: &str,
@@ -520,7 +521,7 @@ pub trait DispatchHost {
             "this host cannot open a reviewer pane".into(),
         ))
     }
-    /// Close only the reviewer pane or block `pane_id` (used to roll back a failed launch).
+    /// Close only the pane or block `pane_id`, a reviewer's or one that a failed launch added.
     fn close_review_pane(&mut self, _pane_id: &str) -> Result<(), String> {
         Err("this host cannot close a reviewer pane".into())
     }
@@ -546,6 +547,26 @@ pub trait DispatchHost {
     /// that it can open another one beside.
     fn placement(&self, _wanted: AgentPlacement) -> AgentPlacement {
         AgentPlacement::Tab
+    }
+    /// Make a worktree with git alone, for an agent that opens in a pane of a workspace it shares.
+    /// Its workspace id is provisional until [`Self::open_agent_split`].
+    fn create_checkout(
+        &mut self,
+        _project: &Path,
+        _branch: &str,
+        _base: Option<&str>,
+    ) -> Result<CreatedWorktree, String> {
+        Err("this host cannot open an agent in a split".into())
+    }
+    /// Open a shell in `worktree` beside the pane tsk runs in, named for `agent`, for the launch line:
+    /// `(workspace id, pane id)`. Only a host whose [`Self::placement`] answers a split, and that does
+    /// not [launch as a command](Self::launches_as_command), has one.
+    fn open_agent_split(
+        &mut self,
+        _agent: &str,
+        _worktree: &Path,
+    ) -> Result<(String, String), String> {
+        Err("this host cannot open an agent in a split".into())
     }
     /// Open the tab or pane that runs `command` in `worktree`, labelled `label`: `(workspace id,
     /// pane id, note)`, with a note on what did not go as asked. `placement` is what
@@ -610,6 +631,12 @@ pub trait DispatchHost {
     /// The pause before cleanup checks a worktree again that files still in use blocked: a
     /// closed workspace's agent may take a moment to exit.
     fn wait_before_retry(&mut self) {}
+    /// Whether the workspace of task `number`'s dispatch, `record`, holds more than the task: its agent
+    /// opened as one pane of it, or another task's did since. It then stays open, so the host cannot
+    /// remove the worktree with it.
+    fn shares_workspace(&mut self, _record: &Dispatch, _number: u64) -> Result<bool, String> {
+        Ok(false)
+    }
     /// Close the workspace of task `number`'s dispatch, `record`. Rex needs the task to
     /// tell its agent from other work in a session a dispatch from before tabs opened.
     fn close_task_workspace(

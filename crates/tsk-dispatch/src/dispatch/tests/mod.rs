@@ -4,6 +4,8 @@ mod claim;
 mod cleanup;
 mod exec;
 mod focus;
+#[cfg(unix)]
+mod herdr_pane;
 mod herdr_restart;
 mod kit;
 mod launch;

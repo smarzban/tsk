@@ -208,10 +208,15 @@ pub(in crate::dispatch) fn clean_here(
     let (worktree, deletion, workspace) = if preview.inspection.worktree_exists {
         let workspace_removed = host_kind.is_hosted() && preview.inspection.workspace_exists;
         let windows = host.platform() == HostPlatform::Windows;
-        let herdr_removes = workspace_removed && !windows && !host.launches_as_command();
-        // Rex has no worktree of its own to remove, and on Windows a running agent holds its files:
-        // close first, so no agent runs in the checkout, then remove it with git, which refuses
-        // uncommitted work.
+        let herdr_removes = workspace_removed
+            && !windows
+            && !host.launches_as_command()
+            && !host
+                .shares_workspace(&preview.record, preview.number)
+                .map_err(CleanupError::Host)?;
+        // Rex has no worktree of its own to remove, a Herdr workspace that others share stays open, and on
+        // Windows a running agent holds its files: close first, so no agent runs in the checkout, then
+        // remove it with git, which refuses uncommitted work.
         let closed = match workspace_removed && !herdr_removes {
             true => host
                 .close_task_workspace(&preview.record, preview.number)

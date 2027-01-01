@@ -9,7 +9,9 @@ use std::sync::atomic::Ordering;
 
 use uuid::Uuid;
 
-use crate::agents::{AgentPlacement, AgentProfiles};
+#[cfg(unix)]
+use crate::agents::AgentPlacement;
+use crate::agents::AgentProfiles;
 use crate::domain::{AgentHost, DomainState};
 #[cfg(unix)]
 use crate::domain::{ProvenanceOrigin, TaskScope};
