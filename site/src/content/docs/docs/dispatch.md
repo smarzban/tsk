@@ -132,7 +132,7 @@ An agent's own tab or workspace can be shared too: the agent may dispatch anothe
 
 - A Rex tab stays while it holds another task's agent or reviewer, or the pane tsk runs in.
 - A Herdr workspace stays while it holds another task's agent or reviewer.
-- When only other tasks' panes are left in a Herdr workspace, a relaunch opens the agent beside them.
+- When a Herdr workspace is open on the worktree already, and none of its panes is the agent's, a launch opens the agent in a new pane beside them.
 
 ### Names
 

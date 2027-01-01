@@ -98,6 +98,15 @@ pub(in crate::dispatch) fn herdr_pane_list(
     Ok(herdr_json(output)?)
 }
 
+/// `herdr pane list`, of every workspace.
+pub(in crate::dispatch) fn herdr_all_panes(program: &Path) -> Result<Value, String> {
+    herdr_json(crate::process::output(
+        Command::new(program).args(["pane", "list"]),
+        "herdr",
+        HERDR_CALL_TIMEOUT,
+    )?)
+}
+
 /// The pane a `herdr pane list` answer gives the agent `agent`: the pane labelled with its
 /// name, or with the prefix `t<n>-` of it, else the workspace's root pane (a dispatch from before tsk
 /// labelled panes).

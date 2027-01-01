@@ -711,8 +711,11 @@ impl DispatchHost for SystemDispatchHost {
         self.shares_workspace_impl(record, number)
     }
 
-    fn has_other_tasks(&mut self, record: &Dispatch, number: u64) -> Result<bool, String> {
-        self.has_other_tasks_impl(record, number)
+    fn open_panes(&mut self) -> Result<Vec<String>, String> {
+        match self.rex() {
+            true => Ok(Vec::new()),
+            false => herdr_pane::all_open(&self.herdr),
+        }
     }
 
     fn close_task_workspace(

@@ -184,20 +184,8 @@ impl SystemDispatchHost {
         if herdr_pane::names_pane(&record.session) {
             return Ok(true);
         }
-        self.has_other_tasks_impl(record, number)
-    }
-
-    pub(super) fn has_other_tasks_impl(
-        &self,
-        record: &Dispatch,
-        number: u64,
-    ) -> Result<bool, String> {
-        if self.rex() || record.host != AgentHost::Herdr {
-            return Ok(false);
-        }
-        let workspace = herdr_pane::workspace_of(&record.session);
-        let shared = self.shared(workspace, number, Path::new(&record.worktree))?;
-        herdr_pane::has_neighbours(&self.herdr, workspace, &shared)
+        let shared = self.shared(&record.session, number, Path::new(&record.worktree))?;
+        herdr_pane::has_neighbours(&self.herdr, &record.session, &shared)
     }
 
     /// Task `number` on `worktree` in `workspace`, and the agents of other tasks that the board has on

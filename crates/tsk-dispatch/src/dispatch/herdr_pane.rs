@@ -14,8 +14,8 @@ use super::{
     review::is_review_of,
     rex::{self, Closing},
     system::herdr::{
-        herdr_close_pane, herdr_label_pane_with, herdr_pane_agent, herdr_pane_get, herdr_pane_list,
-        herdr_split_right, HERDR_LABEL_TIMEOUT,
+        herdr_all_panes, herdr_close_pane, herdr_label_pane_with, herdr_pane_agent, herdr_pane_get,
+        herdr_pane_list, herdr_split_right, HERDR_LABEL_TIMEOUT,
     },
     PaneAgent, RootPaneError, WorkspaceClosed,
 };
@@ -138,6 +138,12 @@ fn listed(program: &Path, workspace: &str) -> Result<Vec<Pane>, String> {
         Err(RootPaneError::WorkspaceGone(_)) => Ok(Vec::new()),
         Err(RootPaneError::Failed(reason)) => Err(reason),
     }
+}
+
+/// The ids of the panes in all workspaces.
+pub(super) fn all_open(program: &Path) -> Result<Vec<String>, String> {
+    let open = panes(&herdr_all_panes(program)?)?;
+    Ok(open.into_iter().map(|pane| pane.id).collect())
 }
 
 /// The agent that a recorded pane is looked up for.

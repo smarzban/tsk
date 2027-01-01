@@ -901,9 +901,11 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   closes only the task's own panes (`DispatchHost::shares_workspace`) and git removes the worktree. The
   store tells of such a pane also when its label is gone, read at that moment and not when the cleanup
   was planned: one before it in the same run may have ended the neighbour.
-- Herdr opens the new checkout of a cleaned task in the workspace that stayed open at its path, and answers
-  with a root pane that is another task's by now. So `DispatchHost::has_other_tasks` is asked before the
-  checkout is made, and the agent gets a pane beside that one. The same id alone proves nothing.
+- Herdr opens a checkout in a workspace that is open on its path already, and answers with its root pane,
+  which may be another task's. So every launch that has Herdr open one lists all panes first
+  (`DispatchHost::open_panes`). A root pane from before is not the launch's: the agent gets a pane beside it
+  (`launch::not_ours`). The launch note keeps that list for whoever picks the launch up. Never go by the
+  recorded workspace or an equal id instead. Without the list nothing launches.
 - A Herdr pane may move to another workspace, tsk's own too. The workspace of a split is the one that
   `pane split` answers with, never `HERDR_WORKSPACE_ID`.
 - An interrupted launch into a shared tab is picked up as its pane, which only the note can tell

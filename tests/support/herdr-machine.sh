@@ -85,6 +85,17 @@ case "$verb" in
   printf '{"result":{"workspace":{"worktree":{"path":"%s"}}}}\n' "$(cat "$h/$1/path")"
   ;;
 "pane list")
+  if [ $# -eq 0 ]; then
+    printf '{"result":{"panes":['
+    comma=
+    for known in "$h"/w*; do
+      [ -d "$known" ] || continue
+      printf '%s{"pane_id":"%s:p1"}' "$comma" "${known##*/}"
+      comma=,
+    done
+    echo ']}}'
+    exit
+  fi
   [ -d "$h/$2" ] || gone workspace_not_found
   label=$(cat "$h/$2/label" 2>/dev/null || true)
   printf '{"result":{"panes":[{"pane_id":"%s:p1","label":"%s"}]}}\n' "$2" "$label"

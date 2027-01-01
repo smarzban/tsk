@@ -554,6 +554,11 @@ fn launch_here_with_settings(
     let placement = host.placement(dispatch_settings.placement_in(profile, settings.as_ref()));
     // The agent opens in a pane that waits for the launch line, in no workspace of its own.
     let splits = placement == AgentPlacement::Split && !host.launches_as_command();
+    // Whatever is open by now is not the launch's, also where Herdr answers with it.
+    let open_before = match agent_host == AgentHost::Herdr && !splits {
+        true => Some(host.open_panes().map_err(DispatchError::Host)?),
+        false => None,
+    };
     // What a note says of this launch: complete but for what the step it names still makes.
     let creating = |root: Option<PathBuf>, branch: &str, base: LaunchBase| LaunchNote {
         stage: LaunchStage::Creating,
@@ -581,7 +586,7 @@ fn launch_here_with_settings(
         agent: agent.clone(),
         launcher: String::new(),
         naming: None,
-        tabs_before: None,
+        tabs_before: open_before.clone(),
         shares_tab: PaneUse::New(placement).shares_tab(),
         undo: None,
     };
@@ -619,15 +624,6 @@ fn launch_here_with_settings(
                         theirs.path.display()
                     )));
                 }
-                // Another task's pane may have kept the workspace open. Herdr then opens the checkout in
-                // it again, and its root pane is that one's by now. Asked before anything is made: the
-                // id alone does not tell, as Herdr may give it to a new workspace.
-                let held = match !splits && agent_host == AgentHost::Herdr {
-                    true => host
-                        .has_other_tasks(existing, number)
-                        .map_err(DispatchError::Host)?,
-                    false => false,
-                };
                 claim.note(&note).map_err(DispatchError::Host)?;
                 // Herdr's create command deliberately handles both cases: it creates a missing
                 // branch from the recorded base, or checks out an existing retained branch.
@@ -635,9 +631,7 @@ fn launch_here_with_settings(
                 let place = (existing.branch.as_str(), from);
                 let recreated = make_checkout(host, project, splits, place, &label)
                     .map_err(|reason| create_failed(host, &claim, &note, reason))?;
-                if held && recreated.workspace_id == herdr_pane::workspace_of(&existing.session) {
-                    beside = Some(recreated.root_pane_id.clone());
-                }
+                beside = not_ours(open_before.as_deref(), &recreated);
                 (
                     recreated.path.to_string_lossy().into_owned(),
                     recreated.branch,
@@ -699,6 +693,7 @@ fn launch_here_with_settings(
                 let folder = Path::new(&existing.worktree);
                 let reopened = open_place(host, splits, project, folder, &label)
                     .map_err(DispatchError::Host)?;
+                beside = not_ours(open_before.as_deref(), &reopened);
                 (
                     reopened.path.to_string_lossy().into_owned(),
                     existing.branch.clone(),
@@ -755,6 +750,7 @@ fn launch_here_with_settings(
             );
             let created = make_checkout(host, project, splits, place, &label)
                 .map_err(|reason| create_failed(host, &claim, &note, reason))?;
+            beside = not_ours(open_before.as_deref(), &created);
             let made = Created::Worktree {
                 branch_from: choice.commit.clone(),
             };
@@ -978,6 +974,14 @@ fn noting_left(
         false => error,
         true => error.noting(&kept_worktree(&record.worktree)),
     }
+}
+
+/// The root pane that the host answered with for a launch, when it was open before. Herdr opens a
+/// checkout in the workspace that is open on its path already, whoever works there by now. The id of a
+/// workspace or a pane says nothing by itself, as Herdr gives those of closed ones to new ones.
+pub(super) fn not_ours(open_before: Option<&[String]>, opened: &CreatedWorktree) -> Option<String> {
+    let root = &opened.root_pane_id;
+    open_before?.contains(root).then(|| root.clone())
 }
 
 /// Check out the worktree a launch works in. One whose agent `splits` gets no workspace.

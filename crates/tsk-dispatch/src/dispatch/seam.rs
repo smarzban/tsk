@@ -568,6 +568,11 @@ pub trait DispatchHost {
     ) -> Result<(String, String), String> {
         Err("this host cannot open an agent in a split".into())
     }
+    /// The ids of all panes that are open now, for a launch to know which one it did not open. Only Herdr
+    /// has any to tell: it may answer with a workspace that was open already.
+    fn open_panes(&mut self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
     /// [`Self::open_agent_split`] beside the pane `anchor`, in whatever workspace that is.
     fn open_agent_beside(
         &mut self,
@@ -644,11 +649,6 @@ pub trait DispatchHost {
     /// opened as one pane of it, or another task's did since. It then stays open, so the host cannot
     /// remove the worktree with it.
     fn shares_workspace(&mut self, _record: &Dispatch, _number: u64) -> Result<bool, String> {
-        Ok(false)
-    }
-    /// Whether the Herdr workspace that task `number`'s dispatch, `record`, was in holds a pane of another
-    /// task now. Unlike [`Self::shares_workspace`] it looks there for an agent that had one pane, too.
-    fn has_other_tasks(&mut self, _record: &Dispatch, _number: u64) -> Result<bool, String> {
         Ok(false)
     }
     /// Close the workspace of task `number`'s dispatch, `record`. Rex needs the task to

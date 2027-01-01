@@ -25,7 +25,7 @@ use super::{
     cleanup::CleanupError,
     exec::{look_up, FoundLaunch, LaunchAck},
     herdr_pane,
-    launch::LaunchUndo,
+    launch::{not_ours, LaunchUndo},
     naming::workspace_label,
     record, AgentNaming, DispatchError, DispatchHost, HostKind,
 };
@@ -87,7 +87,8 @@ pub struct LaunchNote {
     /// The naming still owed to the agent once its record is saved.
     pub naming: Option<AgentNaming>,
     /// The tabs that carried the agent's name before the launch opened its own, and their panes of
-    /// that name, so none of them is taken for it. `None` when the host could not say.
+    /// that name, so none of them is taken for it. In Herdr the ids of all panes that were open before it
+    /// made its worktree. `None` when the host could not say, or no such look was needed.
     pub tabs_before: Option<Vec<String>>,
     /// The launch opens one pane in a tab it shares, so a host asked what it opened names that
     /// pane and never the tab.
@@ -624,7 +625,11 @@ pub(super) fn leftover(
                 .open_worktree(&note.project, &worktree.path, label)
                 .map_err(DispatchError::Host)?;
             record.worktree = opened.path.to_string_lossy().into_owned();
-            record.session = opened.workspace_id;
+            // A workspace from before that launch is not its own. The pane opens beside what is there.
+            record.session = match not_ours(note.tabs_before.as_deref(), &opened) {
+                Some(_) => herdr_pane::pending_id(&worktree.path),
+                None => opened.workspace_id,
+            };
             Ok(Leftover::Worktree(record))
         }
         // Its launcher deletes itself as the agent starts: while it is there, none has, and no

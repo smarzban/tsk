@@ -25,19 +25,20 @@ fail() { echo "{\"error\":{\"code\":\"$1\",\"message\":\"$1\"}}" >&2; exit 1; }
 next() { n=$(($(cat "$root/count" 2>/dev/null || echo 1) + 1)); echo $n > "$root/count"; }
 read_pane() { IFS='|' read -r space label cwd agent < "$1"; }
 pane() { printf '%s|%s|%s|%s\n' "$2" "$3" "$4" "$5" > "$root/panes/$1"; }
+real() { [ -z "$1" ] || (cd "$1" 2>/dev/null && pwd -P); }
 opened() {
   printf '{"result":{"workspace":{"workspace_id":"%s"},"root_pane":{"pane_id":"%s"},' "$1" "$2"
   printf '"worktree":{"path":"%s","branch":"%s"}}}' "$3" "$4"
 }
 case "$1 $2" in
 "pane list")
-  [ -e "$root/spaces/$4" ] || fail workspace_not_found
+  [ -z "$4" ] || [ -e "$root/spaces/$4" ] || fail workspace_not_found
   printf '{"result":{"panes":['
   sep=
   for file in "$root"/panes/*; do
     [ -e "$file" ] || continue
     read_pane "$file"
-    [ "$space" = "$4" ] || continue
+    [ -z "$4" ] || [ "$space" = "$4" ] || continue
     printf '%s{"pane_id":"%s","label":"%s","cwd":"%s"}' "$sep" "$(basename "$file")" "$label" "$cwd"
     sep=,
   done
@@ -61,12 +62,16 @@ case "$1 $2" in
   [ -n "$agent" ] || fail agent_not_found
   [ "$agent" != unnamed ] || { echo '{"result":{"agent":{}}}'; exit; }
   printf '{"result":{"agent":{"name":"%s"}}}' "$agent" ;;
-"worktree create")
+"worktree create" | "worktree open")
   project=$4 branch=$6 path=$8 base=${10}
-  git -C "$project" worktree add -q -b "$branch" "$path" "$base" || fail git
+  if [ "$2" = open ]; then
+    path=$6 branch=
+  else
+    git -C "$project" worktree add -q -b "$branch" "$path" "$base" || fail git
+  fi
   # A workspace that is open on that path already is used again, with whoever is in it.
   for file in "$root"/spaces/*; do
-    [ "$(cat "$file")" = "$path" ] || continue
+    [ "$(real "$(cat "$file")")" = "$(real "$path")" ] || continue
     for first in "$root"/panes/*; do
       read_pane "$first"
       [ "$space" = "$(basename "$file")" ] || continue
@@ -283,6 +288,17 @@ impl Board {
 
     /// What an interrupted launch of the task noted last, `stage` being how far it got.
     fn interrupted(&self, id: Uuid, stage: LaunchStage, record: &Dispatch) {
+        self.interrupted_with(id, stage, record, true, None);
+    }
+
+    fn interrupted_with(
+        &self,
+        id: Uuid,
+        stage: LaunchStage,
+        record: &Dispatch,
+        shares_tab: bool,
+        tabs_before: Option<Vec<String>>,
+    ) {
         let (claim, _) = LaunchClaim::take(&self.root.join("state"), id).expect("claim");
         let mut record = record.clone();
         record.at = SystemTime::now() - Duration::from_secs(3600);
@@ -295,8 +311,8 @@ impl Board {
                 agent: AGENT.into(),
                 launcher: String::new(),
                 naming: None,
-                tabs_before: None,
-                shares_tab: true,
+                tabs_before,
+                shares_tab,
                 undo: None,
             })
             .expect("note");
@@ -811,9 +827,47 @@ fn a_cleaned_task_never_launches_into_the_pane_that_kept_its_workspace() {
     assert!(board.root.join("spaces/w2").exists());
 }
 
+/// The record names the place of the last launch by then, and not the workspace that stayed open.
+#[test]
+fn a_cleaned_task_never_launches_into_a_workspace_from_before_its_last_launch() {
+    let (mut board, id, record) = Board::dispatched("reused-later", "tab");
+    board.pane("w2:p1", "w2", AGENT, Path::new(&record.worktree), AGENT);
+    let other = "t9-implementer";
+    board.pane("w2:p2", "w2", other, Path::new("/elsewhere"), other);
+    board.clean(id);
+    board.profiles = placing("split");
+    let record = board.dispatch(id, true).expect("split");
+    let pane = record.session.strip_prefix("w1/").expect("beside tsk");
+    board.runs(pane, AGENT, &record);
+    board.clean(id);
+    assert_eq!(board.panes(), ["w1:p1", "w2:p2"]);
+
+    board.profiles = placing("tab");
+    let record = board.dispatch(id, true).expect("relaunch");
+    let changes = board.changes();
+    assert!(
+        !changes.iter().any(|call| call.contains("pane run w2:p2")),
+        "{changes:?}"
+    );
+    let pane = record.session.strip_prefix("w2/").expect("a pane there");
+    board.pane(pane, "w2", AGENT, Path::new(&record.worktree), AGENT);
+    board.clean(id);
+    assert_eq!(board.panes(), ["w1:p1", "w2:p2"]);
+    assert!(board.root.join("spaces/w2").exists());
+}
+
 /// Herdr may open the checkout in a workspace that another task's agent is in, so an unknown stops it.
 #[test]
-fn a_cleaned_task_launches_nothing_while_herdr_does_not_say_who_is_in_its_workspace() {
+fn nothing_launches_while_herdr_does_not_say_what_is_open() {
+    let mut board = Board::new("unknown", "tab");
+    let id = board.task("one");
+    board.fails("pane-list", true);
+    board.dispatch(id, false).expect_err("no launch");
+    assert_eq!(board.changes(), Vec::<String>::new());
+    board.fails("pane-list", false);
+    board.dispatch(id, false).expect("launch");
+
+    // A cleaned task alike.
     let (mut board, id, record) = Board::dispatched("reused-unknown", "split");
     board.clean(id);
     board.profiles = placing("tab");
@@ -823,6 +877,125 @@ fn a_cleaned_task_launches_nothing_while_herdr_does_not_say_who_is_in_its_worksp
     assert!(!Path::new(&record.worktree).exists());
     board.fails("pane-list", false);
     board.dispatch(id, true).expect("relaunch");
+}
+
+/// The workspace `w9` was open on the worktree before, with a pane that nothing says whose it is.
+fn open_in_w9(board: &Board, worktree: &str) {
+    fs::write(board.root.join("spaces/w9"), format!("{worktree}\n")).expect("workspace");
+    board.pane("w9:p1", "w9", "", Path::new("/elsewhere"), "unnamed");
+}
+
+/// The agent opens beside the pane of `w9`, and one that fails takes only itself back.
+fn opens_beside_w9(board: &mut Board, id: Uuid, again: bool) {
+    board.fails("pane-run", true);
+    board.dispatch(id, again).expect_err("no launch");
+    assert_eq!(board.panes(), ["w1:p1", "w9:p1"]);
+    assert!(board.root.join("spaces/w9").exists());
+    board.fails("pane-run", false);
+    let record = board.dispatch(id, again).expect("launch");
+    let changes = board.changes();
+    assert!(
+        !changes.iter().any(|call| call.contains("pane run w9:p1")),
+        "{changes:?}"
+    );
+    let pane = record.session.strip_prefix("w9/").expect("a pane there");
+    assert!(changes.iter().any(|call| call.contains(pane)));
+    board.pane(pane, "w9", AGENT, Path::new(&record.worktree), AGENT);
+    board.clean(id);
+    assert_eq!(board.panes(), ["w1:p1", "w9:p1"]);
+    assert!(board.root.join("spaces/w9").exists());
+    assert!(!Path::new(&record.worktree).exists());
+}
+
+#[test]
+fn a_kept_worktree_that_is_open_already_gets_a_pane_of_its_own() {
+    let (mut board, id, record) = Board::dispatched("kept-open", "split");
+    fs::remove_file(board.root.join("panes/w1:p2")).expect("pane");
+    open_in_w9(&board, &record.worktree);
+    board.profiles = placing("tab");
+    opens_beside_w9(&mut board, id, true);
+}
+
+#[test]
+fn a_first_launch_never_types_into_a_workspace_that_was_open_already() {
+    let (mut board, id, record) = Board::dispatched("first", "split");
+    board.clean(id);
+    let id = board.forget_dispatch();
+    open_in_w9(&board, &record.worktree);
+    board.profiles = placing("tab");
+    opens_beside_w9(&mut board, id, false);
+}
+
+#[test]
+fn an_interrupted_launch_that_got_an_open_workspace_goes_on_beside_what_is_there() {
+    let (mut board, _, mut record) = Board::dispatched("interrupted-open", "split");
+    fs::remove_file(board.root.join("panes/w1:p2")).expect("pane");
+    open_in_w9(&board, &record.worktree);
+    record.session = String::new();
+    let id = board.forget_dispatch();
+    board.profiles = placing("tab");
+    let before = Some(vec!["w1:p1".to_string(), "w9:p1".to_string()]);
+    board.interrupted_with(id, LaunchStage::Creating, &record, false, before);
+    let launched = board.dispatch(id, false).expect("launch");
+    let changes = board.changes();
+    assert!(
+        !changes.iter().any(|call| call.contains("pane run w9:p1")),
+        "{changes:?}"
+    );
+    assert!(launched.session.starts_with("w9/"), "{launched:?}");
+}
+
+/// Its root pane was not open before that launch, so it is the one that waits for the agent.
+#[test]
+fn an_interrupted_launch_goes_on_in_the_workspace_that_it_opened() {
+    let (mut board, _, mut record) = Board::dispatched("interrupted-own", "tab");
+    record.session = String::new();
+    let id = board.forget_dispatch();
+    let before = Some(vec!["w1:p1".to_string()]);
+    board.interrupted_with(id, LaunchStage::Creating, &record, false, before);
+    let launched = board.dispatch(id, false).expect("launch");
+    assert_eq!(launched.session, "w2");
+    let changes = board.changes();
+    assert!(
+        changes.iter().any(|call| call.contains("pane run w2:p1")),
+        "{changes:?}"
+    );
+    assert_eq!(board.panes(), ["w1:p1", "w2:p1"]);
+}
+
+/// The note of a launch says what was open, or whoever picks it up could not tell.
+#[test]
+fn a_launch_notes_the_panes_from_before_it() {
+    let mut board = Board::new("noted", "tab");
+    let id = board.task("one");
+    board.fails("worktree-create", true);
+    board.dispatch(id, false).expect_err("no worktree");
+    let noted = board.root.join("noted");
+    let script = format!(
+        "#!/bin/sh\ncat {0}/state/launching/* > {0}/noted\nexec {0}/herdr-real \"$@\"\n",
+        board.root.display()
+    );
+    fs::rename(board.root.join("herdr"), board.root.join("herdr-real")).expect("stub");
+    crate::test_stub::write_stub(&board.root.join("herdr"), &script, 0o755);
+    board.dispatch(id, false).expect_err("no worktree");
+    let noted = fs::read_to_string(noted).expect("note");
+    assert!(noted.contains("w1:p1"), "{noted}");
+}
+
+/// Herdr gives the ids of what was closed to what is new, so they alone do not say that it was there.
+#[test]
+fn a_new_workspace_with_the_id_of_a_closed_one_is_the_agents_own() {
+    let (mut board, id, _) = Board::dispatched("same-id", "tab");
+    board.clean(id);
+    fs::remove_file(board.root.join("panes/w2:p1")).expect("pane");
+    fs::write(board.root.join("count"), "1").expect("count");
+    let record = board.dispatch(id, true).expect("relaunch");
+    assert_eq!(record.session, "w2");
+    let changes = board.changes();
+    assert!(
+        changes.iter().any(|call| call.contains("pane run w2:p1")),
+        "{changes:?}"
+    );
 }
 
 #[test]
