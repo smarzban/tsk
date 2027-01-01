@@ -267,6 +267,10 @@ impl DispatchHost for FakeHost {
         Ok(true)
     }
 
+    fn dispatch_settings(&self) -> Result<crate::agents::DispatchSettings, String> {
+        crate::agents::DispatchSettings::load(self.store.path()).map_err(|error| error.to_string())
+    }
+
     fn resolve_base(&mut self, _: &Path) -> Result<String, String> {
         Ok("main".into())
     }

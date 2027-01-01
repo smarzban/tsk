@@ -190,17 +190,20 @@ impl LaunchBatch {
 }
 
 /// What one batch dispatch or bulk cleanup learns of a repository once and reuses for every
-/// task in it: whether it is a git repository, the base a dispatch starts from, and whether a
-/// recorded base ref exists. Nothing the batch itself changes (worktree and branch listings,
-/// host workspaces) and nothing that guards work against loss (a worktree's status, a branch's
-/// tip, whether it is checked out) is kept: those are read fresh every time. A failed probe is
-/// not kept either, so the next task asks again.
+/// task in it: whether it is a git repository, whether it has a remote, the base a dispatch
+/// starts from, and whether a recorded base ref exists. Nothing the batch itself changes
+/// (worktree and branch listings, host workspaces) and nothing that guards work against loss
+/// (a worktree's status, a branch's tip, whether it is checked out) is kept: those are read
+/// fresh every time. A failed probe is not kept either, except `has_remote`, which caches its
+/// conservative `false` fallback so every task in the batch sees one answer without repeating a
+/// failing or timed-out Git check.
 #[derive(Debug, Clone, Default)]
 pub struct RepoProbeCache(std::sync::Arc<std::sync::Mutex<RepoProbes>>);
 
 #[derive(Debug, Default)]
 struct RepoProbes {
     git_repos: std::collections::HashMap<PathBuf, bool>,
+    remotes: std::collections::HashMap<PathBuf, bool>,
     bases: std::collections::HashMap<(PathBuf, Option<String>), crate::git_base::ResolvedBase>,
     base_refs: std::collections::HashMap<(PathBuf, String), bool>,
 }
@@ -237,6 +240,15 @@ impl RepoProbeCache {
         probe: impl FnOnce() -> Result<bool, String>,
     ) -> Result<bool, String> {
         self.cached(|probes| &mut probes.git_repos, project.to_path_buf(), probe)
+    }
+
+    pub(super) fn has_remote(&self, project: &Path, probe: impl FnOnce() -> bool) -> bool {
+        self.cached(
+            |probes| &mut probes.remotes,
+            project.to_path_buf(),
+            || Ok(probe()),
+        )
+        .unwrap_or_default()
     }
 
     pub(super) fn base(

@@ -46,6 +46,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - On a paired machine, `tsk approve` shows all that you sign and asks first. `--confirm <digest>` signs only the text you read ([approve](https://gettsk.sh/docs/cli/#approve)).
 - A runner asks at its own terminal before each launch, message, cleanup, and merge, unless you turn that off.
 - `tsk list` and the task page say which tasks need your approval.
+- `pull_request = "off"` in `[dispatch]` or a project's settings: the default prompt asks agents for commits only, with no push or pull request ([setting](https://gettsk.sh/docs/storage/#pull-requests)).
 - `tsk help add` shows the shape of a JSON plan.
 - `--fields` on `tsk list` and `tsk watch` picks one key inside an object, such as `block.why` or `review.done` ([short output](https://gettsk.sh/docs/cli/#short-output)).
 - A command in a terminal says once when an installed agent skill is older than your `tsk`, and how to update it ([agent skill](https://gettsk.sh/docs/install/#agent-skill)).
@@ -57,6 +58,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - `--compact` also leaves out launch details, false `answered` and `edited`, and a closed record's dates; `--include dispatch` adds launch details ([compact](https://gettsk.sh/docs/cli/#what-compact-leaves-out)).
 - `tsk list T99` and `tsk watch --once T99` refuse a task that is not on the board with `unknown-task`, exit 1.
 - The default dispatch prompt and the reviewer prompt hold every command the agent needs, with no `tsk guide` call ([prompt](https://gettsk.sh/docs/storage/#prompt-and-placeholders)).
+- In a repository without a Git remote, the default dispatch prompt asks for commits only, not for a push and a pull request ([setting](https://gettsk.sh/docs/storage/#pull-requests)).
 - `tsk guide refine` and `tsk guide dispatch` hold the details of those jobs, and the agent skill keeps their rules ([guide](https://gettsk.sh/docs/cli/#guide)).
 - `tsk update` on a Homebrew copy also names the command that updates the agent skills.
 - An open task page shows changes made elsewhere as they land, in every field you have not changed.

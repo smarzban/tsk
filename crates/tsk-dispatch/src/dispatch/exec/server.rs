@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::agents::{AgentProfiles, ConfigDocument, MergeMethod};
+use crate::agents::{ConfigDocument, MergeMethod};
 use crate::devices::read_home;
 use crate::domain::{
     AgentHost, ApprovedAction, Dispatch, EnvId, LaunchManifest, MergeWay, AGENT_ENV,
@@ -583,7 +583,12 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
             manifest, project, ..
         } = allowed;
         let assignee = manifest.profile_name.clone();
-        let profiles = AgentProfiles::load(&self.machine.state_dir)
+        let document = ConfigDocument::read(&self.machine.state_dir);
+        let profiles = document
+            .agent_profiles()
+            .map_err(|error| DispatchError::AgentConfig(error.to_string()))?;
+        let dispatch_settings = document
+            .dispatch_settings()
             .map_err(|error| DispatchError::AgentConfig(error.to_string()))?;
         let mut profile = profiles.get(&assignee).cloned().ok_or_else(|| {
             let why = format!(
@@ -615,6 +620,7 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
             assignee,
             profile,
             settings: profiles.project(project).cloned(),
+            dispatch_settings: Some(Ok(dispatch_settings)),
             project: project.clone(),
             again,
             on: LaunchOn::Here(kind.agent_host().ok_or(DispatchError::NoHost)?),

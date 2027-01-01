@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use crate::agents::{AgentProfiles, RenderContext, WorktreeSource};
+use crate::agents::{
+    AgentProfiles, DispatchSettings, RenderContext, RepositoryRemote, WorktreeSource,
+};
 use crate::domain::{
     AgentHost, Dispatch, DomainState, EnvId, HumanStatus, TargetEnv, Task, TaskScope,
 };
@@ -33,6 +35,10 @@ pub struct EligibleDispatch {
     pub(super) project: PathBuf,
     /// The `[project."<path>"]` settings for `project`, if `config.toml` has them.
     pub(super) settings: Option<crate::agents::ProjectSettings>,
+    /// `[dispatch]` result captured from the same `config.toml` read as `settings`, when
+    /// available, so a launch never mixes two revisions of the file across a confirmation pause
+    /// or a concurrent repair of an invalid `[dispatch]` table.
+    pub(super) dispatch_settings: Option<Result<DispatchSettings, String>>,
     pub(super) again: bool,
     pub(super) on: LaunchOn,
     /// Set when a joined machine's board asked for the launch.
@@ -65,6 +71,12 @@ pub(super) struct ReleasedTurn {
 }
 
 impl EligibleDispatch {
+    /// Attach the `[dispatch]` result read from the same `config.toml` snapshot as `settings`.
+    pub fn with_dispatch_settings(mut self, settings: Result<DispatchSettings, String>) -> Self {
+        self.dispatch_settings = Some(settings);
+        self
+    }
+
     /// The task's explicit dispatch base, `None` for the repository's remote default.
     pub fn base(&self) -> Option<&str> {
         self.task.base.as_deref()
@@ -302,6 +314,7 @@ fn check_inner(
             profile: crate::agents::AgentProfile::default(),
             project,
             settings: None,
+            dispatch_settings: None,
             again,
             on: LaunchOn::There {
                 env,
@@ -345,6 +358,7 @@ fn check_inner(
         profile,
         project,
         settings,
+        dispatch_settings: None,
         again,
         on: LaunchOn::Here(host),
         asked: None,
@@ -509,6 +523,16 @@ pub fn preview_prompt(
     };
     let steps = rendered_steps(task);
     let artifacts = rendered_artifacts(task);
+    let remote = if !profile.needs_remote_probe(settings, Some(&dispatch_settings)) {
+        RepositoryRemote::Absent
+    } else if project
+        .as_deref()
+        .is_none_or(|project| host.has_remote(project))
+    {
+        RepositoryRemote::Present
+    } else {
+        RepositoryRemote::Absent
+    };
     let rendered = profile.render(
         &RenderContext {
             number,
@@ -522,6 +546,7 @@ pub fn preview_prompt(
         },
         settings,
         Some(&dispatch_settings),
+        remote,
     );
     let mut env_names = rendered.env.keys().cloned().collect::<Vec<_>>();
     env_names.push(crate::domain::AGENT_ENV.to_string());

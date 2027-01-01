@@ -283,6 +283,11 @@ fn a_batch_in_one_repository_asks_its_setup_once() {
     assert_eq!(count(&calls, "worktree add"), 3, "{calls:#?}");
     assert_eq!(count(&calls, "rev-parse --show-toplevel"), 1, "{calls:#?}");
     assert_eq!(
+        count(&calls, "config --local --null --get-regexp ^remote"),
+        1,
+        "{calls:#?}"
+    );
+    assert_eq!(
         count(&calls, "for-each-ref --format=%(refname)%09"),
         1,
         "{calls:#?}"
@@ -293,6 +298,113 @@ fn a_batch_in_one_repository_asks_its_setup_once() {
     let calls = bench.calls();
     assert_eq!(count(&calls, "status --porcelain"), 3, "{calls:#?}");
     assert_eq!(count(&calls, "show-ref --quiet --verify"), 1, "{calls:#?}");
+    fs::remove_dir_all(path).expect("cleanup");
+}
+
+/// When the remote probe fails in a batch, the conservative `false` (commit-only) fallback is
+/// cached for the whole batch: Git is asked once, and every task gets the same commit-only prompt.
+#[test]
+fn a_failing_remote_probe_in_a_batch_caches_commit_only_for_the_whole_batch() {
+    let Some(bench) =
+        Bench::child("a_failing_remote_probe_in_a_batch_caches_commit_only_for_the_whole_batch")
+    else {
+        return;
+    };
+    // Wrap the logging git shim so ONLY the remote-config probe fails with exit 128.
+    let git_shim = bench.root.join("bin").join("git");
+    let existing = fs::read_to_string(&git_shim).expect("git shim");
+    let failing = existing.replacen(
+        "exec ",
+        "case \"$*\" in *\"config --local --null --get-regexp\"*) echo 'simulated git failure' >&2; exit 128 ;; esac\nexec ",
+        1,
+    );
+    assert_ne!(failing, existing);
+    crate::test_stub::write_stub(&git_shim, failing, 0o755);
+
+    let (path, profiles) = profiles();
+    let project = bench.repo("repo");
+    let (mut state, ids) = tasks(&[&project], 2);
+    for id in &ids {
+        state.set_base(*id, Some("main".into())).expect("base");
+    }
+    let mut host = rex_host(&bench, "t1-implementer");
+    bench.reset();
+    batch_dispatch(&mut state, &ids, &profiles, &mut host);
+    let calls = bench.calls();
+    assert_eq!(
+        count(&calls, "config --local --null --get-regexp ^remote"),
+        1,
+        "failed probe must be cached for the whole batch: {calls:#?}"
+    );
+    for id in &ids {
+        let prompt = state
+            .get(*id)
+            .and_then(|task| task.dispatch.as_ref())
+            .and_then(|record| record.argv.last())
+            .expect("prompt");
+        assert!(
+            prompt.contains("Do not push it or open a pull request"),
+            "{prompt}"
+        );
+        assert!(
+            !prompt.contains("Push and open a pull request into"),
+            "{prompt}"
+        );
+    }
+    fs::remove_dir_all(path).expect("cleanup");
+}
+
+/// A batch spanning two repositories—one with a local-path bare remote and one with no
+/// remote—probes each repository once and gives opposite pull-request instructions.
+#[test]
+fn a_two_repo_batch_distinguishes_local_path_remote_from_no_remote() {
+    let Some(bench) =
+        Bench::child("a_two_repo_batch_distinguishes_local_path_remote_from_no_remote")
+    else {
+        return;
+    };
+    let (path, profiles) = profiles();
+    let with_remote = bench.repo("with-remote");
+    let no_remote = bench.root.join("no-remote");
+    fs::create_dir_all(&no_remote).expect("no-remote");
+    bench.git(&no_remote, &["init", "-q", "-b", "main"]);
+    bench.git(&no_remote, &["commit", "-q", "--allow-empty", "-m", "init"]);
+
+    let (mut state, ids) = tasks(&[&with_remote, &no_remote], 2);
+    for id in &ids {
+        state.set_base(*id, Some("main".into())).expect("base");
+    }
+    let mut host = rex_host(&bench, "t1-implementer");
+    bench.reset();
+    batch_dispatch(&mut state, &ids, &profiles, &mut host);
+    let calls = bench.calls();
+    assert_eq!(
+        count(&calls, "config --local --null --get-regexp ^remote"),
+        2,
+        "one probe per repository: {calls:#?}"
+    );
+    for id in &ids[..2] {
+        let prompt = state
+            .get(*id)
+            .and_then(|task| task.dispatch.as_ref())
+            .and_then(|record| record.argv.last())
+            .expect("prompt");
+        assert!(
+            prompt.contains("Push and open a pull request into main"),
+            "local-path remote repo should ask for a PR: {prompt}"
+        );
+    }
+    for id in &ids[2..] {
+        let prompt = state
+            .get(*id)
+            .and_then(|task| task.dispatch.as_ref())
+            .and_then(|record| record.argv.last())
+            .expect("prompt");
+        assert!(
+            prompt.contains("Do not push it or open a pull request"),
+            "no-remote repo should ask for commits only: {prompt}"
+        );
+    }
     fs::remove_dir_all(path).expect("cleanup");
 }
 

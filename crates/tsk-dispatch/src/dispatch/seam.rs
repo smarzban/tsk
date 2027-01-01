@@ -223,6 +223,12 @@ pub trait DispatchHost {
     fn tabs_named(&mut self, _agent: &str) -> Result<Vec<String>, String> {
         Ok(Vec::new())
     }
+    /// Whether `project` has a Git remote. The trait default says yes so test hosts that do
+    /// not simulate remotes behave like repositories with one; [`super::SystemDispatchHost`]
+    /// says no when Git cannot answer.
+    fn has_remote(&mut self, _project: &Path) -> bool {
+        true
+    }
     fn resolve_base(&mut self, _project: &Path) -> Result<String, String> {
         Err("dispatch base resolution is not supported".into())
     }
@@ -261,6 +267,11 @@ pub trait DispatchHost {
     fn dispatch_settings(&self) -> Result<DispatchSettings, String> {
         Ok(DispatchSettings::default())
     }
+    /// Pin a `DispatchSettings` result for worktree resolution and creation during one launch
+    /// or preview, so `dispatch_settings`, `worktree_root`, `branch_taken`, and `create_worktree`
+    /// stay on the same `config.toml` read as prompt rendering (including when `[dispatch]` had
+    /// a parse error). Pass `None` to clear.
+    fn pin_dispatch_settings(&mut self, _settings: Option<Result<DispatchSettings, String>>) {}
     /// The root a new worktree of `project` checks out under, as `<root>/<repo>/<directory>`:
     /// what `--show-prompt` predicts from. `None` when the host cannot tell; an error is a
     /// `config.toml` fault, checked before anything is created.

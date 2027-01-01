@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use crate::agents::AgentProfiles;
+use crate::agents::{AgentProfiles, ConfigDocument, DispatchSettings};
 use crate::domain::{DomainState, TargetEnv, Task};
 use crate::store::{StoreError, TaskStore};
 
@@ -235,7 +235,7 @@ pub fn launch_released_with_host(
     if launches.is_empty() {
         return Vec::new();
     }
-    let profiles = launch_profiles(store.path());
+    let config = launch_config(store.path());
     let mut released: Vec<Released> = Vec::new();
     let mut lost = None;
     for launch in launches {
@@ -243,8 +243,9 @@ pub fn launch_released_with_host(
             Some(error) => Err(DispatchError::Store(format!(
                 "an earlier record did not save: {error}"
             ))),
-            None => profiles.clone().and_then(|profiles| {
-                let mut job = check_with_host(local, launch.id, &profiles, false, host_kind, host)?;
+            None => config.clone().and_then(|(profiles, dispatch_settings)| {
+                let mut job = check_with_host(local, launch.id, &profiles, false, host_kind, host)?
+                    .with_dispatch_settings(dispatch_settings);
                 job.released = launch.turn();
                 let launched = launch_with_host(&job, None, host)?;
                 Ok((job, launched))
@@ -303,9 +304,18 @@ pub fn take_launches(state: &mut DomainState) -> Vec<ReleasedLaunch> {
         .collect()
 }
 
-fn launch_profiles(state_dir: &Path) -> Result<AgentProfiles, DispatchError> {
+fn launch_config(
+    state_dir: &Path,
+) -> Result<(AgentProfiles, Result<DispatchSettings, String>), DispatchError> {
     ensure_platform_supported()?;
-    AgentProfiles::load(state_dir).map_err(|error| DispatchError::AgentConfig(error.to_string()))
+    let document = ConfigDocument::read(state_dir);
+    let profiles = document
+        .agent_profiles()
+        .map_err(|error| DispatchError::AgentConfig(error.to_string()))?;
+    let dispatch_settings = document
+        .dispatch_settings()
+        .map_err(|error| error.to_string());
+    Ok((profiles, dispatch_settings))
 }
 
 /// Record one released launch on `state`, against the task as it is now:
@@ -378,11 +388,12 @@ pub fn begin_released_launches(
     let mut jobs = Vec::new();
     let held = take_launches(state);
     if !held.is_empty() {
-        let profiles = launch_profiles(state_dir);
+        let config = launch_config(state_dir);
         for launch in held {
-            let checked = profiles
-                .clone()
-                .and_then(|profiles| check_task(state, launch.id, &profiles, host_kind));
+            let checked = config.clone().and_then(|(profiles, dispatch_settings)| {
+                Ok(check_task(state, launch.id, &profiles, host_kind)?
+                    .with_dispatch_settings(dispatch_settings))
+            });
             match checked {
                 Ok(mut job) => {
                     job.released = launch.turn();
