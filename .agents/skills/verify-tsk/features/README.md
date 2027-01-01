@@ -25,9 +25,9 @@ This directory is the maintained map of user-facing `tsk` behaviour and how to p
 | Feature | Covers | Automated |
 |---|---|---|
 | [CLI add and list](cli-add-list.md) | `tsk add`, `tsk list`, `tsk status`, `tsk steps`, `--json`, persistence | partly |
-| [Board status verbs](board-status-verbs.md) | board navigation, `ctrl+s` start, `ctrl+d` done, `d` done drawer, `ctrl+u` undo | partly |
+| [Board status verbs](board-status-verbs.md) | board navigation, `ctrl+s` start, `ctrl+d` done, `d` done drawer, `ctrl+u` undo | full |
 | [Quick add](quick-add.md) | `+` quick-add line, inline `!` token completion, save, cancel | partly |
-| [Task page](task-page.md) | `Enter` open page, read notes, `Tab`+`Enter` step toggle, `Esc` close | partly |
+| [Task page](task-page.md) | `Enter` open page, read notes, `Tab`+`Enter` step toggle, `Esc` close | full |
 | [Desk and projects tabs](desk-projects-tabs.md) | `1`/`2`/`3` tabs, opening a project from the index, `/` search | partly |
 
 ## Not mapped yet
