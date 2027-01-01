@@ -26,6 +26,8 @@ mod board_env_target;
 mod board_envs;
 mod board_paper_trail;
 mod board_project_title;
+#[cfg(unix)]
+mod board_pty_smoke;
 mod board_start_cards;
 mod cli_after;
 mod cli_archive;
