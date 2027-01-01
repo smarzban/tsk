@@ -2796,7 +2796,7 @@ fn a_replacement_rex_does_not_answer_for_in_time_may_still_run() {
     )
     .expect_err("no answer");
     assert!(
-        error.starts_with("rex timed out; a new t1-implementer block may still open"),
+        error.starts_with("rex timed out; a t1-implementer pane may still open"),
         "{error}"
     );
     let log = rex_log(&root);

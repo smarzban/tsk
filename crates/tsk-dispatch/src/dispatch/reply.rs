@@ -194,12 +194,7 @@ fn heal_agent_name(
     expected: &str,
     host: &mut impl DispatchHost,
 ) -> Result<(), Delivery> {
-    let anchor = host.pane_anchor(pane).map_err(Delivery::Unreachable)?;
-    let inside = anchor
-        .cwd
-        .as_deref()
-        .is_some_and(|cwd| path_within(Path::new(cwd), Path::new(&record.worktree)));
-    if anchor.label.as_deref() != Some(expected) || !inside {
+    if !sits_where_dispatched(record, pane, expected, host).map_err(Delivery::Unreachable)? {
         return Err(Delivery::NotInPane);
     }
     match host.rename_agent(pane, expected) {
@@ -212,6 +207,21 @@ fn heal_agent_name(
         Ok(_) => Err(Delivery::NotInPane),
         Err(reason) => Err(Delivery::Unreachable(reason)),
     }
+}
+
+/// Whether the Herdr pane `pane` carries the label `expected` and works inside the recorded worktree.
+pub(super) fn sits_where_dispatched(
+    record: &Dispatch,
+    pane: &str,
+    expected: &str,
+    host: &mut impl DispatchHost,
+) -> Result<bool, String> {
+    let anchor = host.pane_anchor(pane)?;
+    let inside = anchor
+        .cwd
+        .as_deref()
+        .is_some_and(|cwd| path_within(Path::new(cwd), Path::new(&record.worktree)));
+    Ok(inside && anchor.label.as_deref() == Some(expected))
 }
 
 /// After a send to the Herdr agent named `expected`, label its pane `expected` when it has no

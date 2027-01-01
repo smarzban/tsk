@@ -1,13 +1,12 @@
 //! Bring the pane of a dispatched task's running agent to the front. Nothing on the task changes.
 
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use crate::domain::{AgentHost, Dispatch, Task};
 
 use super::{
     naming::agent_name,
-    reply::path_within,
+    reply::sits_where_dispatched,
     route::{other_host, owned_elsewhere},
     DispatchHost, FoundAgent, HostKind, PaneAgent, RootPaneError,
 };
@@ -210,11 +209,8 @@ fn confirm_herdr_agent(
             found.pane
         ))),
         PaneAgent::Present { name: None } => {
-            let anchor = host.pane_anchor(&found.pane).map_err(FocusError::Host)?;
-            let inside = anchor.cwd.is_some_and(|cwd| {
-                path_within(Path::new(&cwd), Path::new(&request.record.worktree))
-            });
-            if inside && anchor.label.as_deref() == Some(request.agent.as_str()) {
+            let sits = sits_where_dispatched(&request.record, &found.pane, &request.agent, host);
+            if sits.map_err(FocusError::Host)? {
                 return Ok(());
             }
             Err(FocusError::Unconfirmed(format!(

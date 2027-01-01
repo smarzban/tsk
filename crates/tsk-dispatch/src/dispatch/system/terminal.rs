@@ -143,7 +143,7 @@ impl SystemDispatchHost {
                 "this host cannot open an agent session".into(),
             ));
         }
-        let mut here = match self.serving {
+        let here = match self.serving {
             true => rex::RexHere {
                 block: None,
                 session: rex::any_session(&self.rex)?,
@@ -157,10 +157,16 @@ impl SystemDispatchHost {
             .filter(|_| placement == AgentPlacement::Split)
             .map(|last| last.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
         let beside = last.as_deref().cloned().flatten();
-        if let Some(block) = beside.filter(|block| rex::is_open(&self.rex, block)) {
-            here.block = Some(block);
-        }
-        let opened = rex::open_agent(&self.rex, placement, near, &here, label, worktree, command)?;
+        let opened = rex::open_agent(
+            &self.rex,
+            placement,
+            near,
+            &here,
+            beside.as_deref(),
+            label,
+            worktree,
+            command,
+        )?;
         if let Some(last) = last.as_deref_mut() {
             *last = Some(rex::block_id(&opened.1).to_string());
         }
@@ -349,7 +355,7 @@ impl SystemDispatchHost {
             return rex::agent_to_focus(
                 &self.rex,
                 &record.session,
-                Some(agent),
+                agent,
                 Path::new(&record.worktree),
             );
         }
@@ -583,9 +589,6 @@ impl SystemDispatchHost {
         &mut self,
         workspace_id: &str,
     ) -> Result<WorkspaceClosed, String> {
-        if self.rex() {
-            return Err("a Rex tab or pane is closed for its task only".into());
-        }
         let output = crate::process::output(
             Command::new(&self.herdr).args(["workspace", "close", workspace_id]),
             "herdr",

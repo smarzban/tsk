@@ -1304,6 +1304,7 @@ fn an_agent_that_could_not_be_minimized_runs_and_is_recorded() {
             minimized,
             None,
             &here,
+            None,
             AGENT,
             &shared.root,
             &["true".into()],

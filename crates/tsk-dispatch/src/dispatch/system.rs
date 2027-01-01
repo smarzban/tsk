@@ -691,10 +691,6 @@ impl DispatchHost for SystemDispatchHost {
             .map(|_| ())
     }
 
-    fn close_workspace(&mut self, workspace_id: &str) -> Result<WorkspaceClosed, String> {
-        self.close_workspace_impl(workspace_id)
-    }
-
     fn mark_removal(&mut self, workspace_id: &str, started: bool) {
         self.mark_removal_impl(workspace_id, started)
     }

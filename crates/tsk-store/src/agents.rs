@@ -487,8 +487,8 @@ pub enum AgentPlacement {
 }
 
 impl AgentPlacement {
-    fn parse(value: &str) -> Result<Self, String> {
-        match value {
+    fn from_item(item: &toml_edit::Item) -> Result<Self, String> {
+        match item.as_str().ok_or("placement must be a string")? {
             "tab" => Ok(Self::Tab),
             "split" => Ok(Self::Split),
             "minimized" => Ok(Self::Minimized),
@@ -1442,49 +1442,52 @@ impl DispatchSettings {
         let invalid = |message: String| AgentLoadError::InvalidDocument {
             message: format!("[dispatch] {message}"),
         };
-        let (worktrees, prompt, prompt_append, pull_request, placement) =
-            match document.get("dispatch") {
-                None => (None, None, None, None, None),
-                Some(dispatch) => {
-                    let table = dispatch
-                        .as_table_like()
-                        .ok_or_else(|| invalid("must be a table".into()))?;
-                    if let Some(key) = table.iter().map(|(key, _)| key).find(|key| {
-                        !matches!(
-                            *key,
-                            "worktrees" | "prompt" | "prompt_append" | "pull_request" | "placement"
-                        )
-                    }) {
-                        return Err(invalid(format!("unknown key {key:?}")));
-                    }
-                    let worktrees = table
-                        .get("worktrees")
-                        .map(|item| parse_worktrees(item, |message| invalid(message.to_string())))
-                        .transpose()?;
-                    let string = |key: &str| {
-                        table
-                            .get(key)
-                            .map(|item| {
-                                item.as_str()
-                                    .map(str::to_string)
-                                    .ok_or_else(|| invalid(format!("{key} must be a string")))
-                            })
-                            .transpose()
-                    };
-                    let prompt = string("prompt")?;
-                    let prompt_append = string("prompt_append")?;
-                    if prompt.is_some() && prompt_append.is_some() {
-                        return Err(invalid(PROMPT_AND_APPEND_CONFLICT.into()));
-                    }
-                    let pull_request = string("pull_request")?
-                        .map(|value| PullRequestMode::parse(&value).map_err(invalid))
-                        .transpose()?;
-                    let placement = string("placement")?
-                        .map(|value| AgentPlacement::parse(&value).map_err(invalid))
-                        .transpose()?;
-                    (worktrees, prompt, prompt_append, pull_request, placement)
+        let (worktrees, prompt, prompt_append, pull_request) = match document.get("dispatch") {
+            None => (None, None, None, None),
+            Some(dispatch) => {
+                let table = dispatch
+                    .as_table_like()
+                    .ok_or_else(|| invalid("must be a table".into()))?;
+                if let Some(key) = table.iter().map(|(key, _)| key).find(|key| {
+                    !matches!(
+                        *key,
+                        "worktrees" | "prompt" | "prompt_append" | "pull_request" | "placement"
+                    )
+                }) {
+                    return Err(invalid(format!("unknown key {key:?}")));
                 }
-            };
+                let worktrees = table
+                    .get("worktrees")
+                    .map(|item| parse_worktrees(item, |message| invalid(message.to_string())))
+                    .transpose()?;
+                let string = |key: &str| {
+                    table
+                        .get(key)
+                        .map(|item| {
+                            item.as_str()
+                                .map(str::to_string)
+                                .ok_or_else(|| invalid(format!("{key} must be a string")))
+                        })
+                        .transpose()
+                };
+                let prompt = string("prompt")?;
+                let prompt_append = string("prompt_append")?;
+                if prompt.is_some() && prompt_append.is_some() {
+                    return Err(invalid(PROMPT_AND_APPEND_CONFLICT.into()));
+                }
+                let pull_request = string("pull_request")?
+                    .map(|value| PullRequestMode::parse(&value).map_err(invalid))
+                    .transpose()?;
+                (worktrees, prompt, prompt_append, pull_request)
+            }
+        };
+        let placement = document
+            .get("dispatch")
+            .and_then(|dispatch| dispatch.as_table_like())
+            .and_then(|table| table.get("placement"))
+            .map(AgentPlacement::from_item)
+            .transpose()
+            .map_err(invalid)?;
         let mut project_worktrees = Vec::new();
         // If `[project]` or an entry is not a table, let `AgentProfiles` report that error.
         if let Some(projects) = document
@@ -1750,12 +1753,9 @@ fn parse_profile(name: &str, table: &dyn TableLike) -> Result<AgentProfile, Agen
 
     let placement = table
         .get("placement")
-        .map(|item| {
-            let value = item.as_str().ok_or("placement must be a string")?;
-            AgentPlacement::parse(value)
-        })
+        .map(AgentPlacement::from_item)
         .transpose()
-        .map_err(|message: String| invalid_profile(name, message))?;
+        .map_err(|message| invalid_profile(name, message))?;
 
     let env = match table.get("env") {
         None => BTreeMap::new(),
@@ -1831,9 +1831,11 @@ fn parse_projects(
             let pull_request = string("pull_request")?
                 .map(|value| PullRequestMode::parse(&value).map_err(|message| refuse(&message)))
                 .transpose()?;
-            let placement = string("placement")?
-                .map(|value| AgentPlacement::parse(&value).map_err(|message| refuse(&message)))
-                .transpose()?;
+            let placement = table
+                .get("placement")
+                .map(AgentPlacement::from_item)
+                .transpose()
+                .map_err(|message| refuse(&message))?;
             Ok((
                 path.to_string(),
                 ProjectSettings {

@@ -250,7 +250,7 @@ pub(super) fn replace_block_within(
     let new_block = match open_beside(program, session, block, label, cwd, command, timeout) {
         Ok(block) => block,
         // Rex did not open the block: the dead block takes its label back, nothing closes.
-        Err(Split::Refused(error)) => {
+        Err(OpenSessionError::Failed(error)) => {
             let restored = label_block(program, pane, &old_label)
                 .err()
                 .map(|restore| format!("; could not label {pane} {old_label} again: {restore}"))
@@ -258,9 +258,8 @@ pub(super) fn replace_block_within(
             return Err(format!("{error}{restored}"));
         }
         // A new agent block may run under the agent label even though Rex did not say which: the
-        // dead block keeps its non-agent label, nothing
-        // closes.
-        Err(Split::Unreadable(error)) => return Err(error),
+        // dead block keeps its non-agent label, nothing closes.
+        Err(OpenSessionError::Uncertain(error)) => return Err(error),
     };
     let close = json!({"session_id": session, "block_id": block}).to_string();
     let note = rex(program, &["api", "call", "block.close", &close])
@@ -268,14 +267,6 @@ pub(super) fn replace_block_within(
         .err()
         .map(|error| format!("the exited agent's block {pane} stays open ({error})"));
     Ok((pane_id(session, &new_block), note))
-}
-
-/// Why [`open_beside`] has no new block to hand back.
-enum Split {
-    /// Rex did not open a block.
-    Refused(String),
-    /// Rex named no block, or did not answer in time: one may run under the agent label.
-    Unreadable(String),
 }
 
 /// Open the agent's block labelled `label` beside `anchor` in `session`, running `command` in
@@ -288,39 +279,10 @@ fn open_beside(
     cwd: &Path,
     command: &[String],
     timeout: Duration,
-) -> Result<String, Split> {
-    let request =
-        replacement_request(session, anchor, label, cwd, command, &inherited_path()).to_string();
-    let args = ["api", "call", "session.new_split", &request];
-    let output = match crate::process::output(Command::new(program).args(args), "rex", timeout) {
-        Ok(output) if output.status.success() => output,
-        // Rex has the request, and may carry it out after tsk stopped waiting for it.
-        Err(error) if super::launch::timed_out(&error) => {
-            return Err(Split::Unreadable(format!(
-                "{error}; a new {label} block may still open in {session}, so check the session \
-                 before relaunching"
-            )))
-        }
-        failed => {
-            return Err(Split::Refused(
-                failed.and_then(rex_json).err().unwrap_or_default(),
-            ))
-        }
-    };
-    rex_json(output)
-        .ok()
-        .and_then(|value| {
-            value
-                .pointer("/block_ids/0")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .ok_or_else(|| {
-            Split::Unreadable(format!(
-                "rex session.new_split gave no readable block in {session}; a new {label} block \
-                 may have opened there, so check the session before relaunching"
-            ))
-        })
+) -> Result<String, OpenSessionError> {
+    let request = replacement_request(session, anchor, label, cwd, command, &inherited_path());
+    let (method, place) = ("session.new_split", ("pane", "/block_ids/0"));
+    open_place(program, method, &request, (session, label), place, timeout).map(|(block, _)| block)
 }
 
 /// Open the agent's block labelled `label` in the session of `anchor` (`<session>/<block>`),
@@ -347,7 +309,7 @@ pub fn add_block(
         REX_CALL_TIMEOUT,
     ) {
         Ok(new_block) => Ok(pane_id(session, &new_block)),
-        Err(Split::Refused(error) | Split::Unreadable(error)) => Err(error),
+        Err(OpenSessionError::Failed(error) | OpenSessionError::Uncertain(error)) => Err(error),
     }
 }
 
@@ -542,10 +504,14 @@ pub fn open_review_block(
         .ok_or_else(|| RootPaneError::WorkspaceGone(format!("rex {} not found", described(at))))?;
     let anchor_entry = match at.place {
         // Beside the agent or where it was, never beside a neighbour.
-        Place::Pane(recorded) => {
-            agent_among(program, (&session, &blocks), at, builder_agent, Some(cwd))?
-                .or_else(|| block_by_id(&blocks, recorded))
-        }
+        Place::Pane(recorded) => agent_among(
+            program,
+            (&session, &blocks),
+            at,
+            named(builder_agent),
+            Some(cwd),
+        )?
+        .or_else(|| block_by_id(&blocks, recorded)),
         Place::Tab(_) | Place::Session => builder_agent
             .and_then(|agent| blocks.iter().find(|block| label_of(block) == Some(agent)))
             .or_else(|| {
@@ -586,7 +552,8 @@ pub fn pane_id(session: &str, block: &str) -> String {
     format!("{session}/{block}")
 }
 
-/// The block of `pane` (`<session>/<block>`), which Rex finds in any session by its id alone.
+/// The block of `pane` (`<session>/<block>`), or the window of a tab, which Rex finds in any session
+/// by its id alone.
 pub fn block_id(pane: &str) -> &str {
     pane.rsplit_once('/').map_or(pane, |(_, block)| block)
 }
@@ -710,12 +677,15 @@ pub fn layer_request(
 }
 
 /// Open the agent's block where `placement` says: `(tab or pane id, pane id, note)`. Refuses while the
-/// agent in the place `near` that it replaces may still run ([`refuse_open`]).
+/// agent in the place `near` that it replaces may still run ([`refuse_open`]). A split opens at
+/// `beside` while that block is open, else at the one tsk runs in.
+#[allow(clippy::too_many_arguments)]
 pub fn open_agent(
     program: &Path,
     placement: AgentPlacement,
     near: Option<&str>,
     here: &RexHere,
+    beside: Option<&str>,
     label: &str,
     cwd: &Path,
     command: &[String],
@@ -730,22 +700,28 @@ pub fn open_agent(
         AgentPlacement::Minimized => true,
     };
     refuse_open(program, near, here, (label, cwd))?;
-    let (pane, note) = open_pane(program, minimized, here, label, cwd, command)?;
+    let beside = beside.and_then(|block| Some((block, open_block_place(program, block).ok()?)));
+    let (anchor, place) = match beside {
+        Some(found) => found,
+        None => {
+            let own = here.known_pane()?;
+            (own, open_block_place(program, own)?)
+        }
+    };
+    let (pane, note) = open_pane(program, minimized, (anchor, place), label, cwd, command)?;
     Ok((pane.clone(), pane, note))
 }
 
-/// Open the agent's block in the tab tsk runs in, beside tsk's own pane or `minimized`: its pane id,
-/// and a note when it could not be minimized. The agent runs either way.
+/// Open the agent's block beside the block `anchor`, or `minimized` in its tab: its pane id, and a
+/// note when it could not be minimized. The agent runs either way.
 fn open_pane(
     program: &Path,
     minimized: bool,
-    here: &RexHere,
+    (anchor, (session, window)): (&str, (String, Option<String>)),
     label: &str,
     cwd: &Path,
     command: &[String],
 ) -> Result<(String, Option<String>), OpenSessionError> {
-    let anchor = here.known_pane()?;
-    let (session, window) = open_block_place(program, anchor)?;
     let path = inherited_path();
     let (method, request) = if minimized {
         let window =
@@ -1024,11 +1000,6 @@ fn window_session(program: &Path, window: &str) -> Result<Option<String>, String
         .filter(|session| is_full_session_id(session))
         .map(|session| Some(session.to_string()))
         .ok_or_else(unreadable)
-}
-
-/// Whether Rex says that the terminal block `block` is open.
-pub fn is_open(program: &Path, block: &str) -> bool {
-    matches!(block_session(program, block), Ok(Some(_)))
 }
 
 /// The session holding the terminal block `block`, `None` when Rex answers it is not open.
@@ -1310,14 +1281,10 @@ fn labelled_blocks(
             let Some(label) = label_of(&block).filter(|label| wanted(label)) else {
                 continue;
             };
-            let window = block.get("window_id").and_then(Value::as_str);
-            let window = window.ok_or_else(|| {
+            let window = window_of(&block).ok_or_else(|| {
                 format!("rex block ls gave no readable tab for {label} in {session}")
             })?;
-            let block = block
-                .get("block_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            let block = id_of(&block).unwrap_or_default();
             let (tab, pane) = (tab_id(&session, window), pane_id(&session, block));
             found.push((tab, pane, label.to_string()));
         }
@@ -1337,14 +1304,13 @@ pub fn opened_place(
     one_pane: bool,
 ) -> Result<Option<String>, String> {
     // Tabs and panes keep their own id when they move to another session.
-    let own_id = |place: &str| place.rsplit('/').next().map(str::to_string);
     let (mut ours, mut unknown): (Vec<String>, Vec<String>) = Default::default();
     for (tab, pane, _) in labelled_blocks(program, |found| found == label)? {
         let place = match one_pane {
             true => pane.clone(),
             false => tab,
         };
-        if before.iter().any(|old| own_id(old) == own_id(&place)) {
+        if before.iter().any(|old| block_id(old) == block_id(&place)) {
             continue;
         }
         let process = match pane_process(program, &pane) {
@@ -1426,14 +1392,14 @@ fn read_entry(program: &Path, entry: AgentEntry) -> Result<FoundAgent, RootPaneE
 pub fn agent_to_focus(
     program: &Path,
     workspace_id: &str,
-    agent: Option<&str>,
+    agent: &str,
     worktree: &Path,
 ) -> Result<FoundAgent, FocusError> {
-    if let Some(entry) = find_agent_entry(program, workspace_id, agent, Some(worktree))? {
+    if let Some(entry) = find_agent_entry(program, workspace_id, Some(agent), Some(worktree))? {
         return Ok(read_entry(program, entry)?);
     }
     let at = workspace(workspace_id).map_err(FocusError::Host)?;
-    match without_agent(program, at, agent)? {
+    match without_agent(program, at, Some(agent))? {
         Leftover::Empty | Leftover::Idle { .. } => Err(FocusError::AgentGone),
         Leftover::Busy { block, process } => Err(FocusError::Unconfirmed(format!(
             "pane {block} runs {process}"
@@ -1594,7 +1560,7 @@ fn find_agent_entry(
     let (session, blocks) = workspace_blocks(program, at)
         .map_err(RootPaneError::Failed)?
         .ok_or_else(|| RootPaneError::WorkspaceGone(format!("rex {} not found", described(at))))?;
-    let entry = agent_among(program, (&session, &blocks), at, agent, worktree)?;
+    let entry = agent_among(program, (&session, &blocks), at, named(agent), worktree)?;
     Ok(entry.and_then(|entry| {
         Some(AgentEntry {
             block: id_of(entry)?.to_string(),
@@ -1604,21 +1570,26 @@ fn find_agent_entry(
     }))
 }
 
-/// The agent's block among the `blocks` of the workspace `at`, now in `session`. A recorded pane is
+/// The task number in the agent name `agent`, and that name, for [`agent_among`]. A name that is none
+/// stands for itself, so it finds nobody and never anyone.
+fn named(agent: Option<&str>) -> (Option<&str>, Option<&str>) {
+    (agent.map(|agent| agent_task(agent).unwrap_or(agent)), agent)
+}
+
+/// The block of the agent of `task` among the `blocks` of the workspace `at`, now in `session`: of
+/// several the one labelled exactly `agent`. Without a task it is any agent's. A recorded pane is
 /// it while it is labelled for the task. Once it is not, only a pane that names the task and runs in
-/// its `worktree` can be: another board has a task of the same number, and without `agent` and
+/// its `worktree` can be: another board has a task of the same number, and without `task` and
 /// `worktree` a neighbour may be anyone's. One that may run there fails, naming it.
 fn agent_among<'a>(
     program: &Path,
     (session, blocks): (&str, &'a [Value]),
     at: Workspace,
-    agent: Option<&str>,
+    (task, agent): (Option<&str>, Option<&str>),
     worktree: Option<&Path>,
 ) -> Result<Option<&'a Value>, RootPaneError> {
-    let task_of = |label: &str| label.split_once('-').map(|(task, _)| task.to_string());
-    let of_task = |label: &str| {
-        is_agent_label(label) && agent.is_none_or(|agent| task_of(agent) == task_of(label))
-    };
+    let of_task =
+        |label: &str| agent_task(label).is_some_and(|found| task.is_none_or(|task| task == found));
     let Place::Pane(recorded) = at.place else {
         let labelled = |wanted: &dyn Fn(&str) -> bool| {
             blocks
@@ -1628,14 +1599,14 @@ fn agent_among<'a>(
         return Ok(labelled(&|label| Some(label) == agent).or_else(|| labelled(&of_task)));
     };
     let own = block_by_id(blocks, recorded).filter(|block| label_of(block).is_some_and(of_task));
-    let (None, Some(agent), Some(worktree)) = (own, agent, worktree) else {
+    let (None, Some(_), Some(worktree)) = (own, task, worktree) else {
         return Ok(own);
     };
     let mut others: Vec<_> = blocks
         .iter()
         .filter(|block| label_of(block).is_some_and(of_task))
         .collect();
-    others.sort_by_key(|block| label_of(block) != Some(agent));
+    others.sort_by_key(|block| label_of(block) != agent);
     for block in others {
         let pane = pane_id(session, id_of(block).unwrap_or_default());
         let label = label_of(block).unwrap_or_default();
@@ -2495,8 +2466,7 @@ fn refuse_unlabelled_agent(
 ) -> Result<(), String> {
     for block in blocks {
         let label = label_of(block).unwrap_or_default();
-        let known = labelled_task(label).is_some() || super::review::is_review_label(label);
-        if known || is_here(block, here) {
+        if labelled_task(label).is_some() || is_here(block, here) {
             continue;
         }
         let pane = pane_id(session, id_of(block).unwrap_or_default());
@@ -2566,11 +2536,11 @@ fn close_agent_pane(
             return Ok(done);
         };
         if closing == Closing::Dispatch {
-            let name = format!("t{number}-");
+            let task = number.to_string();
             let found = (session.as_str(), blocks.as_slice());
             done.closed |=
                 close_exited_reviewers(program, found, Some(recorded), number, worktree)?;
-            let agent = agent_among(program, found, at, Some(&name), Some(worktree))
+            let agent = agent_among(program, found, at, (Some(&task), None), Some(worktree))
                 .map_err(|error| error.to_string())?;
             // One that is gone has closed by itself, or moved with the recorded pane.
             if let Some(block) = agent.and_then(id_of).filter(|block| *block != recorded) {

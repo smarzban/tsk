@@ -4,13 +4,13 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::SystemTime;
 
 use serde_json::json;
 
 use super::super::{
     focus_agent_with_host, rex, FocusError, FocusRequest, HostKind, PaneFocus, SystemDispatchHost,
 };
+use super::record::elsewhere;
 use super::{rex_reports, rex_stub};
 use crate::domain::{
     AgentHost, Assignee, Dispatch, DomainState, ProvenanceOrigin, Task, TaskScope,
@@ -66,19 +66,11 @@ impl Drop for TempDir {
 
 fn record(host: AgentHost) -> Dispatch {
     Dispatch {
-        argv: vec!["claude".into()],
         worktree: "/w".into(),
         branch: "tsk/t1-fix".into(),
-        base: None,
-        base_ref: None,
-        base_commit: None,
-        base_remote: None,
         host,
         session: "session:stub/window:w".into(),
-        at: SystemTime::UNIX_EPOCH,
-        cleaned: false,
-        env: None,
-        operation_id: None,
+        ..elsewhere()
     }
 }
 
