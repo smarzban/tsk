@@ -1,6 +1,6 @@
 ---
 name: verify-tsk
-description: "Drive tsk (terminal task board TUI and CLI) the way a user does, through headless CLI commands and a real PTY board session. Use to prove a change to CLI task commands, board status verbs, quick-add capture and completion, the task page, or desk and project tabs in the running app, and after changing any file a feature in its map covers."
+description: "Drive tsk (terminal task board TUI and CLI) the way a user does, through headless CLI commands and a real PTY board session. Use to prove a change to CLI task commands, board status verbs, block/review cards and pickers, command palette and help overlay, quick-add capture and completion, the task page, or desk and project tabs in the running app, and after changing any file a feature in its map covers."
 ---
 
 # verify-tsk
@@ -70,7 +70,7 @@ CLI invocations run through `control-tsk cli` (which strips `HERDR_*`/`REX_*`/`T
 .agents/skills/verify-tsk/scripts/control-tsk store --run <run-id> --name after-add
 ```
 
-Board actions drive the PTY by named keys (`enter`, `esc`, `tab`, `backspace`, `space`, `up`, `down`, `left`, `right`, `ctrl-a`..`ctrl-z`, `shift-m`, single characters, or `'text:<string>'` quoted when it contains spaces) and stable screen text rather than coordinates:
+Board actions drive the PTY by named keys (`enter`, `shift-enter`, `esc`, `tab`, `backspace`, `space`, `up`, `down`, `left`, `right`, `ctrl-a`..`ctrl-z`, `shift-m`, single characters, or `'text:<string>'` quoted when it contains spaces) and stable screen text rather than coordinates:
 
 ```sh
 .agents/skills/verify-tsk/scripts/control-tsk board keys --run <run-id> j
