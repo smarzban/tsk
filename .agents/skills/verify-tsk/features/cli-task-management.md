@@ -38,7 +38,9 @@ Preconditions:
   - `.agents/skills/verify-tsk/scripts/control-tsk cli --run <run-id> --name mgmt-archive -- archive T2 --json`
   - `.agents/skills/verify-tsk/scripts/control-tsk cli --run <run-id> --name mgmt-list-archived -- list --desk --archived --json`
   - `.agents/skills/verify-tsk/scripts/control-tsk cli --run <run-id> --name mgmt-unarchive -- unarchive T2 --json`
-  `list --desk --archived --json` includes `"number":2`, and after `unarchive` `list T2 --json` (`--name mgmt-after-unarchive`) shows `"archived":false`.
+  - `.agents/skills/verify-tsk/scripts/control-tsk cli --run <run-id> --name mgmt-after-unarchive-desk -- list --desk --json`
+  - `.agents/skills/verify-tsk/scripts/control-tsk cli --run <run-id> --name mgmt-after-unarchive-archived -- list --desk --archived --json`
+  `mgmt-list-archived` includes `"number":2`; after `unarchive`, `mgmt-after-unarchive-desk` includes `"number":2` and `mgmt-after-unarchive-archived` no longer includes `"number":2`.
 - **Manage artifacts and review checks.** Run:
   - `.agents/skills/verify-tsk/scripts/control-tsk cli --run <run-id> --name mgmt-art-add -- artifacts T1 add "https://github.com/example/repo/pull/42" --label "PR 42"`
   - `.agents/skills/verify-tsk/scripts/control-tsk cli --run <run-id> --name mgmt-art-list -- artifacts T1 --json`
@@ -50,7 +52,7 @@ Preconditions:
   - `.agents/skills/verify-tsk/scripts/control-tsk cli --run <run-id> --name mgmt-block -- status T1 blocked --why "Need approval" --json`
   - `.agents/skills/verify-tsk/scripts/control-tsk cli --run <run-id> --name mgmt-reply -- reply T1 "Approved" --json`
   Confirm via `list T1 --json` (`--name mgmt-reply-list`): `"status":"blocked"`, `"answered":true`, and `"block"."replies"` contains `"text":"Approved"`. Return `T1` to `ready` with `.agents/skills/verify-tsk/scripts/control-tsk cli --run <run-id> --name mgmt-unblock -- status T1 ready --json`.
-- **Soft-delete, flush to trash, list deleted, and restore.** Start the board (`.agents/skills/verify-tsk/scripts/control-tsk board start --run <run-id>`), wait for `"Mgmt task two edited"`, move `▸` onto `Mgmt task two edited` (`j`), confirm with `board dump --name mgmt-pre-delete`, and delete it with `.agents/skills/verify-tsk/scripts/control-tsk board keys --run <run-id> ctrl-x ctrl-x`. Wait for `--absent "Mgmt task two edited"`. Perform one more mutating board action on another task (move `▸` onto `Mgmt task one` and send `ctrl-s` so the delete leaves the top undo slot and flushes to `trash.jsonl`), confirm `T1` is `started`, and quit the board (`board quit`). Then run:
+- **Soft-delete, flush to trash, list deleted, and restore.** Start the board (`.agents/skills/verify-tsk/scripts/control-tsk board start --run <run-id>`), wait for `"Mgmt task two edited"`, repeat `board keys --run <run-id> j` and dump until `▸` sits on `Mgmt task two edited` (stepping past the seeded starter notices), save `board dump --name mgmt-pre-delete`, and delete it with `.agents/skills/verify-tsk/scripts/control-tsk board keys --run <run-id> ctrl-x ctrl-x`. Wait for `--absent "Mgmt task two edited"`. Perform one more mutating board action on another task (repeat `board keys --run <run-id> j` or `k` and dump until `▸` sits on `Mgmt task one`, then send `ctrl-s` so the delete leaves the top undo slot and flushes to `trash.jsonl`), confirm `T1` is `started`, and quit the board (`board quit`). Then run:
   - `.agents/skills/verify-tsk/scripts/control-tsk cli --run <run-id> --name mgmt-list-deleted -- list --deleted --json`
   - `.agents/skills/verify-tsk/scripts/control-tsk cli --run <run-id> --name mgmt-trash-restore -- trash restore T2`
   - `.agents/skills/verify-tsk/scripts/control-tsk cli --run <run-id> --name mgmt-after-restore -- list T2 --json`
