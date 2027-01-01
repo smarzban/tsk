@@ -71,6 +71,6 @@ Preconditions:
 
 ## Automated coverage
 
-- `cli-add`, `cli-list`, `cli-persist`: full for piped/file JSON `add` and `list --json` via `tests/cli_router_process.rs` and `tests/cli_add.rs` (`CARGO_BIN_EXE_tsk`), run with `cargo test --test cli_router_process` and `cargo test --test integration cli_add::`; partly (in-process `cli::run_with`, below argv/process launch) for flag `add` and `list` options in `tests/cli_add.rs` and `tests/cli_list.rs`, run with `cargo test --test integration cli_list::`.
+- `cli-add`, `cli-list`, `cli-persist`: full for piped/file JSON `add` and `list --json` via `tests/cli_router_process.rs` and `tests/cli_add.rs` (`CARGO_BIN_EXE_tsk`), run with `cargo test --test integration cli_router_process::` and `cargo test --test cli_add`; partly (in-process `cli::run_with`, below argv/process launch) for flag `add` and `list` options in `tests/cli_add.rs` and `tests/cli_list.rs`, run with `cargo test --test cli_list`.
 - `cli-status`: partly (in-process `cli::run_with`) in `tests/cli_status.rs` (`status_sets_each_agent_status_and_repeat_is_idempotent`, `status_done_sets_done_and_repeat_is_idempotent`), run with `cargo test --test integration cli_status::`.
 - `cli-steps`: partly (in-process `cli::run_with`) in `tests/cli_steps.rs` (`steps_add_then_toggle_round_trips_step_state`), run with `cargo test --test integration cli_steps::`.

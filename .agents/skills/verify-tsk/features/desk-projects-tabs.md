@@ -44,6 +44,8 @@ Preconditions:
 - `crates/tsk-tui-ui/src/ui/board/model/filter_pickers.rs`
 - `crates/tsk-tui-ui/src/ui/board/model/project_picker.rs`
 - `crates/tsk-tui-ui/src/ui/board/project_title.rs`
+- `crates/tsk-tui-ui/src/ui/input/keymap.rs`
+- `crates/tsk-tui-ui/src/ui/input/normal.rs`
 - `crates/tsk-tui-ui/src/ui/render/projects_index.rs`
 
 ## Automated coverage

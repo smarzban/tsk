@@ -62,7 +62,7 @@ Doctor is strictly read-only. It checks that the binary exists, `state_dir`/`con
 
 Read `.agents/skills/verify-tsk/features/README.md`, then open and follow the recipe in each mapped feature file. A feature is proven only by its own file's recipe.
 
-CLI invocations run through `control-tsk cli` (which strips `HERDR_*`/`REX_*`/`TSK_*`, sets `TSK_STATE_DIR`/`TSK_CONFIG_DIR`/`TSK_NO_UPDATE_CHECK=1`, injects `--state-dir` for store verbs, and captures JSON evidence):
+CLI invocations run through `control-tsk cli` (which strips `HERDR_*`/`REX_*`/`TSK_*`, isolates `HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `HERDR_SOCKET_PATH`, `HERDR_CONFIG_PATH`, and `ZDOTDIR` inside the run's scratch directory, refuses any `--state-dir` outside this run's store, injects `--state-dir` for store verbs, and captures JSON evidence):
 
 ```sh
 .agents/skills/verify-tsk/scripts/control-tsk cli --run <run-id> --name add-task -- add -t "Verify title" --desk --json

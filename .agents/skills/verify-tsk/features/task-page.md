@@ -48,6 +48,8 @@ Preconditions:
 - `crates/tsk-tui-ui/src/ui/board/model/form.rs`
 - `crates/tsk-tui-ui/src/ui/board/model/steps.rs`
 - `crates/tsk-tui-ui/src/ui/input/forms.rs`
+- `crates/tsk-tui-ui/src/ui/input/keymap.rs`
+- `crates/tsk-tui-ui/src/ui/input/normal.rs`
 - `crates/tsk-tui-ui/src/ui/markdown.rs`
 - `crates/tsk-tui-ui/src/ui/render/task_page.rs`
 

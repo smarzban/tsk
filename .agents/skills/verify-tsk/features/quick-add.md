@@ -50,9 +50,11 @@ Preconditions:
 - `crates/tsk-tui-ui/src/ui/capture.rs`
 - `crates/tsk-tui-ui/src/ui/edit.rs`
 - `crates/tsk-tui-ui/src/ui/input/capture.rs`
+- `crates/tsk-tui-ui/src/ui/input/keymap.rs`
+- `crates/tsk-tui-ui/src/ui/input/normal.rs`
 - `crates/tsk-tui-ui/src/ui/render/completion.rs`
 
 ## Automated coverage
 
-- `quick-add-open`, `quick-add-save`: partly (in-process `map_key` + `apply_intent`) in `tests/quick_add_capture.rs` (`plus_opens_focused_bar_regardless_of_shift_and_legacy_chord_is_unbound`), and full PTY process save for aliased launch scope in `tests/quick_capture_process.rs` (`board_quick_add_from_an_aliased_launch_repo_saves_the_stored_scope`), run with `cargo test --test integration quick_add_capture::` and `cargo test --test quick_capture_process`.
+- `quick-add-open`, `quick-add-save`: partly (in-process `map_key` + `apply_intent`) in `tests/quick_add_capture.rs` (`plus_opens_focused_bar_regardless_of_shift_and_legacy_chord_is_unbound`), and full PTY process save for aliased launch scope in `tests/quick_capture_process.rs` (`board_quick_add_from_an_aliased_launch_repo_saves_the_stored_scope`), run with `cargo test --test integration quick_add_capture::` and `cargo test --test integration quick_capture_process::`.
 - `quick-add-complete`, `quick-add-cancel`: partly (in-process `map_key` + `apply_intent` + `TestBackend`) in `tests/quick_add_names.rs` (`each_token_lists_the_names_the_board_knows`, `tab_picks_highlighted_row_after_arrows_and_only_expands_without_a_list`, `esc_closes_the_list_first_and_erasing_re_enables_completion`), run with `cargo test --test integration quick_add_names::`.

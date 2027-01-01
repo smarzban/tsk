@@ -159,8 +159,18 @@ def main(argv):
             return p.startswith(skill_rel) or (os.path.islink(full) and os.path.realpath(full) == os.path.realpath(skill))
         touched = [p for p in changed if p.startswith(skill_rel + "features/")]
         changed = [p for p in changed if not own(p)]
+    deleted_features = []
     if mb:
-        # A change cannot take itself off the map: also match the Source paths each feature had at the base.
+        # A change cannot take itself off the map: also match the Source paths each feature had at the base,
+        # and flag any feature file that existed at the base and was deleted in this change.
+        surviving = {fname for fname, _ in features}
+        base_tree = git(top, "ls-tree", "--name-only", mb, skill_rel + "features/") or ""
+        for base_path in sorted(p for p in base_tree.splitlines() if p.endswith(".md")):
+            if os.path.basename(base_path).lower() == "readme.md":
+                continue
+            if base_path not in surviving:
+                old = git(top, "show", "%s:%s" % (mb, base_path)) or ""
+                deleted_features.append((base_path, source_paths(old)))
         for n, (fname, pats) in enumerate(features):
             old = git(top, "show", "%s:%s" % (mb, fname))
             if old:
@@ -168,6 +178,13 @@ def main(argv):
 
     findings, drive, broken = [], 0, 0
     covered = set()
+    for fname, old_pats in deleted_features:
+        hits = [c for c in changed if any(covers(p, c) for p in old_pats)]
+        covered.update(hits)
+        drive += 1
+        findings.append("DRIVE %s" % fname)
+        findings.extend("  %s" % h for h in hits)
+        findings.append("  (this feature file was deleted)")
     for feature in features:
         fname, pats = feature[0], feature[1]
         before = feature[2] if len(feature) > 2 else []
