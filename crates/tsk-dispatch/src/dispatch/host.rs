@@ -323,6 +323,7 @@ pub(super) fn worktree_path(root: &Path, project: &Path, branch: &str) -> Option
 /// `[dispatch] worktrees`, or `<state_dir>/worktrees`, made absolute. A root that puts
 /// checkouts (`<root>/<repo>/…`) inside the project refuses: the checkout would sit in the
 /// tree it was cut from.
+#[cfg(test)]
 pub(super) fn worktree_root(state_dir: &Path, project: &Path) -> Result<PathBuf, String> {
     worktree_root_with_source(state_dir, project).map(|(root, _)| root)
 }
@@ -333,9 +334,19 @@ pub(super) fn worktree_root_with_source(
     state_dir: &Path,
     project: &Path,
 ) -> Result<(PathBuf, crate::agents::WorktreeSource), String> {
-    use crate::agents::WorktreeSource;
     let settings =
         crate::agents::DispatchSettings::load(state_dir).map_err(|error| error.to_string())?;
+    worktree_root_with_settings(state_dir, project, &settings)
+}
+
+/// Like [`worktree_root_with_source`], resolving from an already-loaded `DispatchSettings`
+/// snapshot without re-reading `config.toml`.
+pub(super) fn worktree_root_with_settings(
+    state_dir: &Path,
+    project: &Path,
+    settings: &crate::agents::DispatchSettings,
+) -> Result<(PathBuf, crate::agents::WorktreeSource), String> {
+    use crate::agents::WorktreeSource;
     let (configured, source) = settings.worktrees_for(project);
     let root = configured
         .map(Path::to_path_buf)

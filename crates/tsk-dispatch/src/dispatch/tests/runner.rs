@@ -2643,3 +2643,155 @@ fn runner_keeps_dispatch_and_project_settings_from_one_config_snapshot_across_co
         "{prompt}"
     );
 }
+
+/// Pinning the captured `DispatchSettings` across the entire launch keeps both worktree root
+/// resolution/creation and prompt rendering on the pre-confirmation snapshot, even if
+/// `config.toml` moves `worktrees`/`pull_request` or becomes invalid mid-confirmation.
+#[test]
+fn runner_pins_worktrees_and_dispatch_settings_across_confirmation() {
+    for (name, break_during_confirm) in [
+        ("pr-confirm-worktrees-move", false),
+        ("pr-confirm-invalid-after", true),
+    ] {
+        let rig = Rig::new(name);
+        git_ok(
+            &rig.repo,
+            &["remote", "add", "origin", "https://example.com/a/app.git"],
+        );
+        let wt_before = rig.root.join("wt-before");
+        let wt_after = rig.root.join("wt-after");
+        std::fs::create_dir_all(&wt_before).expect("wt_before");
+        std::fs::create_dir_all(&wt_after).expect("wt_after");
+
+        let base_config = format!(
+            "[runner]\nenabled = true\nconfirm = true\n[serve]\nallowed_roots = [\"{}\"]\n\
+             [agent.implementer]\ncommand = [\"/bin/sh\", \"{}\"]\nenv = {{ OF = \"the runner\" }}\n",
+            rig.root.display(),
+            rig.root.join("agent").display(),
+        );
+        let runner_config = rig.runner().join("config.toml");
+        std::fs::write(
+            &runner_config,
+            format!(
+                "{base_config}[dispatch]\nworktrees = \"{}\"\npull_request = \"off\"\n",
+                wt_before.display()
+            ),
+        )
+        .expect("initial config");
+
+        let repo_key = rig.repo.display().to_string();
+        let config_path = runner_config.clone();
+        let wt_after_str = wt_after.display().to_string();
+        rig.meanwhile(move |_| {
+            let updated = if break_during_confirm {
+                format!("{base_config}[dispatch]\npull_request = \"never\"\n")
+            } else {
+                format!(
+                    "{base_config}[dispatch]\nworktrees = \"{wt_after_str}\"\n\
+                     [project.\"{repo_key}\"]\npull_request = \"off\"\n"
+                )
+            };
+            std::fs::write(&config_path, updated).expect("updated config");
+        });
+
+        let launched = rig
+            .dispatch(&mut rig.board(), false)
+            .unwrap_or_else(|error| panic!("{name}: launch should succeed: {error}"));
+        assert!(
+            Path::new(&launched.record.worktree).starts_with(&wt_before),
+            "{name}: expected worktree under {}, got {}",
+            wt_before.display(),
+            launched.record.worktree
+        );
+        assert!(
+            !Path::new(&launched.record.worktree).starts_with(&wt_after),
+            "{name}: must not use post-confirmation worktrees"
+        );
+        let prompt = rig.at_home("prompt");
+        assert!(
+            prompt.contains("Do not push it or open a pull request"),
+            "{name}: expected commit-only prompt:\n{prompt}"
+        );
+        assert!(
+            !prompt.contains("Push and open a pull request into"),
+            "{name}: {prompt}"
+        );
+    }
+}
+
+/// `[project."<runner-checkout>"] pull_request = "off"` on the runner overrides
+/// `[dispatch] pull_request = "auto"` even when Home's project path is completely different.
+#[test]
+fn runner_applies_project_pull_request_off_from_runner_checkout_before_confirmation() {
+    let rig = Rig::new("pr-runner-project-off");
+    git_ok(
+        &rig.repo,
+        &["remote", "add", "origin", "https://example.com/a/app.git"],
+    );
+    assert_ne!(rig.repo.to_string_lossy(), APP);
+    let config = format!(
+        "[runner]\nenabled = true\nconfirm = false\n[serve]\nallowed_roots = [\"{}\"]\n\
+         [dispatch]\npull_request = \"auto\"\n\
+         [project.\"{}\"]\npull_request = \"off\"\n\
+         [agent.implementer]\ncommand = [\"/bin/sh\", \"{}\"]\nenv = {{ OF = \"the runner\" }}\n",
+        rig.root.display(),
+        rig.repo.display(),
+        rig.root.join("agent").display(),
+    );
+    std::fs::write(rig.runner().join("config.toml"), config).expect("runner config");
+
+    let _ = rig.dispatch(&mut rig.board(), false).expect("dispatch");
+    let prompt = rig.at_home("prompt");
+    assert!(
+        prompt.contains("Do not push it or open a pull request"),
+        "{prompt}"
+    );
+    assert!(
+        !prompt.contains("Push and open a pull request into"),
+        "{prompt}"
+    );
+}
+
+/// An invalid `[dispatch] pull_request` on the runner refuses with `agent-config` in
+/// `prepared()` before consuming the owner's one-time approval, so repairing `config.toml`
+/// lets the same approval launch.
+#[test]
+fn runner_refuses_invalid_pull_request_before_consuming_approval() {
+    let rig = Rig::new("pr-invalid-preserves-approval");
+    git_ok(
+        &rig.repo,
+        &["remote", "add", "origin", "https://example.com/a/app.git"],
+    );
+    let write_runner_config = |pr_value: &str| {
+        let config = format!(
+            "[runner]\nenabled = true\nconfirm = false\n[serve]\nallowed_roots = [\"{}\"]\n\
+             [dispatch]\npull_request = \"{pr_value}\"\n\
+             [agent.implementer]\ncommand = [\"/bin/sh\", \"{}\"]\nenv = {{ OF = \"the runner\" }}\n",
+            rig.root.display(),
+            rig.root.join("agent").display(),
+        );
+        std::fs::write(rig.runner().join("config.toml"), config).expect("runner config");
+    };
+    write_runner_config("never");
+    let manifest = rig.approve(rig.launch());
+
+    let refused = rig.dispatch(&mut rig.board_of(false), false);
+    assert_eq!(refusal(refused), "agent-config");
+    assert_eq!(rig.done().starts, 0);
+    assert!(
+        !rig.is_used(&manifest),
+        "invalid [dispatch] must not consume the approval"
+    );
+
+    // Repair `config.toml` and retry with the same signed approval.
+    write_runner_config("off");
+    let _ = rig
+        .dispatch(&mut rig.board_of(false), false)
+        .expect("repaired config should launch with the same approval");
+    assert_eq!(rig.done().starts, 1);
+    let prompt = rig.at_home("prompt");
+    assert!(
+        prompt.contains("Do not push it or open a pull request"),
+        "{prompt}"
+    );
+}

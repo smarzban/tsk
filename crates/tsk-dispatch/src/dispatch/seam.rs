@@ -267,6 +267,10 @@ pub trait DispatchHost {
     fn dispatch_settings(&self) -> Result<DispatchSettings, String> {
         Ok(DispatchSettings::default())
     }
+    /// Pin a `DispatchSettings` snapshot for worktree resolution and creation during one launch
+    /// or preview, so `worktree_root`, `branch_taken`, and `create_worktree` stay on the same
+    /// `config.toml` read as prompt rendering. Pass `None` to clear.
+    fn pin_dispatch_settings(&mut self, _settings: Option<DispatchSettings>) {}
     /// The root a new worktree of `project` checks out under, as `<root>/<repo>/<directory>`:
     /// what `--show-prompt` predicts from. `None` when the host cannot tell; an error is a
     /// `config.toml` fault, checked before anything is created.

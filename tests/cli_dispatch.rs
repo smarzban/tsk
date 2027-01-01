@@ -4395,6 +4395,7 @@ fn show_prompt_handles_no_remote_global_git_config_and_pull_request_mode() {
 
     let show_prompt = || {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_tsk"))
+            .env(tsk_tui::git_base::STRETCH_DEADLINES_ENV, "1")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", &global_cfg)
             .args([

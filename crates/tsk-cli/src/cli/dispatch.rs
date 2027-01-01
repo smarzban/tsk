@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::agents::AgentProfiles;
+use crate::agents::ConfigDocument;
 use crate::cli::common;
 use crate::cli::context::InvocationContext;
 use crate::cli::parser::TaskAddress;
@@ -48,10 +48,16 @@ pub fn show_prompt(
         .load()
         .map_err(|error| DispatchError::Store(error.to_string()))?;
     let id = common::find_task_id(&state, target).ok_or(DispatchError::UnknownTask)?;
-    let profiles = AgentProfiles::load(&state_dir)
+    let document = ConfigDocument::read(&state_dir);
+    let profiles = document
+        .agent_profiles()
         .map_err(|error| DispatchError::AgentConfig(error.to_string()))?;
+    let dispatch_settings = document.dispatch_settings().ok();
     let (_, mut host) = system_host(Some(state_dir), context);
-    dispatch::preview_prompt(&state, id, &profiles, base_override, &mut host)
+    host.pin_dispatch_settings(dispatch_settings);
+    let preview = dispatch::preview_prompt(&state, id, &profiles, base_override, &mut host);
+    host.pin_dispatch_settings(None);
+    preview
 }
 
 /// The board store the command works on, and a real host whose launchers live beside it.
@@ -98,9 +104,15 @@ pub fn run_with_host_base(
         .load()
         .map_err(|error| DispatchError::Store(error.to_string()))?;
     let id = common::find_task_id(&state, target).ok_or(DispatchError::UnknownTask)?;
-    let profiles = AgentProfiles::load(&state_dir)
+    let document = ConfigDocument::read(&state_dir);
+    let profiles = document
+        .agent_profiles()
         .map_err(|error| DispatchError::AgentConfig(error.to_string()))?;
-    let job = dispatch::check_with_host(&state, id, &profiles, again, host_kind, host)?;
+    let dispatch_settings = document.dispatch_settings().ok();
+    let mut job = dispatch::check_with_host(&state, id, &profiles, again, host_kind, host)?;
+    if let Some(dispatch_settings) = dispatch_settings {
+        job = job.with_dispatch_settings(dispatch_settings);
+    }
     dispatch::dispatch_and_save(&store, &mut state, job, base_override, host)
 }
 

@@ -11,7 +11,7 @@ use super::super::{
     cleanup::{
         BranchDeletion, BranchRetentionReason, CleanupInspection, MergeVerdict, RemovalState,
     },
-    host::{self, herdr_worktree_directory, worktree_path},
+    host::{herdr_worktree_directory, worktree_path},
     HostKind, SystemDispatchHost,
 };
 use super::{herdr::command_failure, platform::restore_checked_aside, REMOVAL_TIMEOUT};
@@ -604,13 +604,14 @@ impl SystemDispatchHost {
     }
 
     /// When Git cannot answer, no: do not ask the agent to push without a known remote.
+    /// Inside a batch, that conservative fallback is cached so every task in the same
+    /// repository sees one answer without repeating a failing or stalled Git probe.
     pub(super) fn has_remote_impl(&mut self, project: &Path) -> bool {
-        let probe = || crate::git_base::has_remote(project);
+        let probe = || crate::git_base::has_remote(project).unwrap_or(false);
         match &self.probes {
             Some(probes) => probes.has_remote(project, probe),
             None => probe(),
         }
-        .unwrap_or(false)
     }
 
     pub(super) fn resolve_base_choice_impl(
@@ -638,7 +639,7 @@ impl SystemDispatchHost {
         project: &Path,
         branch: &str,
     ) -> Result<bool, String> {
-        let root = host::worktree_root(&self.state_dir, project)?;
+        let root = self.effective_worktree_root(project)?;
         system_branch_taken(project, branch, Some(&root))
     }
 

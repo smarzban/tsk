@@ -146,6 +146,322 @@ fn system_host_falls_back_to_commit_only_when_git_cannot_answer() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A stalled `git config --local --null --get-regexp` probe hits the bounded 250 ms local
+/// deadline and falls back to commit-only, even in a valid repository that has a remote.
+#[cfg(unix)]
+#[test]
+fn a_timed_out_remote_probe_falls_back_to_commit_only_within_deadline() {
+    const CHILD_ENV: &str = "TSK_TEST_STALL_REMOTE_PROBE_ROOT";
+    if let Some(root) = std::env::var_os(CHILD_ENV) {
+        let root = PathBuf::from(root);
+        let state_dir = root.join("state");
+        let repo = root.join("repo");
+        let profiles = profiles_from("[agent.implementer]\ncommand = [\"runner\"]\n");
+        let mut state = crate::domain::DomainState::new();
+        let id = state
+            .create_assigned(
+                "Stalled probe",
+                None,
+                TaskScope::Project {
+                    path: repo.to_string_lossy().into_owned(),
+                },
+                ProvenanceOrigin::Manual,
+                None,
+                Some("implementer".into()),
+            )
+            .expect("task");
+        state.assign_numbers_for_persistence();
+        state.set_base(id, Some("main".into())).expect("base");
+
+        // Warm the shim + git binary before tightening to the 250 ms release deadline so base
+        // resolution runs warm while the stalled remote probe hits the 250 ms timeout.
+        crate::git_base::validate_branch(&repo, "main").expect("main exists");
+
+        crate::git_base::exact_local_deadline_on_this_thread();
+        let mut host = SystemDispatchHost::in_state_dir(&state_dir);
+        let started = std::time::Instant::now();
+        let preview = preview_prompt(&state, id, &profiles, Some("main"), &mut host)
+            .expect("preview should still succeed");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(1500),
+            "bounded 250ms timeout should prevent waiting for the 2s stall (took {elapsed:?})"
+        );
+        let prompt = preview.argv.last().expect("prompt");
+        assert!(
+            prompt.contains("Do not push it or open a pull request"),
+            "timed-out remote probe must fall back to commit-only:\n{prompt}"
+        );
+        assert!(
+            !prompt.contains("Push and open a pull request into"),
+            "{prompt}"
+        );
+        return;
+    }
+
+    let root = std::env::temp_dir().join(format!(
+        "tsk-stall-remote-probe-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let bin = root.join("bin");
+    let state_dir = root.join("state");
+    let repo = root.join("repo");
+    fs::create_dir_all(&bin).expect("bin");
+    fs::create_dir_all(&state_dir).expect("state");
+    fs::create_dir_all(&repo).expect("repo");
+
+    let real_git = std::process::Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .expect("which git");
+    let real_git = String::from_utf8_lossy(&real_git.stdout).trim().to_string();
+    assert!(!real_git.is_empty(), "git on PATH");
+
+    let run_real_git = |args: &[&str]| {
+        let output = crate::process::git_command(&repo)
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    };
+    run_real_git(&["init", "-q", "-b", "main"]);
+    run_real_git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+    run_real_git(&["remote", "add", "origin", "https://example.com/a/app.git"]);
+
+    let shim = format!(
+        "#!/bin/sh\ncase \"$*\" in\n  *\"config --local --null --get-regexp\"*) sleep 2 ;;\nesac\nexec '{real_git}' \"$@\"\n"
+    );
+    crate::test_stub::write_stub(&bin.join("git"), shim, 0o755);
+
+    let mut path = bin.into_os_string();
+    if let Some(old) = std::env::var_os("PATH") {
+        path.push(":");
+        path.push(old);
+    }
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "dispatch::tests::profiles::a_timed_out_remote_probe_falls_back_to_commit_only_within_deadline",
+            "--exact",
+            "--nocapture",
+        ])
+        .env("PATH", path)
+        .env(CHILD_ENV, &root)
+        .env_remove(crate::git_base::STRETCH_DEADLINES_ENV)
+        .output()
+        .expect("child test");
+    let _ = fs::remove_dir_all(&root);
+    assert!(
+        output.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Completing a prerequisite that releases multiple tasks keeps `[dispatch]` and `[project]`
+/// from one `ConfigDocument` snapshot across every released launch (both sequential CLI
+/// `launch_released_with_host` and board `begin_released_launches`).
+#[test]
+fn released_launches_keep_one_config_snapshot_across_sequential_launches() {
+    struct MovingConfigHost {
+        inner: FakeHost,
+        state_dir: PathBuf,
+        moved: bool,
+    }
+
+    impl DispatchHost for MovingConfigHost {
+        fn is_git_repo(&mut self, project: &Path) -> Result<bool, String> {
+            self.inner.is_git_repo(project)
+        }
+        fn has_remote(&mut self, project: &Path) -> bool {
+            self.inner.has_remote(project)
+        }
+        fn resolve_base(&mut self, project: &Path) -> Result<String, String> {
+            self.inner.resolve_base(project)
+        }
+        fn dispatch_settings(&self) -> Result<crate::agents::DispatchSettings, String> {
+            crate::agents::DispatchSettings::load(&self.state_dir)
+                .map_err(|error| error.to_string())
+        }
+        fn create_worktree(
+            &mut self,
+            project: &Path,
+            branch: &str,
+            base: Option<&str>,
+            label: &str,
+        ) -> Result<CreatedWorktree, String> {
+            let created = self.inner.create_worktree(project, branch, base, label)?;
+            if !self.moved {
+                self.moved = true;
+                // Mid-sequence edit: move `pull_request = "off"` from `[dispatch]` to `[project]`.
+                fs::write(
+                    self.state_dir.join("config.toml"),
+                    "[project.\"/repos/app\"]\npull_request = \"off\"\n\
+                     [agent.implementer]\ncommand = [\"runner\"]\n",
+                )
+                .expect("moved config");
+            }
+            Ok(created)
+        }
+        fn root_pane(&mut self, workspace: &str) -> Result<String, RootPaneError> {
+            self.inner.root_pane(workspace)
+        }
+        fn run_in_pane(&mut self, pane: &str, command: &str) -> Result<(), String> {
+            self.inner.run_in_pane(pane, command)
+        }
+        fn launcher_path(&self, workspace_id: &str) -> Result<PathBuf, String> {
+            self.inner.launcher_path(workspace_id)
+        }
+        fn write_launcher(&mut self, workspace_id: &str, content: &str) -> Result<PathBuf, String> {
+            self.inner.write_launcher(workspace_id, content)
+        }
+    }
+
+    let make_board = |suffix: &str| {
+        let dir = std::env::temp_dir().join(format!(
+            "tsk-released-snapshot-{suffix}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).expect("mkdir");
+        fs::write(
+            dir.join("config.toml"),
+            "[dispatch]\npull_request = \"off\"\n\
+             [agent.implementer]\ncommand = [\"runner\"]\n",
+        )
+        .expect("config");
+        let store = crate::store::TaskStore::new(&dir);
+        let mut state = crate::domain::DomainState::new();
+        let scope = TaskScope::Project {
+            path: "/repos/app".into(),
+        };
+        let t1 = state
+            .create(
+                "Prereq",
+                None,
+                scope.clone(),
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("t1");
+        let t2 = state
+            .create_assigned(
+                "First dependent",
+                None,
+                scope.clone(),
+                ProvenanceOrigin::Manual,
+                None,
+                Some("implementer".into()),
+            )
+            .expect("t2");
+        let t3 = state
+            .create_assigned(
+                "Second dependent",
+                None,
+                scope,
+                ProvenanceOrigin::Manual,
+                None,
+                Some("implementer".into()),
+            )
+            .expect("t3");
+        state.assign_numbers_for_persistence();
+        state.set_after(t2, &[1]).expect("after t2");
+        state.set_after(t3, &[1]).expect("after t3");
+        state
+            .set_status(t2, crate::domain::HumanStatus::Ready)
+            .expect("ready t2");
+        state
+            .set_status(t3, crate::domain::HumanStatus::Ready)
+            .expect("ready t3");
+        store.save(&state).expect("save");
+        (dir, store, state, t1, t2, t3)
+    };
+
+    // 1. Sequential `launch_released_with_host`: T2 moves `off` from `[dispatch]` to `[project]`;
+    //    T3 must still render commit-only instead of mixing old `[project]` with new `[dispatch]`.
+    {
+        let (dir, store, mut state, t1, t2, t3) = make_board("seq");
+        let mut host = MovingConfigHost {
+            inner: FakeHost {
+                git: true,
+                ..FakeHost::default()
+            },
+            state_dir: dir.clone(),
+            moved: false,
+        };
+        state
+            .set_status(t1, crate::domain::HumanStatus::Done)
+            .expect("done");
+        let _ = crate::dispatch::save_releasing_with_host(
+            &store,
+            &mut state,
+            crate::domain::OWNER,
+            HostKind::Herdr,
+            None,
+            &mut host,
+        )
+        .expect("done");
+        assert!(host.moved, "T2 launch should have rewritten config.toml");
+        for id in [t2, t3] {
+            let prompt = state
+                .get(id)
+                .and_then(|task| task.dispatch.as_ref())
+                .and_then(|record| record.argv.last())
+                .expect("released prompt");
+            assert!(
+                prompt.contains("Do not push it or open a pull request"),
+                "released task must stay commit-only:\n{prompt}"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // 2. Board `begin_released_launches`: config moves during T2's launch; T3 must stay on the
+    //    same config snapshot.
+    {
+        let (dir, store, mut state, t1, _t2, _t3) = make_board("board");
+        let mut host = MovingConfigHost {
+            inner: FakeHost {
+                git: true,
+                ..FakeHost::default()
+            },
+            state_dir: dir.clone(),
+            moved: false,
+        };
+        state
+            .set_status(t1, crate::domain::HumanStatus::Done)
+            .expect("done");
+        let _ = crate::dispatch::save_releasing_planned(
+            &store,
+            &mut state,
+            crate::domain::OWNER,
+            HostKind::Herdr,
+            None,
+            &mut host,
+        )
+        .expect("planned");
+
+        let (refused, launches, batch) =
+            crate::dispatch::begin_released_launches(&mut state, &dir, HostKind::Herdr, &mut host);
+        assert!(refused.is_empty(), "{refused:?}");
+        assert_eq!(launches.len(), 2);
+        assert!(host.moved, "T2 launch should have rewritten config.toml");
+        let landed = batch.take_landed();
+        assert_eq!(landed.len(), 2);
+        for (_, outcome) in landed {
+            let launched = outcome.expect("launched");
+            let prompt = launched.record.argv.last().expect("prompt");
+            assert!(
+                prompt.contains("Do not push it or open a pull request"),
+                "board released task must stay commit-only:\n{prompt}"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
 /// The settings, the worktree and the base are those of the directory its launch runs in.
 #[test]
 fn a_neutral_project_is_previewed_in_its_checkout_here() {
@@ -233,9 +549,31 @@ fn a_prompt_preview_renders_like_a_dispatch_and_changes_nothing() {
         prompt.contains("in worktree {worktree} on branch {branch}, based on {base}."),
         "{prompt}"
     );
+    assert!(
+        prompt.contains("Push and open a pull request into {base}"),
+        "{prompt}"
+    );
     assert!(prompt.contains("review --on you"), "{prompt}");
     assert!(!prompt.contains("Project rule"), "{prompt}");
     assert!(prompt.ends_with("\n\nProfile rule."), "{prompt}");
+
+    // With `[dispatch] pull_request = "off"`, a desk preview switches to commit-only too.
+    let mut off_host = FakeHost {
+        git: true,
+        dispatch_settings: Some(Ok(crate::agents::ConfigDocument::parse(
+            "[dispatch]\npull_request = \"off\"\n",
+        )
+        .dispatch_settings()
+        .expect("off"))),
+        ..FakeHost::default()
+    };
+    let off_preview =
+        preview_prompt(&state, desk, &profiles, Some("main"), &mut off_host).expect("off preview");
+    let off_prompt = off_preview.argv.last().expect("prompt");
+    assert!(
+        off_prompt.contains("Commit your work on {branch}. Do not push it or open a pull request"),
+        "{off_prompt}"
+    );
 
     state.assign(desk, None).expect("unassign");
     assert_eq!(

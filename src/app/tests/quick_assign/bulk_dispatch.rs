@@ -2114,3 +2114,128 @@ fn the_background_step_delivers_a_preview_cards_git_check() {
         ids
     );
 }
+
+/// Both single-task board dispatch and marked-set bulk dispatch keep `[dispatch]` and
+/// `[project]` from one `ConfigDocument` snapshot while the launch sits deferred off the
+/// event loop.
+#[test]
+fn board_single_and_bulk_launches_keep_one_config_snapshot_while_deferred() {
+    let write_initial = |temp: &Temp| {
+        std::fs::write(
+            temp.store.path().join("config.toml"),
+            "[dispatch]\npull_request = \"off\"\n\
+             [agent.builder]\ncommand = [\"builder\"]\n",
+        )
+        .expect("initial config");
+    };
+    let move_off_to_project = |temp: &Temp| {
+        std::fs::write(
+            temp.store.path().join("config.toml"),
+            format!(
+                "[project.\"{PROJECT}\"]\npull_request = \"off\"\n\
+                 [agent.builder]\ncommand = [\"builder\"]\n"
+            ),
+        )
+        .expect("moved config");
+    };
+
+    // 1. Single board dispatch (`src/app/dispatch_flow/mod.rs`).
+    {
+        let temp = Temp::new("single-snapshot", &["builder"]);
+        write_initial(&temp);
+        let (mut domain, mut model, ids) = board(&temp, &["single job"]);
+        assign(&mut domain, ids[0]);
+        temp.store.reload_merge_save(&mut domain).expect("save");
+        model.sync_from_domain(&domain);
+        select(&mut domain, &mut model, ids[0]);
+
+        let mut host = deferred(&temp);
+        let mut recovery = SaveRecovery::new();
+        let mut names = Vec::new();
+        step(
+            &temp,
+            &mut domain,
+            &mut model,
+            BoardIntent::PrimaryVerb,
+            &mut recovery,
+            &mut host,
+            &mut names,
+        );
+        assert!(host.batch.is_some(), "single launch should be deferred");
+        move_off_to_project(&temp);
+        host.land_next();
+        land(&temp, &mut domain, &mut model, &mut recovery, &mut names);
+
+        let task = saved(&temp, ids[0]);
+        let prompt = task
+            .dispatch
+            .as_ref()
+            .and_then(|record| record.argv.last())
+            .expect("single prompt");
+        assert!(
+            prompt.contains("Do not push it or open a pull request"),
+            "single board launch must keep commit-only snapshot:\n{prompt}"
+        );
+    }
+
+    // 2. Marked bulk board dispatch (`src/app/dispatch_flow/bulk.rs`).
+    {
+        let (temp, mut domain, mut model, ids) = two_marked("bulk-snapshot");
+        write_initial(&temp);
+        let mut host = deferred(&temp);
+        let mut recovery = SaveRecovery::new();
+        let mut names = Vec::new();
+        step(
+            &temp,
+            &mut domain,
+            &mut model,
+            BoardIntent::PrimaryVerb,
+            &mut recovery,
+            &mut host,
+            &mut names,
+        );
+        let (checks, _) = host.checks.take().expect("git checks started");
+        checks.finish(
+            [(std::path::PathBuf::from(PROJECT), true)]
+                .into_iter()
+                .collect(),
+        );
+        super::board_background_step(
+            &temp.store,
+            &mut domain,
+            &mut model,
+            &mut recovery,
+            HostKind::Herdr,
+            &mut host,
+            &mut |_| {},
+        )
+        .expect("background step");
+        step(
+            &temp,
+            &mut domain,
+            &mut model,
+            BoardIntent::ConfirmDispatch,
+            &mut recovery,
+            &mut host,
+            &mut names,
+        );
+        assert!(host.batch.is_some(), "bulk launches should be deferred");
+        move_off_to_project(&temp);
+        host.land_next();
+        host.land_next();
+        land(&temp, &mut domain, &mut model, &mut recovery, &mut names);
+
+        for id in ids {
+            let task = saved(&temp, id);
+            let prompt = task
+                .dispatch
+                .as_ref()
+                .and_then(|record| record.argv.last())
+                .expect("bulk prompt");
+            assert!(
+                prompt.contains("Do not push it or open a pull request"),
+                "bulk board launch must keep commit-only snapshot:\n{prompt}"
+            );
+        }
+    }
+}

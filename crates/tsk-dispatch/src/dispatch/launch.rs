@@ -369,6 +369,32 @@ pub(super) fn launch_here(
     launch: ClaimedLaunch<'_>,
     host: &mut impl DispatchHost,
 ) -> Result<Launched, DispatchError> {
+    if !matches!(launch.eligible.on, LaunchOn::Here(_)) {
+        return Err(DispatchError::Host(
+            "the task runs on another machine".into(),
+        ));
+    }
+    // Validate and load `[dispatch]` (and per-project `worktrees`) before any side effects,
+    // preferring the coherent snapshot captured alongside `settings` when present. Pin that
+    // snapshot on `host` for the whole launch so worktree resolution and creation stay on the
+    // same `config.toml` revision as prompt rendering.
+    let dispatch_settings = match &launch.eligible.dispatch_settings {
+        Some(dispatch_settings) => dispatch_settings.clone(),
+        None => host
+            .dispatch_settings()
+            .map_err(DispatchError::AgentConfig)?,
+    };
+    host.pin_dispatch_settings(Some(dispatch_settings.clone()));
+    let result = launch_here_with_settings(launch, dispatch_settings, host);
+    host.pin_dispatch_settings(None);
+    result
+}
+
+fn launch_here_with_settings(
+    launch: ClaimedLaunch<'_>,
+    dispatch_settings: crate::agents::DispatchSettings,
+    host: &mut impl DispatchHost,
+) -> Result<Launched, DispatchError> {
     let ClaimedLaunch {
         eligible,
         base: base_override,
@@ -399,14 +425,6 @@ pub(super) fn launch_here(
     let number = *number;
     let project = project.as_path();
     let platform = host.platform();
-    // Validate and load `[dispatch]` (and per-project `worktrees`) before any side effects,
-    // preferring the coherent snapshot captured alongside `settings` when present.
-    let dispatch_settings = match &eligible.dispatch_settings {
-        Some(dispatch_settings) => dispatch_settings.clone(),
-        None => host
-            .dispatch_settings()
-            .map_err(DispatchError::AgentConfig)?,
-    };
     // Checked before anything is created; an unanswered check stays quiet rather than nag.
     let long_paths_off =
         platform == HostPlatform::Windows && host.long_paths_enabled(project) == Ok(false);
