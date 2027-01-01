@@ -255,22 +255,74 @@ def process_identity(pid: int) -> dict[str, str] | None:
         return None
     lstart = " ".join(parts[:5])
     args = parts[5]
-    return {"lstart": lstart, "args": args}
+    return {"lstart": lstart, "tz": "UTC", "args": args}
+
+
+def _segment_matches(marker_seg: str, actual_seg: str) -> bool:
+    """Linear-time segment check tolerating C-locale non-ASCII escaping (no regex backtracking)."""
+    if marker_seg.isascii():
+        return actual_seg == marker_seg
+    pieces = re.split(r"[^\x00-\x7f]+", marker_seg)
+    head, tail = pieces[0], pieces[-1]
+    if not actual_seg.startswith(head) or not actual_seg.endswith(tail):
+        return False
+    pos = len(head)
+    end = len(actual_seg) - len(tail)
+    if pos >= end:
+        return False
+    for middle in pieces[1:-1]:
+        # Require at least one escaped byte before each inner ASCII piece.
+        found = actual_seg.find(middle, pos + 1, end)
+        if found < 0:
+            return False
+        pos = found + len(middle)
+    return pos < end
 
 
 def marker_matches_args(marker: str, args: str) -> bool:
-    """Check whether `marker` appears in `ps` args, tolerating C-locale non-ASCII escaping."""
+    """Check whether path `marker` appears in `ps` args in linear time without ReDoS."""
     if marker in args:
         return True
-    pattern = "".join(
-        re.escape(ch) if ch.isascii() else r"[^\s/]+"
-        for ch in marker
-    )
-    return re.search(pattern, args) is not None
+    m_segs = marker.split("/")
+    a_segs = args.split("/")
+    if len(m_segs) < 2 or len(a_segs) < len(m_segs):
+        return False
+    # For an absolute path marker, m_segs[0] == ""; match every interior segment strictly
+    # and match the final segment against the start of the corresponding args token.
+    inner_m = m_segs[1:-1]
+    last_m = m_segs[-1]
+    span = len(m_segs) - 1
+    for i in range(1, len(a_segs) - span + 2):
+        # Ensure the preceding segment ends cleanly (start of args or whitespace before '/').
+        prev = a_segs[i - 1]
+        if prev and not prev[-1].isspace():
+            continue
+        if not all(_segment_matches(m, a) for m, a in zip(inner_m, a_segs[i : i + len(inner_m)])):
+            continue
+        a_last_raw = a_segs[i + len(inner_m)]
+        if last_m.isascii():
+            if a_last_raw == last_m or (
+                a_last_raw.startswith(last_m) and a_last_raw[len(last_m)].isspace()
+            ):
+                return True
+        else:
+            a_last_tok = a_last_raw.split(None, 1)[0] if a_last_raw else ""
+            if _segment_matches(last_m, a_last_tok):
+                return True
+    return False
 
 
 def ps_available() -> bool:
     return shutil.which("ps") is not None and process_identity(os.getpid()) is not None
+
+
+def _identity_compatible(ident: object) -> bool:
+    return (
+        isinstance(ident, dict)
+        and ident.get("tz") == "UTC"
+        and bool(ident.get("lstart"))
+        and bool(ident.get("args"))
+    )
 
 
 def assert_compatible_run(run: dict) -> None:
@@ -278,12 +330,12 @@ def assert_compatible_run(run: dict) -> None:
     missing: list[str] = []
     if not isinstance(run.get("scratch_token"), str) or not run.get("scratch_token"):
         missing.append("scratch_token")
-    if run.get("board_pid") is not None and not isinstance(run.get("board_pid_identity"), dict):
-        missing.append("board_pid_identity")
-    if run.get("board_proxy_pid") is not None and not isinstance(
-        run.get("board_proxy_pid_identity"), dict
+    if run.get("board_pid") is not None and not _identity_compatible(run.get("board_pid_identity")):
+        missing.append("board_pid_identity(tz=UTC)")
+    if run.get("board_proxy_pid") is not None and not _identity_compatible(
+        run.get("board_proxy_pid_identity")
     ):
-        missing.append("board_proxy_pid_identity")
+        missing.append("board_proxy_pid_identity(tz=UTC)")
     if missing:
         die(
             f"incompatible run file for {run['run_id']!r} (missing {', '.join(missing)}); "
@@ -299,12 +351,10 @@ def pid_matches_recorded(
 ) -> bool:
     if not isinstance(pid, int) or pid <= 0:
         return False
-    if not isinstance(recorded, dict):
+    if not _identity_compatible(recorded):
         return False
-    expected_lstart = recorded.get("lstart")
-    expected_args = recorded.get("args")
-    if not expected_lstart or not expected_args:
-        return False
+    expected_lstart = recorded["lstart"]
+    expected_args = recorded["args"]
     current = process_identity(pid)
     if current is None:
         return False
