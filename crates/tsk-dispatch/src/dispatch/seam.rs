@@ -17,6 +17,7 @@ use super::{
         close_orphaned_workspace, inspect_planned, run_cleanup_job, BranchDeletion,
         CleanupInspection, CleanupJob, CleanupPlanRow, MergeCheck, RemovalBlock, RemovalState,
     },
+    diff::{open_diff_with_host, DiffJob, DiffRequest},
     exec::ExecutionRouter,
     launch::launch_bulk_job,
     launcher::unwritten_launcher,
@@ -754,6 +755,27 @@ pub trait DispatchHost {
             batch.land(run_reply_job(job, self));
         }
         batch
+    }
+    /// Open a pane labelled `label` in `cwd` to the right of the one tsk runs in, and focus it.
+    /// It runs `command` when the host launches as a command, and closes when that ends;
+    /// otherwise it holds a shell. Returns the new pane id.
+    fn open_pane_here(
+        &mut self,
+        _label: &str,
+        _cwd: &Path,
+        _command: Option<&[String]>,
+    ) -> Result<String, String> {
+        Err("this host cannot open a pane".into())
+    }
+    /// Open a task's diff off the event loop where the host can. The default lands it before
+    /// returning (test hosts).
+    fn begin_diff(&mut self, request: DiffRequest) -> DiffJob
+    where
+        Self: Sized,
+    {
+        let job = DiffJob::default();
+        job.finish(open_diff_with_host(&request, self));
+        job
     }
     /// Launch a reviewer off the event loop where the host can. The default runs inline before
     /// returning so inline test hosts land synchronously.

@@ -149,13 +149,19 @@ pub fn window_request(
         "session_id": session,
         "window_label": label,
         "focus": false,
-        "layout": agent_layout(label, cwd, command, path),
+        "layout": agent_layout(label, cwd, command, path, false),
     })
 }
 
 /// The layout node of the agent's block, for a new tab or a block replacing an exited one:
-/// `command` runs directly in `cwd` (see [`window_request`]).
-fn agent_layout(label: &str, cwd: &Path, command: &[String], path: &[String]) -> Value {
+/// `command` runs directly in `cwd` (see [`window_request`]). `closes` ends the block with it.
+fn agent_layout(
+    label: &str,
+    cwd: &Path,
+    command: &[String],
+    path: &[String],
+    closes: bool,
+) -> Value {
     json!({"block": {
         "flavor": "com.superlogical.terminal.shell",
         "label": label,
@@ -164,7 +170,7 @@ fn agent_layout(label: &str, cwd: &Path, command: &[String], path: &[String]) ->
             "cwd": cwd.to_string_lossy(),
             "command": command,
             "path_prepend": path,
-            "exit": {"on_completion": false},
+            "exit": {"on_completion": closes},
         },
     }})
 }
@@ -179,13 +185,32 @@ pub fn replacement_request(
     command: &[String],
     path: &[String],
 ) -> Value {
+    let layout = agent_layout(label, cwd, command, path, false);
+    split_request(session, anchor, layout, false)
+}
+
+/// The `session.new_split` request that opens a program the user asked for to the right of
+/// `anchor`: it takes focus, and the block closes once the program ends.
+pub fn beside_request(
+    session: &str,
+    anchor: &str,
+    label: &str,
+    cwd: &Path,
+    command: &[String],
+    path: &[String],
+) -> Value {
+    let layout = agent_layout(label, cwd, command, path, true);
+    split_request(session, anchor, layout, true)
+}
+
+fn split_request(session: &str, anchor: &str, layout: Value, focus: bool) -> Value {
     json!({
         "session_id": session,
         "anchor_id": anchor,
         "direction": "horizontal",
         "side": "after",
-        "focus": false,
-        "layout": agent_layout(label, cwd, command, path),
+        "focus": focus,
+        "layout": layout,
     })
 }
 
@@ -248,7 +273,27 @@ pub fn replace_block(
     Ok((pane_id(session, &new_block), note))
 }
 
-/// Why [`open_beside`] has no new block to hand back.
+/// Open `command` in `cwd` beside the block tsk runs in: the new pane id.
+pub fn open_beside_here(
+    program: &Path,
+    here: &RexHere,
+    label: &str,
+    cwd: &Path,
+    command: &[String],
+) -> Result<String, String> {
+    let anchor = here
+        .block
+        .as_deref()
+        .ok_or("tsk does not know which Rex pane it runs in: REX_BLOCK is not set")?;
+    let session = here_session(program, here)?;
+    let request = beside_request(&session, anchor, label, cwd, command, &inherited_path());
+    match send_split(program, &session, label, &request) {
+        Ok(block) => Ok(pane_id(&session, &block)),
+        Err(Split::Refused(error) | Split::Unreadable(error)) => Err(error),
+    }
+}
+
+/// Why [`send_split`] has no new block to hand back.
 enum Split {
     /// Rex did not open a block.
     Refused(String),
@@ -266,8 +311,18 @@ fn open_beside(
     cwd: &Path,
     command: &[String],
 ) -> Result<String, Split> {
-    let request =
-        replacement_request(session, anchor, label, cwd, command, &inherited_path()).to_string();
+    let request = replacement_request(session, anchor, label, cwd, command, &inherited_path());
+    send_split(program, session, label, &request)
+}
+
+/// Send a `session.new_split` for a block labelled `label`: the new block id.
+fn send_split(
+    program: &Path,
+    session: &str,
+    label: &str,
+    request: &Value,
+) -> Result<String, Split> {
+    let request = request.to_string();
     let output = match rex(program, &["api", "call", "session.new_split", &request]) {
         Ok(output) if output.status.success() => output,
         failed => {
@@ -287,7 +342,7 @@ fn open_beside(
         .ok_or_else(|| {
             Split::Unreadable(format!(
                 "rex session.new_split gave no readable block in {session}; a new {label} block \
-                 may have opened there, so check the session before relaunching"
+                 may have opened there, so check the session before trying again"
             ))
         })
 }
@@ -459,6 +514,11 @@ pub fn inherited_path() -> Vec<String> {
 /// session, so both ride along as `<session>/<block>` (Rex ids hold no `/`).
 pub fn pane_id(session: &str, block: &str) -> String {
     format!("{session}/{block}")
+}
+
+/// The block of `pane` (`<session>/<block>`), which Rex finds in any session by its id alone.
+pub fn block_id(pane: &str) -> &str {
+    pane.rsplit_once('/').map_or(pane, |(_, block)| block)
 }
 
 fn split_pane(pane: &str) -> Result<(&str, &str), String> {
@@ -1040,7 +1100,7 @@ fn without_agent(program: &Path, at: Workspace) -> Result<Leftover, RootPaneErro
             continue;
         };
         let pane = pane_id(session, block);
-        if label_of(entry).is_some_and(super::review::is_review_label) {
+        if label_of(entry).is_some_and(super::diff::is_side_pane_label) {
             anchor.get_or_insert(pane);
             continue;
         }

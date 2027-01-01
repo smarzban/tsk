@@ -182,6 +182,22 @@ fn prompt_delivery(sent: Result<(), PromptError>) -> Delivery {
     }
 }
 
+/// Whether the unnamed Herdr agent in `pane` is where the agent of `record` was: the pane has the
+/// label `expected` and works inside the recorded worktree. See [`heal_agent_name`].
+pub(super) fn sits_where_dispatched(
+    record: &Dispatch,
+    pane: &str,
+    expected: &str,
+    host: &mut impl DispatchHost,
+) -> Result<bool, String> {
+    let anchor = host.pane_anchor(pane)?;
+    let inside = anchor
+        .cwd
+        .as_deref()
+        .is_some_and(|cwd| path_within(Path::new(cwd), Path::new(&record.worktree)));
+    Ok(inside && anchor.label.as_deref() == Some(expected))
+}
+
 /// Name the unnamed Herdr agent in `pane` `expected` again, after a server restart cleared
 /// the name, only when it sits where this dispatch's agent was: its pane carries the label
 /// `expected`, which tsk sets only once the agent held that name, and works inside the
@@ -194,12 +210,7 @@ fn heal_agent_name(
     expected: &str,
     host: &mut impl DispatchHost,
 ) -> Result<(), Delivery> {
-    let anchor = host.pane_anchor(pane).map_err(Delivery::Unreachable)?;
-    let inside = anchor
-        .cwd
-        .as_deref()
-        .is_some_and(|cwd| path_within(Path::new(cwd), Path::new(&record.worktree)));
-    if anchor.label.as_deref() != Some(expected) || !inside {
+    if !sits_where_dispatched(record, pane, expected, host).map_err(Delivery::Unreachable)? {
         return Err(Delivery::NotInPane);
     }
     match host.rename_agent(pane, expected) {

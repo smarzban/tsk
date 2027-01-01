@@ -414,6 +414,8 @@ pub enum BoardIntent {
     ToggleTrailRecord(Option<usize>),
     /// Task page `o`: open the selected artifact with the system opener.
     OpenArtifact,
+    /// `i`: open the selected task's diff in the configured tool, beside the board.
+    OpenDiff,
     /// A click on an artifact row on the task page, by its index on the task: select and open it.
     OpenArtifactAt(usize),
     /// Task page `r`: open the reply box under the last reply of the open block.

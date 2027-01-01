@@ -13,7 +13,7 @@ use crate::agents::{AgentProfile, AgentProfiles, RenderContext};
 use crate::domain::{AgentHost, BlockOn, Dispatch, DomainState, HumanStatus, Task, TaskScope};
 
 use super::{
-    launcher::{powershell_launch_line, sh_launch_line},
+    launcher::{launcher_command, powershell_launch_line, sh_launch_line},
     naming::{agent_name, rendered_artifacts, rendered_steps},
     route::{other_host, owned_elsewhere},
     system::git::normalize_windows_path,
@@ -728,21 +728,5 @@ fn write_review_launch_command(
     rendered: &crate::agents::RenderedLaunch,
 ) -> Result<Vec<String>, ReviewLaunchError> {
     let launcher = write_review_script(host, platform, launcher_key, rendered)?;
-    Ok(match platform {
-        HostPlatform::Unix => vec![
-            "/bin/sh".to_string(),
-            launcher.to_string_lossy().into_owned(),
-        ],
-        HostPlatform::Windows => {
-            let powershell = powershell.expect("checked before launch");
-            vec![
-                powershell.to_string_lossy().into_owned(),
-                "-NoProfile".to_string(),
-                "-ExecutionPolicy".to_string(),
-                "Bypass".to_string(),
-                "-File".to_string(),
-                launcher.to_string_lossy().into_owned(),
-            ]
-        }
-    })
+    Ok(launcher_command(powershell, &launcher))
 }

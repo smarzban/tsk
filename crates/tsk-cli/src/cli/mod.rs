@@ -18,6 +18,7 @@ pub mod checks;
 pub mod clean;
 mod common;
 pub mod context;
+pub mod diff;
 pub mod dispatch;
 pub mod edit;
 pub mod guide;
@@ -156,6 +157,7 @@ pub fn verb_help_requested(args: &[String]) -> bool {
         Some("reply") => parser::parse_flag_reply(args).is_ok_and(|input| input.help),
         Some("dispatch") => parser::parse_flag_dispatch(args).is_ok_and(|input| input.help),
         Some("clean") => parser::parse_flag_clean(args).is_ok_and(|input| input.help),
+        Some("diff") => parser::parse_flag_diff(args).is_ok_and(|input| input.help),
         Some("edit") => parser::parse_flag_edit(args).is_ok_and(|input| input.help),
         Some("trash") => parser::parse_flag_trash(args).is_ok_and(|input| input.help),
         Some("backup" | "restore") => backup::help_requested(args),
@@ -208,6 +210,7 @@ fn run_verb<R: Read>(
         Some("reply") => run_reply(args, context),
         Some("dispatch") => run_dispatch(args, context),
         Some("clean") => run_clean(args, context),
+        Some("diff") => run_diff(args, context),
         Some("edit") => run_edit(args, context),
         Some("trash") => run_trash(args, context),
         Some("backup") => backup::run_backup(args),
@@ -228,7 +231,7 @@ fn run_verb<R: Read>(
             run_archive(args, verb, archive, context)
         }
         _ => presenter::usage(
-            "expected add, steps, checks, artifacts, list, watch, status, reply, dispatch, approve, clean, edit, trash, backup, restore, archive, unarchive, project, serve, join, home, runner, or sync command",
+            "expected add, steps, checks, artifacts, list, watch, status, reply, dispatch, approve, clean, diff, edit, trash, backup, restore, archive, unarchive, project, serve, join, home, runner, or sync command",
         ),
     }
 }
@@ -263,6 +266,7 @@ fn run_help(args: Vec<String>) -> CliOutput {
             "reply" => presenter::reply_help(),
             "dispatch" => presenter::dispatch_help(),
             "clean" => presenter::clean_help(),
+            "diff" => presenter::diff_help(),
             "edit" => presenter::edit_help(),
             "trash" => presenter::trash_help(),
             "backup" => presenter::backup_help(),
@@ -379,6 +383,27 @@ fn run_dispatch(args: Vec<String>, context: &InvocationContext) -> CliOutput {
         Ok(result) if input.json => presenter::dispatched_json(result, input.compact),
         Ok(result) => presenter::dispatched(result),
         Err(error) => presenter::dispatch_rejected(error, task),
+    }
+}
+
+fn run_diff(args: Vec<String>, context: &InvocationContext) -> CliOutput {
+    let input = match parser::parse_flag_diff(&args) {
+        Ok(input) => input,
+        Err(reason) => return presenter::diff_usage(&reason),
+    };
+    if input.help {
+        return presenter::diff_help();
+    }
+    let Some(task) = input.task else {
+        return presenter::diff_usage("task number is required");
+    };
+    match diff::run(task, input.state_dir, context) {
+        Ok(()) => CliOutput {
+            stdout: String::new(),
+            stderr: String::new(),
+            code: 0,
+        },
+        Err(error) => presenter::diff_rejected(error, task),
     }
 }
 

@@ -16,6 +16,7 @@ use super::super::{
         close_orphaned_workspace, inspect_planned, run_cleanup_row, CleanupError, CleanupJob,
         CleanupPlanRow, MergeCheck, MergeVerdict, WorkspaceCleanup,
     },
+    diff::{open_diff_with_host, DiffError, DiffJob, DiffRequest},
     launch::launch_bulk_job,
     pr,
     reply::{run_reply_job, ReplyJob},
@@ -234,6 +235,26 @@ impl SystemDispatchHost {
             });
         }
         batch
+    }
+
+    pub(super) fn begin_diff_impl(&mut self, request: DiffRequest) -> DiffJob {
+        let job = DiffJob::default();
+        let finishing = job.clone();
+        let mut host = self.clone();
+        std::thread::spawn(move || {
+            // A panic still settles, or no other diff could open.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                open_diff_with_host(&request, &mut host)
+            }))
+            .unwrap_or_else(|_| {
+                Err(DiffError::Host(
+                    "opening the diff failed unexpectedly".into(),
+                ))
+            });
+            finishing.finish(result);
+            host.waker.wake(WorkerEvent::Diff);
+        });
+        job
     }
 
     pub(super) fn begin_review_launch_impl(

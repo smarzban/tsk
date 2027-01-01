@@ -112,6 +112,7 @@ pub(super) fn on_list(intent: &BoardIntent) -> For {
         | I::ToggleTrailRecord(_)
         | I::OpenArtifact
         | I::OpenArtifactAt(_)
+        | I::OpenDiff
         | I::BeginReply
         | I::ReplyWithOption
         | I::PickOption(_)

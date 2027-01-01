@@ -1,6 +1,8 @@
 mod after_picker;
 mod assign_picker;
 mod bulk_dispatch;
+#[cfg(unix)]
+mod diff;
 mod environments;
 mod launch_cursor;
 mod replies;
@@ -145,6 +147,8 @@ pub(super) struct FakeHost {
     pub(super) names: std::collections::HashMap<String, String>,
     /// Names the next agent lookups report, ahead of `names` (a pane changing hands).
     pub(super) next_names: std::collections::VecDeque<Option<String>>,
+    /// Every diff opened beside the board: (label, directory).
+    pub(super) diffs: Vec<(String, PathBuf)>,
     /// Tear the store file when a root pane is next asked for.
     pub(super) tear_store_at_query: bool,
     /// Every workspace whose root pane was asked for, and every pane asked about.
@@ -190,6 +194,16 @@ impl FakeHost {
 }
 
 impl DispatchHost for FakeHost {
+    fn open_pane_here(
+        &mut self,
+        label: &str,
+        cwd: &Path,
+        _: Option<&[String]>,
+    ) -> Result<String, String> {
+        self.diffs.push((label.into(), cwd.into()));
+        Ok("pane-diff".into())
+    }
+
     fn begin_replies(&mut self, jobs: Vec<dispatch::ReplyJob>) -> dispatch::ReplyBatch {
         let batch = dispatch::ReplyBatch::new(jobs.len());
         for (index, job) in jobs.into_iter().enumerate() {
@@ -423,6 +437,7 @@ pub(super) fn fake_host(temp: &Temp) -> FakeHost {
         prompt_error: None,
         names: Default::default(),
         next_names: Default::default(),
+        diffs: Vec::new(),
         tear_store_at_query: false,
         root_queries: Vec::new(),
         agent_queries: Vec::new(),

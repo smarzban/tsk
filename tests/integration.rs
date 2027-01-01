@@ -33,6 +33,8 @@ mod cli_artifacts;
 mod cli_backup;
 mod cli_checks;
 mod cli_compound;
+#[cfg(unix)]
+mod cli_diff;
 mod cli_discovery;
 mod cli_dispatch;
 mod cli_due;

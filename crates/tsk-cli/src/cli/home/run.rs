@@ -39,7 +39,7 @@ pub(super) const VERBS: [&str; 13] = [
 ];
 
 /// The verbs that work on this machine's own agents, worktrees and files, or on the store itself.
-const HOME_ONLY: [&str; 5] = ["backup", "clean", "dispatch", "restore", "trash"];
+const HOME_ONLY: [&str; 6] = ["backup", "clean", "diff", "dispatch", "restore", "trash"];
 
 /// Who gives a command, and where. What this process says of that is read once.
 pub(super) struct Given {

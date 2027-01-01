@@ -26,6 +26,7 @@ use crate::app::cleanup::{
 };
 use crate::app::dispatch_flow::approve::approve_launch;
 use crate::app::dispatch_flow::bulk::{start_bulk_dispatch, CLOSE_RUNNING, REPLY_RUNNING};
+use crate::app::dispatch_flow::diff::open_diff_from_board;
 use crate::app::dispatch_flow::elsewhere;
 use crate::app::dispatch_flow::replies::{
     closing_candidates, deliver_closed_records, deliver_reply_after_start, reply_unblock_route,
@@ -248,6 +249,15 @@ pub(in crate::app) fn handle_board_intent_with_host(
             model.set_message(refusal);
             return Ok(false);
         }
+    }
+    if intent == BoardIntent::OpenDiff {
+        if let Some(store) = here.filter(|_| !save_recovery.is_pending()) {
+            // The reducer first: like any other intent, this disarms a delete waiting for its
+            // second `ctrl+x`.
+            let _ = apply_intent(domain, model, intent, None);
+            open_diff_from_board(store, domain, model, host_kind, host);
+        }
+        return Ok(false);
     }
     let dispatch_target = if intent == BoardIntent::DispatchAgain {
         model.selected_id()

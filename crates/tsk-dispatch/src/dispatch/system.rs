@@ -23,6 +23,7 @@ use super::{
         BranchDeletion, CleanupInspection, CleanupJob, CleanupPlanRow, MergeCheck, RemovalBlock,
         RemovalState,
     },
+    diff::{DiffJob, DiffRequest},
     exec::ExecutionRouter,
     launcher::{launcher_file_name, launcher_stem},
     pr,
@@ -94,6 +95,8 @@ pub struct SystemDispatchHost {
     /// Where in Rex tsk runs (`REX_BLOCK`, `REX_SESSION`): a dispatch opens its tab in that
     /// session.
     rex_here: rex::RexHere,
+    /// The Herdr pane tsk runs in (`HERDR_PANE_ID`).
+    herdr_here: Option<String>,
     /// Pull requests a merge just saw merged, by project and branch, until the cleanup after
     /// it looks them up once ([`DispatchHost::note_merged`]). Shared with the clones that run
     /// merges and cleanups off the event loop.
@@ -129,6 +132,7 @@ impl SystemDispatchHost {
             herdr: PathBuf::from("herdr"),
             rex: PathBuf::from("rex"),
             rex_here: rex::RexHere::default(),
+            herdr_here: None,
             merged: MergedPrs::default(),
             delete_on_merge: std::sync::Arc::default(),
             probes: None,
@@ -179,11 +183,18 @@ impl SystemDispatchHost {
         Self::in_state_dir(state_dir)
             .on(HostKind::detect())
             .in_rex(HostKind::rex_here())
+            .in_herdr_pane(HostKind::herdr_here())
     }
 
     /// Open Rex dispatch tabs in the session `here` names. Tests name the stub's.
     pub fn in_rex(mut self, here: rex::RexHere) -> Self {
         self.rex_here = here;
+        self
+    }
+
+    /// Open diffs beside this Herdr pane.
+    pub fn in_herdr_pane(mut self, pane: Option<String>) -> Self {
+        self.herdr_here = pane;
         self
     }
 
@@ -727,6 +738,19 @@ impl DispatchHost for SystemDispatchHost {
 
     fn begin_replies(&mut self, jobs: Vec<ReplyJob>) -> ReplyBatch {
         self.begin_replies_impl(jobs)
+    }
+
+    fn open_pane_here(
+        &mut self,
+        label: &str,
+        cwd: &Path,
+        command: Option<&[String]>,
+    ) -> Result<String, String> {
+        self.open_pane_here_impl(label, cwd, command)
+    }
+
+    fn begin_diff(&mut self, request: DiffRequest) -> DiffJob {
+        self.begin_diff_impl(request)
     }
 
     fn begin_review_launch(&mut self, request: ReviewLaunchRequest) -> ReviewLaunchJob {

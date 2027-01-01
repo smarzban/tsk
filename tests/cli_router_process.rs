@@ -329,6 +329,7 @@ fn verb_help_needs_no_home() {
         "reply",
         "dispatch",
         "clean",
+        "diff",
         "edit",
         "trash",
         "backup",

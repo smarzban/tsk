@@ -1609,7 +1609,7 @@ esac
     assert_eq!(
         host.agent_pane("w9", "t1-claude"),
         Err(RootPaneError::Failed(
-            "herdr workspace w9 has only a reviewer pane left; close it to relaunch".into()
+            "herdr workspace w9 has only a reviewer or diff pane left; close it to relaunch".into()
         ))
     );
 }

@@ -245,6 +245,14 @@ pub(super) const NORMAL_KEYMAP: &[NormalKeyEntry] = &[
         help_label: "show / hide done drawer",
         modifier: NormalModifier::Bare,
     },
+    // `i` opens the task's diff beside the board. It changes nothing on the task, so it is bare.
+    NormalKeyEntry {
+        code: KeyCode::Char('i'),
+        intent: BoardIntent::OpenDiff,
+        help_chord: "i",
+        help_label: "open the task's diff",
+        modifier: NormalModifier::Bare,
+    },
     // Bare `g` / `s` open the group and sort pickers; bare `f` / `F` fold. Like `d`, the
     // bare letters are navigation beside their Ctrl verbs (`ctrl+s` start, `ctrl+f` archive).
     NormalKeyEntry {

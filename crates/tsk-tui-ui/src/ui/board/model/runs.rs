@@ -296,6 +296,11 @@ pub struct ReviewLaunchRun {
 #[derive(Debug, Clone, Default)]
 pub struct SharedReviewLaunch(Rc<std::cell::RefCell<Option<ReviewLaunchRun>>>);
 
+/// The diff on its way to open, with its task's number: shared between a board and its project
+/// preview.
+#[derive(Debug, Clone, Default)]
+pub struct SharedDiff(Rc<std::cell::RefCell<Option<(u64, crate::dispatch::DiffJob)>>>);
+
 impl SharedBulkDispatch {
     /// A dispatch is still landing.
     pub fn running(&self) -> bool {
@@ -1009,6 +1014,29 @@ impl BoardModel {
         let result = slot.as_ref()?.job.take()?;
         let run = slot.take()?;
         Some((run.number, result))
+    }
+
+    /// Track a diff opening off the event loop. Quit does not wait for it: nothing is recorded.
+    pub fn begin_diff(&mut self, number: u64, job: crate::dispatch::DiffJob) {
+        *self.diff.0.borrow_mut() = Some((number, job));
+    }
+
+    /// A diff asked for on this board or its project preview has yet to open.
+    pub fn diff_opening(&self) -> bool {
+        self.diff.0.borrow().is_some()
+    }
+
+    /// Take what came of the diff, once it opened or failed to.
+    pub fn take_diff(
+        &mut self,
+    ) -> Option<(
+        u64,
+        Result<crate::dispatch::OpenedDiff, crate::dispatch::DiffError>,
+    )> {
+        let mut slot = self.diff.0.borrow_mut();
+        let result = slot.as_ref()?.1.take()?;
+        let (number, _) = slot.take()?;
+        Some((number, result))
     }
 
     /// Every outcome so far of the deliveries where one landed since the last call, each with

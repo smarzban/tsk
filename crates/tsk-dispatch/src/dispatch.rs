@@ -5,6 +5,7 @@ mod caps;
 mod check;
 mod claim;
 mod cleanup;
+mod diff;
 mod elsewhere;
 mod error;
 pub mod exec;
@@ -48,6 +49,10 @@ pub use cleanup::{
     CleanupError, CleanupInspection, CleanupJob, CleanupPlanRow, CleanupPreview, CleanupRefs,
     CleanupResult, CleanupSlot, MergeCheck, MergeVerdict, RemovalBlock, RemovalState,
     WorkspaceCleanup, WorktreeCleanup, MERGE_CHECK_TIMEOUT,
+};
+pub use diff::{
+    open_diff_with_host, prepare_diff, run_diff_here, DiffError, DiffJob, DiffRequest, OpenedDiff,
+    PreparedDiff, DIFF_ELSEWHERE,
 };
 pub use elsewhere::{
     release_on_a_copy, save_releasing_elsewhere, NoDispatchHost, SavedElsewhere, LAUNCHES_ELSEWHERE,

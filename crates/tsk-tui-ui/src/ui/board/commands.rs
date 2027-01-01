@@ -155,6 +155,15 @@ impl BoardModel {
                     BoardIntent::ChainAfter,
                 ));
             }
+            // Only while the task has a worktree to look at.
+            if self
+                .selected_id()
+                .and_then(|id| self.snapshot.task(id))
+                .and_then(|task| task.dispatch.as_ref())
+                .is_some_and(|dispatch| !dispatch.cleaned)
+            {
+                commands.push(command("review diff", BoardIntent::OpenDiff));
+            }
             // Starting dispatches an assigned task (`set status: started`, `ctrl+s`); dispatch
             // again is the explicit, cursor-only relaunch. A person is never dispatched.
             if self

@@ -223,6 +223,20 @@ Press `ctrl+w` on a review round waiting on an agent profile to launch that prof
 - A running reviewer pane refuses a second launch. An idle shell in the worktree is reused; a shell elsewhere refuses. In Herdr on Windows, close an existing reviewer pane before relaunching. An exited Rex block is replaced.
 - Launching a reviewer never modifies the task, its status, or its dispatch record. It runs in the background, and quitting waits until it finishes.
 
+## Review the diff
+
+Press `i` on the board or the task page, or run **review diff** from the palette, to open the task's changes in your own diff tool. Set the tool once in [`config.toml`](/docs/storage/#diff-tool).
+
+- The task needs a [dispatch](/docs/dispatch/#dispatch) whose worktree is on this machine. Its status does not matter.
+- The tool runs in the worktree, in a new pane to the right of the board. In Rex the pane closes when the tool ends. One that failed or ended at once waits for `Enter`, so you can read what it said. In Herdr the pane keeps its shell.
+- Outside Herdr and Rex, run [`tsk diff T12`](/docs/cli/#diff) in a terminal.
+- With tasks marked, `i` opens the diff of the task under the cursor.
+- Opening a diff never changes the task. Approve and send back stay on their own keys.
+
+Some diff tools send comments to an agent. With [`{agent_pane}`](/docs/storage/#diff-tool), tsk tells the tool which pane the task's agent is in. Those comments go straight to the agent: they are not feedback on the review round.
+
+When nothing opens, the status row says why, such as `T12 has no dispatch, so no worktree to diff`.
+
 ## Artifacts
 
 An artifact is a reference on a task: a URL, or the absolute path of a file. tsk keeps the reference and never copies, fetches, or checks what it points at. Attach one with [`tsk artifacts`](/docs/cli/#artifacts), or with `--artifact` when you [block](/docs/cli/#block) a task or [put it up for review](/docs/cli/#review).
