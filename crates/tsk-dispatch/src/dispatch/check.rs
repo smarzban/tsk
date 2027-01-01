@@ -7,10 +7,11 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use crate::agents::{
-    AgentProfiles, DispatchSettings, RenderContext, RepositoryRemote, WorktreeSource,
+    AgentProfiles, CheckoutSource, DispatchSettings, RenderContext, RepositoryRemote,
+    WorktreeSource,
 };
 use crate::domain::{
-    AgentHost, Dispatch, DomainState, EnvId, HumanStatus, TargetEnv, Task, TaskScope,
+    AgentHost, CheckoutMode, Dispatch, DomainState, EnvId, HumanStatus, TargetEnv, Task, TaskScope,
 };
 
 use super::{
@@ -18,6 +19,7 @@ use super::{
     host::worktree_path,
     naming::{free_branch, rendered_artifacts, rendered_steps, DispatchNames},
     route::owned_elsewhere,
+    system::in_place::is_project_folder,
     DispatchError, DispatchHost, HostKind,
 };
 
@@ -381,6 +383,11 @@ pub struct PromptPreview {
     /// Which `config.toml` setting (or the default) supplied `worktree`. Meaningful when
     /// `predicted` is `true`.
     pub worktree_source: WorktreeSource,
+    /// Whether the agent works in a worktree or on a branch in the project's own folder, which
+    /// `worktree` then names.
+    pub checkout: CheckoutMode,
+    /// What decided `checkout`. Meaningful when `predicted` is `true`.
+    pub checkout_source: CheckoutSource,
     /// The worktree is predicted from the current root (no dispatch record, or a cleaned one).
     pub predicted: bool,
     /// The task's previous dispatch was cleaned: branch and base come from its record, while
@@ -438,6 +445,22 @@ pub fn preview_prompt(
         .and_then(|project| profiles.project(project));
     let mut worktree_source = WorktreeSource::Default;
     let mut cleaned = false;
+    let live = task.dispatch.as_ref().filter(|record| !record.cleaned);
+    let (mut checkout, checkout_source) = dispatch_settings.checkout_for(profile, settings);
+    if let (Some(project), Some(record)) = (&project, live) {
+        checkout = match is_project_folder(project, Path::new(&record.worktree)) {
+            true => CheckoutMode::Branch,
+            false => CheckoutMode::Worktree,
+        };
+    }
+    // Where a launch would work, `None` when no root is known.
+    let place = |root: Option<PathBuf>, project: &Path, branch: &str| {
+        let path = match checkout {
+            CheckoutMode::Branch => Some(project.to_path_buf()),
+            CheckoutMode::Worktree => root.and_then(|root| worktree_path(&root, project, branch)),
+        };
+        path.map(|path| path.to_string_lossy().into_owned())
+    };
     let (worktree, preview_worktree, branch, base, predicted) = match (&task.dispatch, &project) {
         (Some(record), Some(project)) if record.cleaned => {
             // Matches `launch_with_host`: a cleaned record keeps its branch and base, while
@@ -448,9 +471,7 @@ pub fn preview_prompt(
             worktree_source = root
                 .as_ref()
                 .map_or(WorktreeSource::Default, |(_, source)| *source);
-            let computed = root
-                .and_then(|(root, _)| worktree_path(&root, project, &record.branch))
-                .map(|path| path.to_string_lossy().into_owned());
+            let computed = place(root.map(|(root, _)| root), project, &record.branch);
             let worktree = computed.clone().unwrap_or_else(|| "{worktree}".into());
             let base = record
                 .base
@@ -507,9 +528,7 @@ pub fn preview_prompt(
                 .map_or(WorktreeSource::Default, |(_, source)| *source);
             let names = DispatchNames::new(number, &task.title);
             let branch = free_branch(host, project, &names, number)?;
-            let computed = root
-                .and_then(|(root, _)| worktree_path(&root, project, &branch))
-                .map(|path| path.to_string_lossy().into_owned());
+            let computed = place(root.map(|(root, _)| root), project, &branch);
             let worktree = computed.clone().unwrap_or_else(|| "{worktree}".into());
             (worktree, computed, branch, base, true)
         }
@@ -558,6 +577,8 @@ pub fn preview_prompt(
         env_names,
         worktree: preview_worktree,
         worktree_source,
+        checkout,
+        checkout_source,
         predicted,
         cleaned,
         desk: project.is_none(),

@@ -946,7 +946,7 @@ fn env_detail(env: &Option<EnvId>) -> Option<EventDetail> {
 }
 
 /// Document version written by this binary.
-pub const STORE_FORMAT_VERSION: u32 = 10;
+pub const STORE_FORMAT_VERSION: u32 = 11;
 
 fn default_next_notice_number() -> u64 {
     1
@@ -2104,6 +2104,22 @@ impl DomainState {
             }
         }
         self.checkouts_for(scope, env).into_iter().next()
+    }
+
+    /// Whether the dispatch of `task` works, or worked, in the project's own folder on the board's
+    /// machine, and not in a worktree. Told by the path alone, without asking the disk.
+    pub fn dispatched_in_folder(&self, task: &Task) -> bool {
+        let Some(record) = task.dispatch.as_ref().filter(|record| record.env.is_none()) else {
+            return false;
+        };
+        match &task.scope {
+            TaskScope::Global => false,
+            TaskScope::Project { path } if is_local_project_path(path) => *path == record.worktree,
+            scope => {
+                let folders = self.checkouts_for(scope, None);
+                folders.contains(&record.worktree.as_str())
+            }
+        }
     }
 
     /// Every directory the project of `scope` is in on `env`, `None` being the board's own
@@ -5378,6 +5394,36 @@ mod tests {
 
     /// A neutral project is where its record says: never on the board's own machine by default,
     /// which would run its tasks in a directory named like its key.
+    /// The record's path says so, for a project that is a path and for one that is not.
+    #[test]
+    fn a_dispatch_in_the_project_folder_is_told_by_its_path() {
+        let mut state = DomainState::new();
+        let key = state.add_neutral_project("App").expect("project");
+        state
+            .add_checkout(&key, None, "/code/app")
+            .expect("checkout");
+        for path in ["/code/app", &key] {
+            let scope = TaskScope::Project { path: path.into() };
+            let origin = ProvenanceOrigin::Manual;
+            let id = state.create("t", None, scope, origin, None).expect("task");
+            for (worktree, on, in_folder) in [
+                ("/code/app", None, true),
+                ("/wt/app/tsk-t1", None, false),
+                ("/code/app", Some(env("linux")), false),
+            ] {
+                let mut record = run_on(on);
+                record.worktree = worktree.into();
+                state.record_dispatch(id, record).expect("dispatch");
+                let task = state.get(id).expect("task");
+                assert_eq!(
+                    state.dispatched_in_folder(task),
+                    in_folder,
+                    "{path} {worktree}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_neutral_project_runs_only_where_it_is_checked_out() {
         let mut state = DomainState::new();

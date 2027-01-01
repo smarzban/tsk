@@ -572,7 +572,8 @@ fn system_inspection_converges_a_pruned_missing_worktree_before_the_registration
         "a missing worktree converges, it is not a mismatch"
     );
 
-    // The project root is never a removal target, whatever git lists.
+    // The project root is never a removal target, whatever git lists: a dispatch there worked in
+    // the folder, and cleanup leaves it.
     let root_record = Dispatch {
         worktree: project.to_string_lossy().into_owned(),
         ..record
@@ -580,9 +581,16 @@ fn system_inspection_converges_a_pruned_missing_worktree_before_the_registration
     let inspection = SystemDispatchHost::in_state_dir(root.join("state"))
         .inspect_cleanup(&project, &root_record, HostKind::Standalone)
         .expect("inspect root");
+    assert!(inspection.target_matches && inspection.worktree_exists);
+    // Also when the project was moved to another folder of the repository since.
+    let below = project.join("api");
+    fs::create_dir_all(&below).expect("api");
+    let inspection = SystemDispatchHost::in_state_dir(root.join("state"))
+        .inspect_cleanup(&below, &root_record, HostKind::Standalone)
+        .expect("inspect the repository's own checkout");
     assert!(!inspection.target_matches);
 
-    // Inside Herdr these early answers never asked about the workspace, so they must
+    // Inside Herdr this early answer never asked about the workspace, so it must
     // not read as an already closed one.
     let unresolvable = Dispatch {
         worktree: root
@@ -590,20 +598,18 @@ fn system_inspection_converges_a_pruned_missing_worktree_before_the_registration
             .join("repo-t1")
             .to_string_lossy()
             .into_owned(),
-        ..root_record.clone()
+        ..root_record
     };
-    for record in [&root_record, &unresolvable] {
-        let inspection = SystemDispatchHost::in_state_dir(root.join("state"))
-            .inspect_cleanup(&project, record, HostKind::Herdr)
-            .expect("inspect early answer");
-        assert!(!inspection.target_matches, "{}", record.worktree);
-        assert_eq!(
-            untouched_workspace(HostKind::Herdr, &inspection),
-            WorkspaceCleanup::Kept,
-            "{}",
-            record.worktree
-        );
-    }
+    let inspection = SystemDispatchHost::in_state_dir(root.join("state"))
+        .inspect_cleanup(&project, &unresolvable, HostKind::Herdr)
+        .expect("inspect early answer");
+    assert!(!inspection.target_matches, "{}", unresolvable.worktree);
+    assert_eq!(
+        untouched_workspace(HostKind::Herdr, &inspection),
+        WorkspaceCleanup::Kept,
+        "{}",
+        unresolvable.worktree
+    );
 
     let _ = std::fs::remove_dir_all(&root);
 }

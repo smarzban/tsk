@@ -549,13 +549,17 @@ pub(super) fn build_task_page_overlay<'a>(
                 notes_rows.push(String::new());
             }
             let when = render::format_age(model.now(), dispatch.at);
+            let in_folder =
+                bound_task.is_some_and(|task| model.dispatched_in_folder.contains(&task.id));
             let mut dispatch_lines = vec![
                 if dispatch.cleaned {
                     "dispatch · cleaned".to_string()
                 } else {
                     "dispatch".to_string()
                 },
-                if dispatch.cleaned {
+                if in_folder {
+                    format!("project folder {}", terminal_text(&dispatch.worktree))
+                } else if dispatch.cleaned {
                     format!("worktree removed · {}", terminal_text(&dispatch.worktree))
                 } else {
                     format!("worktree {}", terminal_text(&dispatch.worktree))

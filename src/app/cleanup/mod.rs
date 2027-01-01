@@ -256,6 +256,7 @@ fn cleanup_row(
     pr_probe: Option<dispatch::PrProbe>,
 ) -> CleanupRow {
     let mut row = CleanupRow {
+        in_folder: preview.in_folder(),
         merge_check,
         check_failed: false,
         pr: crate::ui::board::CleanupPr {

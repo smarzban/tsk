@@ -2862,3 +2862,31 @@ fn runner_dispatch_succeeds_when_homes_local_dispatch_table_is_invalid() {
         "{prompt}"
     );
 }
+
+/// An approval names one commit, so a runner makes a worktree whatever its own settings say, for a
+/// relaunch after a cleanup as well.
+#[test]
+fn a_runner_makes_a_worktree_whatever_its_checkout_says() {
+    let rig = Rig::new("checkout-branch");
+    let config = format!(
+        "[runner]\nenabled = true\nconfirm = false\n[serve]\nallowed_roots = [\"{}\"]\n\
+         [dispatch]\ncheckout = \"branch\"\n[project.\"{}\"]\ncheckout = \"branch\"\n\
+         [agent.implementer]\ncommand = [\"/bin/sh\", \"{}\"]\ncheckout = \"branch\"\n\
+         env = {{ OF = \"the runner\" }}\n",
+        rig.root.display(),
+        rig.repo.display(),
+        rig.root.join("agent").display(),
+    );
+    std::fs::write(rig.runner().join("config.toml"), config).expect("config");
+    let in_worktree = |record: &Dispatch| {
+        assert_ne!(Path::new(&record.worktree), rig.repo);
+        assert!(Path::new(&record.worktree).is_dir());
+        assert_eq!(git_ok(&rig.repo, &["branch", "--show-current"]), "main");
+    };
+    in_worktree(&rig.dispatched());
+    let mut state = rig.state();
+    clean_with_host(&mut state, rig.task, HostKind::Standalone, &mut rig.board()).expect("clean");
+    rig.store.save(&state).expect("save");
+    let again = rig.dispatch(&mut rig.board(), true).expect("again");
+    in_worktree(&again.record);
+}

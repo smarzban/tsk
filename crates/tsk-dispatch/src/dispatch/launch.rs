@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use uuid::Uuid;
 
 use crate::agents::{AgentProfiles, RenderContext};
-use crate::domain::{AgentHost, Dispatch, DomainState, EnvId};
+use crate::domain::{AgentHost, CheckoutMode, Dispatch, DomainState, EnvId};
 
 #[cfg(any(test, feature = "test-support"))]
 use super::batch::thread_probe;
@@ -29,8 +29,9 @@ use super::{
         agent_name, approved_brief, free_branch, rendered_artifacts, rendered_steps,
         workspace_label, DispatchNames,
     },
-    AgentNaming, DispatchError, DispatchHost, DispatchResult, HostKind, HostPlatform,
-    OpenSessionError, Reuse, RootPaneError, LONG_PATHS_OFF,
+    system::in_place::is_project_folder,
+    AgentNaming, CreatedWorktree, DispatchError, DispatchHost, DispatchResult, HostKind,
+    HostPlatform, OpenSessionError, Reuse, RootPaneError, LONG_PATHS_OFF,
 };
 
 /// Launch the cursor task. Domain state changes only after every host command succeeds.
@@ -201,6 +202,12 @@ pub(super) enum Created {
     /// A worktree and its workspace. `branch_from` is the commit a branch made for this
     /// launch started at; a branch an earlier dispatch recorded stays.
     Worktree { branch_from: Option<String> },
+    /// The task's branch, checked out in the project's own folder where `previous` was, and a
+    /// workspace on it. `branch_from` as for a worktree.
+    Branch {
+        branch_from: Option<String>,
+        previous: String,
+    },
     /// Whatever the machine `env` made for a request.
     There { env: EnvId, query: LaunchQuery },
 }
@@ -261,6 +268,26 @@ pub(super) fn undo_here(
                     workspace_open: true,
                 });
         }
+        Created::Branch {
+            branch_from,
+            previous,
+        } => {
+            let left = |reason: String, workspace_open: bool| LeftBehind {
+                what: format!(
+                    "{} checked out in {} ({reason})",
+                    record.branch, record.worktree
+                ),
+                worktree: true,
+                workspace_open,
+            };
+            if let Err(error) = host.close_workspace(workspace) {
+                return Some(left(format!("{noun} {workspace}: {error}"), true));
+            }
+            if let Err(error) = host.leave_branch(&undo.project, &record.branch, previous) {
+                return Some(left(error, false));
+            }
+            return delete_made_branch(host, record, undo, branch_from.as_deref());
+        }
         Created::Worktree { branch_from } => branch_from,
     };
     let both = |reason: String| LeftBehind {
@@ -309,7 +336,17 @@ pub(super) fn undo_here(
     if let Err(left) = removed {
         return Some(left);
     }
-    let tip = branch_from.as_deref()?;
+    delete_made_branch(host, record, undo, branch_from.as_deref())
+}
+
+/// Delete the branch a launch made at `tip`, while it is still there. What stayed, if it did.
+fn delete_made_branch(
+    host: &mut impl DispatchHost,
+    record: &Dispatch,
+    undo: &LaunchUndo,
+    tip: Option<&str>,
+) -> Option<LeftBehind> {
+    let tip = tip?;
     let branch = |reason: String| LeftBehind {
         what: format!("branch {} ({reason})", record.branch),
         worktree: false,
@@ -524,6 +561,9 @@ fn launch_here_with_settings(
             )));
         }
     }
+    // A runner's launch is approved for a worktree at one commit, whatever its settings say.
+    let in_folder = eligible.asked.is_none()
+        && dispatch_settings.checkout_for(profile, settings.as_ref()).0 == CheckoutMode::Branch;
     // What a note says of this launch: complete but for what the step it names still makes.
     let creating = |root: Option<PathBuf>, branch: &str, base: LaunchBase| LaunchNote {
         stage: LaunchStage::Creating,
@@ -532,10 +572,12 @@ fn launch_here_with_settings(
         record: Dispatch {
             argv: Vec::new(),
             // Where the host is told to put it.
-            worktree: root
-                .and_then(|root| worktree_path(&root, project, branch))
-                .map(|path| path.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            worktree: match in_folder {
+                true => Some(project.to_path_buf()),
+                false => root.and_then(|root| worktree_path(&root, project, branch)),
+            }
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default(),
             branch: branch.to_string(),
             base: base.0,
             base_ref: base.1,
@@ -555,8 +597,13 @@ fn launch_here_with_settings(
         undo: None,
     };
     let mut pane_use = PaneUse::Type;
+    // What a relaunch into the recorded pane switched the project folder from.
+    let mut switched_from = None;
     let (worktree, branch, base, base_ref, base_commit, base_remote, workspace_id, pane_id, made) =
         if let Some(existing) = resumed.as_ref().or(relaunched) {
+            // Where a dispatch that was not cleaned up works was decided when it launched.
+            let was_in_folder = is_project_folder(project, Path::new(&existing.worktree));
+            let from = existing.base_commit.as_deref().or(existing.base.as_deref());
             if existing.cleaned {
                 let label = workspace_label(number, &task.title);
                 // The recreated checkout goes under today's root; the record takes its path.
@@ -573,30 +620,18 @@ fn launch_here_with_settings(
                         existing.base_remote.clone(),
                     ),
                 );
-                // The user may have checked the kept branch out there themselves. Git refuses a
-                // second checkout, and theirs must not pass for one this launch made.
-                let theirs = host
-                    .find_worktree(project, note.worktree())
-                    .map_err(DispatchError::Host)?;
-                if let Some(theirs) = theirs {
-                    return Err(DispatchError::Host(format!(
-                        "{} is checked out in {} already, not by a dispatch; remove that worktree \
-                         to relaunch",
-                        existing.branch,
-                        theirs.path.display()
-                    )));
+                if !in_folder {
+                    refuse_second_checkout(project, &note, host)?;
                 }
                 claim.note(&note).map_err(DispatchError::Host)?;
                 // Herdr's create command deliberately handles both cases: it creates a missing
                 // branch from the recorded base, or checks out an existing retained branch.
-                let recreated = host
-                    .create_worktree(
-                        project,
-                        &existing.branch,
-                        existing.base_commit.as_deref().or(existing.base.as_deref()),
-                        &label,
-                    )
-                    .map_err(|reason| create_failed(host, &claim, &note, reason))?;
+                // A missing branch comes back from the recorded base; either way it is the
+                // recorded one and stays.
+                let place = (existing.branch.as_str(), from);
+                let (recreated, made) =
+                    make_checkout(host, eligible, in_folder, place, None, &label)
+                        .map_err(|reason| create_failed(host, &claim, &note, reason))?;
                 (
                     recreated.path.to_string_lossy().into_owned(),
                     recreated.branch,
@@ -606,9 +641,7 @@ fn launch_here_with_settings(
                     existing.base_remote.clone(),
                     recreated.workspace_id,
                     recreated.root_pane_id,
-                    // A missing branch comes back from the recorded base; either way it is
-                    // the recorded one and stays.
-                    Created::Worktree { branch_from: None },
+                    made,
                 )
             } else if let Some(reuse) =
                 match host.reusable_pane(&existing.session, &agent, Path::new(&existing.worktree)) {
@@ -630,6 +663,11 @@ fn launch_here_with_settings(
                         anchor
                     }
                 };
+                if was_in_folder {
+                    switched_from = host
+                        .check_out_branch(project, eligible.id, &existing.branch, from)
+                        .map_err(DispatchError::Host)?;
+                }
                 (
                     existing.worktree.clone(),
                     existing.branch.clone(),
@@ -644,9 +682,13 @@ fn launch_here_with_settings(
             } else {
                 // The workspace was closed but the worktree is kept: open a new workspace on it.
                 let label = workspace_label(number, &task.title);
-                let reopened = host
-                    .open_worktree(project, Path::new(&existing.worktree), &label)
-                    .map_err(DispatchError::Host)?;
+                let (reopened, made) = match was_in_folder {
+                    true => open_on_branch(host, eligible, (&existing.branch, from), None, &label),
+                    false => host
+                        .open_worktree(project, Path::new(&existing.worktree), &label)
+                        .map(|opened| (opened, Created::Workspace)),
+                }
+                .map_err(DispatchError::Host)?;
                 (
                     reopened.path.to_string_lossy().into_owned(),
                     existing.branch.clone(),
@@ -656,7 +698,7 @@ fn launch_here_with_settings(
                     existing.base_remote.clone(),
                     reopened.workspace_id,
                     reopened.root_pane_id,
-                    Created::Workspace,
+                    made,
                 )
             }
         } else {
@@ -696,18 +738,14 @@ fn launch_here_with_settings(
                 ),
             );
             claim.note(&note).map_err(DispatchError::Host)?;
-            let created = host
-                .create_worktree(
-                    project,
-                    &requested_branch,
-                    Some(choice.commit.as_deref().unwrap_or(&base)),
-                    &label,
-                )
+            // `free_branch` found no branch of this name, so it is made at the base.
+            let place = (
+                requested_branch.as_str(),
+                Some(choice.commit.as_deref().unwrap_or(&base)),
+            );
+            let new = choice.commit.clone();
+            let (created, made) = make_checkout(host, eligible, in_folder, place, new, &label)
                 .map_err(|reason| create_failed(host, &claim, &note, reason))?;
-            // `free_branch` found no branch of this name, so Herdr made it at the base.
-            let made = Created::Worktree {
-                branch_from: choice.commit.clone(),
-            };
             (
                 created.path.to_string_lossy().into_owned(),
                 created.branch,
@@ -732,6 +770,10 @@ fn launch_here_with_settings(
         .as_deref()
         .map(|base| crate::git_base::short_name_for_remote(base, base_remote.as_deref()))
         .unwrap_or_default();
+    if matches!(made, Created::Branch { .. }) && !workspace_id.is_empty() {
+        // Whoever picks this up goes on in that workspace instead of opening another one.
+        let _ = claim.note_session(&workspace_id);
+    }
     let remote = if profile.needs_remote_probe(settings.as_ref(), Some(&dispatch_settings))
         && host.has_remote(project)
     {
@@ -782,7 +824,15 @@ fn launch_here_with_settings(
     };
     let undo = LaunchUndo {
         project: project.to_path_buf(),
-        resumed: resumed.is_some() && !matches!(made, Created::Worktree { .. }),
+        resumed: resumed.is_some()
+            && !matches!(
+                made,
+                Created::Worktree { .. }
+                    | Created::Branch {
+                        branch_from: Some(_),
+                        ..
+                    }
+            ),
         created: made,
     };
     // A pane that is handed two lines runs them in turn; two tabs run side by side.
@@ -855,6 +905,9 @@ fn launch_here_with_settings(
             // Nothing records this launch: take back what it created, or `tsk clean` never could.
             let left = undo_launch(host, &record, &undo);
             let may_run = started == Started::Unknown;
+            if let (Some(previous), false) = (&switched_from, may_run) {
+                let _ = host.leave_branch(project, &record.branch, previous);
+            }
             let open = undo.created == Created::Nothing
                 || left.as_ref().is_some_and(|left| left.workspace_open);
             let noted = leave_for_next(&claim, &undo, left.as_ref(), may_run);
@@ -884,6 +937,97 @@ fn launch_here_with_settings(
         undo,
         claim,
     })
+}
+
+/// Refuse to make the worktree of `note` while its branch is checked out somewhere already: Git
+/// takes a branch in one place only. In the worktree's own path it may be the user who did that, and
+/// theirs must not pass for one this launch made. In the project folder it is what a dispatch there
+/// leaves after its cleanup.
+fn refuse_second_checkout(
+    project: &Path,
+    note: &LaunchNote,
+    host: &mut impl DispatchHost,
+) -> Result<(), DispatchError> {
+    let branch = &note.record.branch;
+    let theirs = host
+        .find_worktree(project, note.worktree())
+        .map_err(DispatchError::Host)?;
+    if let Some(theirs) = theirs {
+        return Err(DispatchError::Host(format!(
+            "{branch} is checked out in {} already, not by a dispatch; remove that worktree to \
+             relaunch",
+            theirs.path.display()
+        )));
+    }
+    let here = WorktreeBy {
+        path: project,
+        branch: Some(branch),
+    };
+    let here = host
+        .find_worktree(project, here)
+        .map_err(DispatchError::Host)?;
+    if here.is_some() {
+        return Err(DispatchError::Host(format!(
+            "{branch} is still checked out in {}; switch that folder to another branch, then \
+             dispatch again",
+            project.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Make the place a launch works in: a worktree, or the task's branch in the project's own folder.
+/// `branch_from` is the commit of a branch that is new, which an undo may delete.
+fn make_checkout(
+    host: &mut impl DispatchHost,
+    eligible: &EligibleDispatch,
+    in_folder: bool,
+    (branch, from): (&str, Option<&str>),
+    branch_from: Option<String>,
+    label: &str,
+) -> Result<(CreatedWorktree, Created), String> {
+    if in_folder {
+        return open_on_branch(host, eligible, (branch, from), branch_from, label);
+    }
+    let created = host.create_worktree(&eligible.project, branch, from, label)?;
+    Ok((created, Created::Worktree { branch_from }))
+}
+
+/// Check `branch` out in the project's own folder and open a workspace on it, or leave the folder
+/// as it was.
+fn open_on_branch(
+    host: &mut impl DispatchHost,
+    eligible: &EligibleDispatch,
+    (branch, from): (&str, Option<&str>),
+    branch_from: Option<String>,
+    label: &str,
+) -> Result<(CreatedWorktree, Created), String> {
+    let project = eligible.project.as_path();
+    let previous = host.check_out_branch(project, eligible.id, branch, from)?;
+    match (host.open_worktree(project, project, label), previous) {
+        (Ok(opened), previous) => {
+            let created = CreatedWorktree {
+                path: project.to_path_buf(),
+                branch: branch.to_string(),
+                ..opened
+            };
+            let made = previous.map_or(Created::Workspace, |previous| Created::Branch {
+                branch_from,
+                previous,
+            });
+            Ok((created, made))
+        }
+        (Err(reason), None) => Err(reason),
+        (Err(reason), Some(previous)) => {
+            if let Err(left) = host.leave_branch(project, branch, &previous) {
+                return Err(format!("{reason}; {branch} stays checked out ({left})"));
+            }
+            if let Some(tip) = branch_from {
+                let _ = host.delete_branch_at_tip(project, branch, &tip);
+            }
+            Err(reason)
+        }
+    }
 }
 
 /// A note's base: its name, full ref, commit, and remote, as [`Dispatch`] keeps them.

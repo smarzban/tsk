@@ -229,6 +229,11 @@ impl CleanupRow {
                 };
                 let (count, names) = self.uncommitted();
                 let names = names.map(|names| format!(" ({names})")).unwrap_or_default();
+                if self.in_folder {
+                    return format!(
+                        "{open}{count} in the project folder{names}: cleanup keeps {it}"
+                    );
+                }
                 format!(
                     "{open}{count} in the worktree{names}: commit or discard {it} to merge or tidy up"
                 )
@@ -369,8 +374,10 @@ struct Buckets {
     extra: Vec<String>,
     /// Targets that could not be inspected: `m` leaves them unchanged.
     refused: Vec<String>,
-    /// Targets whose worktree is gone but whose agent pane is open: `y` and `m` close it.
-    missing_panes: Vec<String>,
+    /// Targets with no worktree to remove whose agent pane is open: `y` and `m` close it.
+    closed_panes: Vec<String>,
+    /// Targets that worked in the project's own folder: only their agent panes are closed.
+    in_folder: Vec<String>,
     /// `other` holds only branches known not to be merged.
     other_not_merged: bool,
     /// A tidied row still has its agent pane.
@@ -429,25 +436,44 @@ impl CleanupPrompt {
                 false,
             )
         };
+        // What `y` and `m` do to the task here, `branch` going with its worktree or not.
+        let done = |branch: bool| match (row.in_folder, pane) {
+            (false, _) => format!("mark done · {}", remove_list(branch, pane, noun)),
+            (true, true) => format!("mark done · close {}", noun.0),
+            (true, false) => "mark done".to_string(),
+        };
         match row.verdict() {
-            RowVerdict::Uncommitted => vec![keep("don't merge · ")],
             RowVerdict::CheckingPr => Vec::new(),
+            verdict if row.in_folder && !matches!(verdict, RowVerdict::OpenPr { .. }) => vec![
+                option(
+                    CleanupChoice::Clean,
+                    format!("{} · keep the branch", done(false)),
+                    matches!(verdict, RowVerdict::Merged { .. }),
+                ),
+                keep(""),
+            ],
+            RowVerdict::Uncommitted => vec![keep("don't merge · ")],
             RowVerdict::OpenPr { pr } => vec![
                 option(
                     CleanupChoice::Merge,
                     format!(
-                        "{} PR #{pr} to {} · mark done · {}",
+                        "{} PR #{pr} to {} · {}{}",
                         merge_verb(self.method),
                         row.base_name(),
-                        remove_list(true, pane, noun)
+                        done(true),
+                        if row.in_folder {
+                            " · keep the branch"
+                        } else {
+                            ""
+                        }
                     ),
                     true,
                 ),
                 option(
                     CleanupChoice::Clean,
                     format!(
-                        "don't merge · mark done · {} · keep the branch and the PR open",
-                        remove_list(false, pane, noun)
+                        "don't merge · {} · keep the branch and the PR open",
+                        done(false)
                     ),
                     false,
                 ),
@@ -505,6 +531,18 @@ impl CleanupPrompt {
         for row in &self.rows {
             let name = format!("T{}", row.number);
             let verdict = row.verdict();
+            if row.in_folder {
+                match verdict {
+                    RowVerdict::CheckingPr | RowVerdict::CheckingMerge => buckets.checking = true,
+                    RowVerdict::OpenPr { pr } => buckets.open.push((name.clone(), pr)),
+                    _ => {}
+                }
+                if row.workspace_exists {
+                    buckets.closed_panes.push(name.clone());
+                }
+                buckets.in_folder.push(name);
+                continue;
+            }
             let pane = !matches!(verdict, RowVerdict::Uncommitted) && row.workspace_exists;
             buckets.pane |= pane;
             match verdict {
@@ -536,7 +574,7 @@ impl CleanupPrompt {
                 .refused
                 .extend(bulk.refused.iter().map(|(_, name, _)| name.clone()));
             buckets
-                .missing_panes
+                .closed_panes
                 .extend(bulk.missing_panes.iter().cloned());
             buckets.extra.extend(buckets.refused.iter().cloned());
         }
@@ -549,7 +587,18 @@ impl CleanupPrompt {
         if b.checking {
             return Vec::new();
         }
-        let total = b.open.len() + b.merged.len() + b.other.len() + b.dirty.len() + b.extra.len();
+        let open_names = b
+            .open
+            .iter()
+            .map(|(name, _)| name.clone())
+            .filter(|name| !b.in_folder.contains(name))
+            .collect::<Vec<_>>();
+        let total = open_names.len()
+            + b.in_folder.len()
+            + b.merged.len()
+            + b.other.len()
+            + b.dirty.len()
+            + b.extra.len();
         let done_phrase = |names: &[String]| {
             if names.len() == total && total > 1 {
                 format!("mark all {total} done")
@@ -557,11 +606,6 @@ impl CleanupPrompt {
                 format!("mark {} done", tasks(names))
             }
         };
-        let open_names = b
-            .open
-            .iter()
-            .map(|(name, _)| name.clone())
-            .collect::<Vec<_>>();
         let mut options = Vec::new();
         if !b.open.is_empty() {
             let prs = if b.open.len() > NAMED_TASKS {
@@ -576,14 +620,14 @@ impl CleanupPrompt {
             };
             // One group per kind of task, each saying all `m` does to it.
             let done = [open_names.clone(), b.merged.clone()].concat();
-            let mut parts = vec![
-                format!("{} {prs}", merge_verb(self.method)),
-                format!(
+            let mut parts = vec![format!("{} {prs}", merge_verb(self.method))];
+            if !done.is_empty() {
+                parts.push(format!(
                     "{}, remove {}",
                     done_phrase(&done),
                     owned(done.len() == 1, true, b.merged_pane, noun)
-                ),
-            ];
+                ));
+            }
             if !b.other.is_empty() {
                 let one = b.other.len() == 1;
                 parts.push(format!(
@@ -605,11 +649,12 @@ impl CleanupPrompt {
                 .filter(|name| !b.refused.contains(name))
                 .cloned()
                 .collect::<Vec<_>>();
+            let plain = [b.in_folder.clone(), plain].concat();
             if !plain.is_empty() {
                 parts.push(done_phrase(&plain));
             }
-            if !b.missing_panes.is_empty() {
-                parts.push(close_panes(&b.missing_panes, noun));
+            if !b.closed_panes.is_empty() {
+                parts.push(close_panes(&b.closed_panes, noun));
             }
             let unchanged = [b.dirty.clone(), b.refused.clone()].concat();
             if !unchanged.is_empty() {
@@ -622,8 +667,8 @@ impl CleanupPrompt {
             });
         }
         let tidy = [open_names.clone(), b.merged.clone(), b.other.clone()].concat();
-        if !tidy.is_empty() {
-            let done = [tidy.clone(), b.extra.clone()].concat();
+        if !tidy.is_empty() || !b.in_folder.is_empty() {
+            let done = [tidy.clone(), b.in_folder.clone(), b.extra.clone()].concat();
             let mut parts = Vec::new();
             if !b.open.is_empty() {
                 parts.push("don't merge".to_string());
@@ -636,35 +681,37 @@ impl CleanupPrompt {
                 (false, true) => format!("worktrees and {}", noun.1),
                 (false, false) => "worktrees".to_string(),
             };
-            parts.push(if tidy == done {
-                format!("remove {} {things}", if one { "its" } else { "their" })
-            } else if one {
-                format!("remove {}'s {things}", tidy[0])
-            } else if tidy.len() > NAMED_TASKS {
-                format!("remove the {things} of {} tasks", tidy.len())
-            } else {
-                format!(
-                    "remove {} {things}",
-                    and_list(
-                        &tidy
-                            .iter()
-                            .map(|name| format!("{name}'s"))
-                            .collect::<Vec<_>>()
+            if !tidy.is_empty() {
+                parts.push(if tidy == done {
+                    format!("remove {} {things}", if one { "its" } else { "their" })
+                } else if one {
+                    format!("remove {}'s {things}", tidy[0])
+                } else if tidy.len() > NAMED_TASKS {
+                    format!("remove the {things} of {} tasks", tidy.len())
+                } else {
+                    format!(
+                        "remove {} {things}",
+                        and_list(
+                            &tidy
+                                .iter()
+                                .map(|name| format!("{name}'s"))
+                                .collect::<Vec<_>>()
+                        )
                     )
-                )
-            });
+                });
+            }
             if !b.merged.is_empty() {
                 parts.push(format!(
                     "delete {}",
                     possessive(&b.merged, "branch", "branches")
                 ));
             }
-            let kept = [open_names, b.other.clone()].concat();
+            let kept = [open_names, b.other.clone(), b.in_folder.clone()].concat();
             if !kept.is_empty() {
                 parts.push(format!("keep {}", possessive(&kept, "branch", "branches")));
             }
-            if !b.missing_panes.is_empty() {
-                parts.push(close_panes(&b.missing_panes, noun));
+            if !b.closed_panes.is_empty() {
+                parts.push(close_panes(&b.closed_panes, noun));
             }
             if !b.dirty.is_empty() {
                 parts.push(format!("{} unchanged", tasks(&b.dirty)));
@@ -675,7 +722,7 @@ impl CleanupPrompt {
                 bold: b.open.is_empty() && !b.merged.is_empty(),
             });
         }
-        let everyone = [tidy, b.dirty.clone(), b.extra.clone()].concat();
+        let everyone = [tidy, b.in_folder, b.dirty.clone(), b.extra.clone()].concat();
         options.push(CleanupOption {
             choice: CleanupChoice::Keep,
             text: format!("{} · keep everything", done_phrase(&everyone)),

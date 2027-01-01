@@ -1659,6 +1659,7 @@ fn pinned_quick_add_save_does_not_pin_invisible_row_under_project_focus() {
 
 fn sample_cleanup_prompt(task_id: Uuid) -> CleanupPrompt {
     CleanupPrompt::single(CleanupRow {
+        in_folder: false,
         task_id,
         number: 1,
         worktree: "/tmp/wt".to_string(),

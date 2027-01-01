@@ -245,6 +245,10 @@ pub fn dispatch_help() -> CliOutput {
                         "pull_request",
                         "in [dispatch] or [project.\"<path>\"]; auto (default): the default prompt asks for a pull request when the repository has a remote; off: commits only",
                     ),
+                    (
+                        "checkout",
+                        "in [agent.<name>], [project.\"<path>\"], or [dispatch], first one set wins; worktree (default): one each; branch: a branch in the project folder, one task at a time",
+                    ),
                 ],
             ),
         ],

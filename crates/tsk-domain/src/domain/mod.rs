@@ -4,6 +4,7 @@ mod after;
 mod approval;
 mod artifact;
 mod block;
+mod checkout;
 mod due;
 mod env;
 mod events;
@@ -26,6 +27,7 @@ pub use artifact::{
     is_http_url, validate_label, validate_target, Artifact, ArtifactDraft, ArtifactError,
 };
 pub use block::*;
+pub use checkout::CheckoutMode;
 pub use due::*;
 pub(crate) use env::{is_absolute_somewhere, is_windows_absolute};
 pub use env::{Admission, AppliedChange, EnvId, EnvRecord, InvalidEnvId, OperationId, Present};

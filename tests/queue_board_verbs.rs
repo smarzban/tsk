@@ -268,6 +268,7 @@ fn ctrl_g_is_retired_and_the_palette_lists_no_dispatch_before_a_launch() {
 fn cleanup_popup_maps_explicit_choices_and_paints_the_guardrail_state() {
     let (_, mut model, id) = board_with_task("clean me", HumanStatus::Started);
     model.begin_cleanup_prompt(CleanupPrompt::single(CleanupRow {
+        in_folder: false,
         merge_check: None,
         check_failed: false,
         pr: Default::default(),
@@ -1130,6 +1131,29 @@ fn dispatched_task_page_renders_the_record_and_assigned_legend() {
     let cleaned = rendered_board(&model, 100, 30);
     assert!(cleaned.contains("dispatch · cleaned"), "{cleaned}");
     assert!(cleaned.contains("worktree removed"), "{cleaned}");
+
+    // One in the project folder has no worktree, before its cleanup and after.
+    let mut record = domain
+        .get(id)
+        .expect("task")
+        .dispatch
+        .clone()
+        .expect("record");
+    record.worktree = THIS_REPO.into();
+    domain.record_dispatch(id, record).expect("dispatch");
+    for cleaned in [false, true] {
+        if cleaned {
+            let outcome = tsk_tui::domain::CleanupOutcome::ProjectFolder;
+            domain.record_dispatch_cleaned(id, outcome).expect("clean");
+        }
+        model.sync_from_domain(&domain);
+        let page = rendered_board(&model, 100, 40);
+        assert!(
+            page.contains(&format!("project folder {THIS_REPO}")),
+            "{page}"
+        );
+        assert!(!page.contains("worktree removed"), "{page}");
+    }
 }
 
 #[test]

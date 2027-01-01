@@ -660,6 +660,7 @@ fn show_prompt_prints_the_layered_launch_for_any_status_and_writes_nothing() {
         stdout.starts_with(&format!(
             "T1 for @implementer, nothing launched\ncommand: runner --flag\n\
              env: API_TOKEN, TSK_AGENT (values not shown)\n\
+             checkout: worktree (default)\n\
              worktree: {} (default; set [dispatch] or [project] worktrees in config.toml)\n\
              not dispatched yet: worktree and branch are what a dispatch would pick\n\
              prompt:\nYou were dispatched to T1 (Ship it) in worktree ",
@@ -1129,6 +1130,7 @@ fn windows_launcher_delivers_argv_and_env_verbatim_through_powershell() {
             state.to_string_lossy().into_owned(),
         )]
         .into(),
+        checkout: None,
     };
     let rendered = profile.render(
         &RenderContext {
@@ -1253,6 +1255,7 @@ fn windows_launcher_hands_arguments_through_an_npm_powershell_shim_intact() {
         prompt: Some(prompt.into()),
         prompt_append: None,
         env: env.clone().into(),
+        checkout: None,
     };
     let output = run_windows_launcher(&dir, &bin, &notes, "first title\\");
     assert!(output.status.success(), "{output:?}");
@@ -1264,6 +1267,7 @@ fn windows_launcher_hands_arguments_through_an_npm_powershell_shim_intact() {
         prompt: Some("second".into()),
         prompt_append: None,
         env: env.into(),
+        checkout: None,
     };
     let output = run_windows_launcher(&dir, &bin, &empty, "unused");
     assert!(output.status.success(), "{output:?}");
@@ -1302,6 +1306,7 @@ fn windows_launcher_refuses_a_batch_only_program_before_cmd_sees_task_text() {
         prompt: Some("{title}".into()),
         prompt_append: None,
         env: Default::default(),
+        checkout: None,
     };
     let title = format!("x\" & echo pwned > \"{}\" & rem \"", injected.display());
 
@@ -3932,7 +3937,7 @@ fn dispatch_and_merge_from_another_repositorys_hook_act_on_the_project() {
 }
 
 /// Stub `git` and `rex` that keep what a launch made: `made_worktree` runs after git created
-/// one, `opened_tab` after Rex opened a tab. `tabs` holds one line per tab opened, and `cwd.<n>`
+/// one or switched the project folder, `opened_tab` after Rex opened a tab. `tabs` holds one line per tab opened, and `cwd.<n>`
 /// where the agent of the n-th runs; without it, Rex shows one that runs elsewhere.
 #[cfg(unix)]
 fn launch_shims(repo: &CleanupRepo, made_worktree: &str, opened_tab: &str) -> (PathBuf, PathBuf) {
@@ -3947,7 +3952,7 @@ fn launch_shims(repo: &CleanupRepo, made_worktree: &str, opened_tab: &str) -> (P
         repo.root.display()
     );
     let git = format!(
-        "{start}case \" $* \" in *' worktree add '*) '{0}' \"$@\" || exit\n{made_worktree}\nexit ;; esac\n\
+        "{start}case \" $* \" in *' worktree add '*|*' switch '*) '{0}' \"$@\" || exit\n{made_worktree}\nexit ;; esac\n\
          exec '{0}' \"$@\"\n",
         real.display()
     );
@@ -3958,6 +3963,7 @@ fn launch_shims(repo: &CleanupRepo, made_worktree: &str, opened_tab: &str) -> (P
          printf '%s' \"$4\" | sed 's/.*\"cwd\":\"\\([^\"]*\\)\".*/\\1/' > \"$root/cwd.$n\"\n\
          {opened_tab}\n\
          printf '{{\"window_id\":\"window:%s\",\"block_ids\":[\"block:%s\"],\"revision\":1}}' $n $n ;;\n\
+         'window ls '*) printf '{{\"session_id\":\"session:mine\",\"windows\":[{{\"window_id\":\"window:1\"}}]}}' ;;\n\
          'session ls --json') printf '{{\"sessions\":[{{\"session_id\":\"session:mine\"}}]}}' ;;\n\
          'block ls -s') n=0; sep=''; printf '{{\"blocks\":['\n\
          [ ! -e \"$tabs\" ] || while read -r _; do n=$((n+1))\n\
@@ -4032,6 +4038,45 @@ fn a_dispatch_killed_midway_is_picked_up_by_the_next() {
         let again = dispatch();
         assert_eq!(again.code, Some(1), "{again:?}");
         assert!(again.stderr.contains("already-dispatched"), "{again:?}");
+    }
+}
+
+/// The same in the project folder, where `tsk clean` then only closes the tab.
+#[cfg(unix)]
+#[test]
+fn a_killed_dispatch_in_the_project_folder_is_picked_up_and_cleaned() {
+    let rex = [("REX_SESSION", "session:mine")];
+    let runs_then_killed = format!("{LAUNCHER_RUNS}\n{KILL_ONCE}");
+    for (switched, opened_tab, said) in [
+        (KILL_ONCE, LAUNCHER_RUNS, "continued in"),
+        ("", runs_then_killed.as_str(), "launched nothing new"),
+    ] {
+        let repo = CleanupRepo::new();
+        let state = saved_dispatch(&repo);
+        assigned_task(&repo, &state, &[]);
+        fs::write(
+            state.join("config.toml"),
+            "[dispatch]\ncheckout = \"branch\"\n[agent.implementer]\ncommand = [\"true\"]\n",
+        )
+        .expect("config");
+        let (bin, tabs) = launch_shims(&repo, switched, opened_tab);
+        let run = |args: &[&str]| tsk_with_path(&state, &bin, &rex, args);
+        let head = || repo.git(&["symbolic-ref", "--short", "HEAD"]);
+        assert_eq!(run(&["dispatch", "T2"]).code, None, "killed");
+        assert_eq!(head().trim(), "tsk/t2-for-the-agent");
+
+        let next = run(&["dispatch", "T2"]);
+        assert_eq!(next.code, Some(0), "{next:?}");
+        assert!(next.stderr.contains(said), "{next:?}");
+        assert_eq!(fs::read_to_string(&tabs).expect("tabs"), "tab\n", "{said}");
+        assert_eq!(worktrees_of_t2(&repo), 1, "the project folder alone");
+
+        fs::write(repo.project.join("unsaved.txt"), "mine").expect("work");
+        let clean = run(&["clean", "T2"]);
+        assert_eq!(clean.code, Some(0), "{clean:?}");
+        assert!(clean.stderr.is_empty(), "{clean:?}");
+        assert_eq!(head().trim(), "tsk/t2-for-the-agent");
+        assert!(repo.project.join("unsaved.txt").exists());
     }
 }
 

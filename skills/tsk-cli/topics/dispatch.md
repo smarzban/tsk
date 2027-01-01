@@ -1,6 +1,7 @@
 ## Dispatch and cleanup
 
-Only when asked. `tsk dispatch T12 --json` launches the assignee's agent in a worktree.
+Only when asked. `tsk dispatch T12 --json` launches the assignee's agent in a worktree, or
+on a branch in the project folder when the user's `config.toml` says `checkout = "branch"`.
 
 - `already-dispatched`: an agent has the task, or its launch is still under way. No `dispatch` in
   `tsk list T12 --json` yet means a launch: wait, then read it again. `--again` launches a second

@@ -47,6 +47,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - A runner asks at its own terminal before each launch, message, cleanup, and merge, unless you turn that off.
 - `tsk list` and the task page say which tasks need your approval.
 - `pull_request = "off"` in `[dispatch]` or a project's settings: the default prompt asks agents for commits only, with no push or pull request ([setting](https://gettsk.sh/docs/storage/#pull-requests)).
+- `checkout = "branch"` for all projects, one project, or one agent: agents work on a branch in the project folder, one task at a time, instead of in a worktree ([worktree or branch](https://gettsk.sh/docs/dispatch/#worktree-or-branch)).
 - `tsk help add` shows the shape of a JSON plan.
 - `--fields` on `tsk list` and `tsk watch` picks one key inside an object, such as `block.why` or `review.done` ([short output](https://gettsk.sh/docs/cli/#short-output)).
 - A command in a terminal says once when an installed agent skill is older than your `tsk`, and how to update it ([agent skill](https://gettsk.sh/docs/install/#agent-skill)).

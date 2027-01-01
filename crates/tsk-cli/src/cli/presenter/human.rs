@@ -13,10 +13,10 @@ use crate::cli::steps::StepsResult;
 use crate::cli::trash::TrashRestoreResult;
 use crate::cli::CliOutput;
 use crate::dispatch::{
-    BranchCleanup, CleanupResult, DispatchResult, PromptPreview, WorkspaceCleanup, WorktreeCleanup,
-    WorktreeSource,
+    BranchCleanup, CheckoutSource, CleanupResult, DispatchResult, PromptPreview, WorkspaceCleanup,
+    WorktreeCleanup, WorktreeSource,
 };
-use crate::domain::{HumanStatus, TaskName};
+use crate::domain::{CheckoutMode, HumanStatus, TaskName};
 use crate::text::terminal_text;
 
 pub fn added(result: FlagAddResult, json: bool) -> CliOutput {
@@ -267,6 +267,7 @@ pub fn cleaned_merged(
     let (worktree, worktree_detail) = match result.worktree {
         WorktreeCleanup::Removed => ("removed", "removed"),
         WorktreeCleanup::Missing => ("missing", "already gone"),
+        WorktreeCleanup::ProjectFolder => ("kept", "the project folder, kept"),
     };
     let branch = match result.branch {
         BranchCleanup::Removed => "removed",
@@ -365,8 +366,24 @@ pub fn prompt_preview(preview: PromptPreview) -> CliOutput {
         terminal_text(&preview.assignee),
         terminal_text(&preview.env_names.join(", ")),
     );
+    if preview.predicted {
+        let source = match preview.checkout_source {
+            CheckoutSource::Profile => {
+                format!("from [agent.{}] checkout", terminal_text(&preview.assignee))
+            }
+            CheckoutSource::Project => "from [project] checkout".into(),
+            CheckoutSource::Dispatch => "from [dispatch] checkout".into(),
+            CheckoutSource::Default => "default".into(),
+        };
+        stdout.push_str(&format!(
+            "checkout: {} ({source})\n",
+            preview.checkout.name()
+        ));
+    }
     if let Some(worktree) = &preview.worktree {
-        let source = if !preview.predicted {
+        let source = if preview.checkout == CheckoutMode::Branch {
+            " (the project folder)"
+        } else if !preview.predicted {
             ""
         } else {
             match preview.worktree_source {
@@ -379,7 +396,10 @@ pub fn prompt_preview(preview: PromptPreview) -> CliOutput {
         };
         stdout.push_str(&format!("worktree: {}{source}\n", terminal_text(worktree)));
     }
-    if preview.cleaned {
+    if preview.cleaned && preview.checkout == CheckoutMode::Branch {
+        stdout
+            .push_str("previous dispatch was cleaned: --again goes back to the recorded branch\n");
+    } else if preview.cleaned {
         stdout.push_str(
             "previous dispatch was cleaned: --again recreates the worktree here on the recorded branch\n",
         );

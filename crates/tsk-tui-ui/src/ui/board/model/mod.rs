@@ -215,6 +215,8 @@ pub struct BoardModel {
     preview_form: std::cell::RefCell<Option<PreviewForm>>,
     /// Person names removed from the assignee picker, from the store.
     pub(super) hidden_assignees: BTreeSet<String>,
+    /// Tasks whose dispatch works, or worked, in the project's own folder.
+    pub(in crate::ui::board) dispatched_in_folder: HashSet<Uuid>,
     /// Defined profile names loaded once for this session.
     pub(super) agent_names: Vec<String>,
     pub(super) this_repo: Option<PathBuf>,
@@ -400,6 +402,7 @@ impl BoardModel {
             gesture: MouseGestureState::default(),
             preview_form: std::cell::RefCell::new(None),
             hidden_assignees: BTreeSet::new(),
+            dispatched_in_folder: HashSet::new(),
             agent_names: Vec::new(),
             this_repo: this_repo.clone(),
             default_branches: DefaultBranchCache::default(),
@@ -556,6 +559,12 @@ impl BoardModel {
         }
         self.drop_stale_view();
         self.hidden_assignees = state.hidden_assignees().clone();
+        self.dispatched_in_folder = state
+            .tasks()
+            .iter()
+            .filter(|task| state.dispatched_in_folder(task))
+            .map(|task| task.id)
+            .collect();
         if self
             .chrome
             .undo_hint

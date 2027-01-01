@@ -168,6 +168,9 @@ pub(in crate::dispatch) fn clean_here(
 ) -> Result<CleanupResult, CleanupError> {
     let refs = plan.refs;
     let preview = inspect_here(plan, host_kind, host)?;
+    if preview.in_folder() {
+        return clean_in_folder(preview, host_kind, host);
+    }
     if preview.inspection.dirty {
         return Err(CleanupError::DirtyWorktree);
     }
@@ -267,6 +270,47 @@ pub(in crate::dispatch) fn clean_here(
         workspace_id: preview.record.session,
         worktree,
         branch,
+        workspace,
+    })
+}
+
+/// Clean a dispatch that worked in the project's own folder: close its workspace, and touch
+/// neither the folder nor any branch.
+fn clean_in_folder(
+    preview: CleanupPreview,
+    host_kind: HostKind,
+    host: &mut impl DispatchHost,
+) -> Result<CleanupResult, CleanupError> {
+    let session = &preview.record.session;
+    let mut workspace_warning = None;
+    let workspace = if host_kind.is_hosted() && preview.inspection.workspace_exists {
+        host.close_task_workspace(session, preview.number)
+            .map_err(CleanupError::Host)?;
+        WorkspaceCleanup::Removed
+    } else if host_kind.is_hosted() && host.root_pane(session).is_ok() {
+        workspace_warning = Some(format!(
+            "{} {session} shows no sign of T{}'s agent, so it stays open",
+            AgentHost::noun_of(session),
+            preview.number
+        ));
+        WorkspaceCleanup::Kept
+    } else {
+        untouched_workspace(host_kind, &preview.inspection)
+    };
+    host.remove_launcher(session);
+    Ok(CleanupResult {
+        warning: None,
+        workspace_warning,
+        branch_reason: Some(BranchRetentionReason::InFolder),
+        remote: None,
+        number: preview.number,
+        title: preview.title,
+        worktree_path: preview.record.worktree,
+        branch_name: preview.record.branch,
+        base: preview.record.base,
+        workspace_id: preview.record.session,
+        worktree: WorktreeCleanup::ProjectFolder,
+        branch: BranchCleanup::Kept,
         workspace,
     })
 }

@@ -126,20 +126,27 @@ pub fn poll_cleanup_runs(
                             }
                             let worktree_gone = result.worktree == WorktreeCleanup::Missing;
                             row.state = CleanupRowState::Cleaned {
-                                branch_kept: result.branch_reason.map(|reason| {
-                                    (
-                                        reason.short().to_string(),
-                                        reason.message(
-                                            result.base.as_deref(),
-                                            result.remote.as_deref(),
-                                        ),
-                                    )
-                                }),
+                                branch_kept: result
+                                    .branch_reason
+                                    .filter(|reason| {
+                                        // Kept as the card said, and nothing to look into.
+                                        *reason != dispatch::BranchRetentionReason::InFolder
+                                    })
+                                    .map(|reason| {
+                                        (
+                                            reason.short().to_string(),
+                                            reason.message(
+                                                result.base.as_deref(),
+                                                result.remote.as_deref(),
+                                            ),
+                                        )
+                                    }),
                                 worktree_gone,
                                 workspace: match (&result.workspace, &result.workspace_warning) {
-                                    _ if !worktree_gone => None,
-                                    (dispatch::WorkspaceCleanup::Removed, _) => Some(Ok(())),
                                     (_, Some(why)) => Some(Err(why.clone())),
+                                    (dispatch::WorkspaceCleanup::Removed, _) if worktree_gone => {
+                                        Some(Ok(()))
+                                    }
                                     _ => None,
                                 },
                                 warning: result.warning.clone(),

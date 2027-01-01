@@ -32,7 +32,7 @@ tsk list
 | [`tsk checks`](#checks) | Mark a review check open, passed, or failed |
 | [`tsk artifacts`](#artifacts) | List, attach, or remove a task's URLs and file paths |
 | [`tsk reply`](#reply) | Answer a block, or give feedback on a review |
-| [`tsk dispatch`](#dispatch) | Launch a task's assigned agent in its own worktree |
+| [`tsk dispatch`](#dispatch) | Launch a task's assigned agent, in its own worktree by default |
 | [`tsk approve`](#approve) | Sign what an agent on another machine may do |
 | [`tsk clean`](#clean) | Remove a dispatched task's worktree and merged branch |
 | [`tsk archive`](#archive) / [`unarchive`](#unarchive) | Hide a task, or put it back |
@@ -451,7 +451,7 @@ Times such as `at` are `[seconds, nanoseconds]` since the Unix epoch.
 | `base_set` | `base`; absent when cleared |
 | `env_set` | `env`, the machine's id; absent when cleared |
 | `dispatched` | `branch`, `base`, `sha`, `relaunch: true` on a relaunch, `env` on another machine, and `after` as above |
-| `cleaned` | `outcome`: `removed`, `branch_kept`, or `missing` |
+| `cleaned` | `outcome`: `removed`, `branch_kept`, `missing`, or `project_folder` |
 | `on_set` | `on_from` and `on_to`, shaped like a block's `on` |
 | `artifact_added`, `artifact_labeled`, `artifact_removed` | `artifact` (the target), and `label` when it has one |
 | `edited` | `fields`: any of `title`, `notes`, `thread`, `project`, `after`, `due` |
@@ -830,7 +830,7 @@ tsk reply T12 "Use postgres" --send
 
 ## dispatch
 
-Launches an assigned task's agent in its own Git worktree and a Herdr workspace or Rex tab, then sets the task `started`. [Dispatch](/docs/dispatch/#dispatch) explains names, prompts, and what the agent gets.
+Launches an assigned task's agent in its own Git worktree, or [on a branch in the project folder](/docs/dispatch/#worktree-or-branch), and a Herdr workspace or Rex tab. Then it sets the task `started`. [Dispatch](/docs/dispatch/#dispatch) explains names, prompts, and what the agent gets.
 
 ```text
 tsk dispatch <task> [--again] [--base <branch>] [--json] [--compact] [--state-dir <dir>]
@@ -868,7 +868,8 @@ tsk dispatch T12 --base main
 - A dispatched task with a live worktree shows its recorded worktree, branch, and base. `--base` does not change them.
 - A cleaned dispatch keeps its recorded branch and base, and predicts its worktree from the current [worktree location](/docs/storage/#worktree-location).
 - Any other project task shows the branch, worktree, and base a first dispatch would pick, and says so. It picks them the same way, skipping branch names already taken, from what was last fetched: the preview never fetches.
-- Project tasks print a `worktree:` line above `prompt:`. Predicted paths (before dispatch, or after cleanup) note whether they come from `[project] worktrees`, `[dispatch] worktrees`, or the default location. An active dispatch prints its recorded path with no note.
+- Before a dispatch and after a cleanup, a `checkout:` line says `worktree` or `branch`, and which [setting](/docs/storage/#checkout) decided.
+- Project tasks print a `worktree:` line above `prompt:`. For `branch` it names the project folder. Predicted paths (before dispatch, or after cleanup) note whether they come from `[project] worktrees`, `[dispatch] worktrees`, or the default location. An active dispatch prints its recorded path with no note.
 - A desk task keeps `{worktree}`, `{branch}`, and `{base}` as written, and says so.
 - `env` values never print, only their names.
 
@@ -876,6 +877,7 @@ tsk dispatch T12 --base main
 T12 for @claude, nothing launched
 command: claude
 env: TSK_AGENT (values not shown)
+checkout: worktree (default)
 worktree: ~/.tsk/worktrees/app/tsk-t12-fix-the-parser (default; set [dispatch] or [project] worktrees in config.toml)
 not dispatched yet: worktree and branch are what a dispatch would pick
 prompt:
@@ -943,6 +945,7 @@ tsk clean <task> [--merge] [--json] [--compact] [--state-dir <dir>]
 | `--compact` | With `--json`: leave out null and empty fields |
 
 - Uncommitted changes refuse with `dirty-worktree` and nothing is touched.
+- A dispatch [in the project folder](/docs/dispatch/#worktree-or-branch) only loses its workspace or tab. Files and branches stay.
 - A dispatch made in the other host (Herdr or Rex) refuses with `other-host`. Clean it up from that host.
 - The branch is deleted only when it is merged into the recorded base. With `gh`, a pull request merged at the branch tip counts too. Otherwise the branch stays and the output says why.
 - A worktree already gone counts as cleaned.
@@ -956,7 +959,7 @@ Output is one line: `cleaned T12: worktree <path> (removed), branch <name> (kept
 | Field | Value |
 | --- | --- |
 | `number`, `title` | The task |
-| `worktree` | `path`, and `outcome`: `removed` or `missing` |
+| `worktree` | `path`, and `outcome`: `removed`, `missing`, or `kept` for the project folder |
 | `branch` | `name`, `outcome` (`removed` or `kept`), and `reason` for a kept branch |
 | `workspace` | The dispatch's Herdr workspace or Rex tab: `id`, and `outcome`: `removed`, `kept`, or `missing` |
 | `warning` | A failed fetch, or a workspace the host would not close; `null` otherwise |

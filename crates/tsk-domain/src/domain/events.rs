@@ -101,6 +101,8 @@ pub enum CleanupOutcome {
     BranchKept,
     /// The worktree was already gone; the record converged to cleaned.
     Missing,
+    /// The agent worked in the project's own folder, which kept its branch.
+    ProjectFolder,
 }
 
 /// Per-kind detail of one event. Every field is optional, so a kind fills only its own.

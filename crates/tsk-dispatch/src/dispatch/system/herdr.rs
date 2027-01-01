@@ -30,19 +30,19 @@ pub(in crate::dispatch) fn created_worktree_from_value(
     let result = value
         .get("result")
         .ok_or_else(|| "herdr returned no result".to_string())?;
-    let string = |pointer: &str| {
-        result
-            .pointer(pointer)
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .ok_or_else(|| format!("herdr response is missing {pointer}"))
-    };
+    let string = |pointer: &str| herdr_string(result, pointer);
     Ok(CreatedWorktree {
         path: PathBuf::from(without_trailing_separator(&string("/worktree/path")?)),
         branch: string("/worktree/branch")?,
         workspace_id: string("/workspace/workspace_id")?,
         root_pane_id: string("/root_pane/pane_id")?,
     })
+}
+
+pub(super) fn herdr_string(result: &Value, pointer: &str) -> Result<String, String> {
+    let text = result.pointer(pointer).and_then(Value::as_str);
+    text.map(str::to_string)
+        .ok_or_else(|| format!("herdr response is missing {pointer}"))
 }
 
 /// Herdr on Windows reports checkout paths with a trailing `\\`; the record and `{worktree}`
@@ -67,7 +67,10 @@ pub(super) fn command_failure(name: &str, output: &Output) -> String {
 
 /// `herdr pane list --workspace <id>`. Only Herdr's own `workspace_not_found` is
 /// [`RootPaneError::WorkspaceGone`].
-pub(super) fn herdr_pane_list(program: &Path, workspace_id: &str) -> Result<Value, RootPaneError> {
+pub(in crate::dispatch) fn herdr_pane_list(
+    program: &Path,
+    workspace_id: &str,
+) -> Result<Value, RootPaneError> {
     let output = crate::process::output(
         Command::new(program).args(["pane", "list", "--workspace", workspace_id]),
         "herdr",
@@ -112,6 +115,15 @@ pub(in crate::dispatch) fn herdr_agent_pane_labelled(
         .filter(|label| !label.is_empty())
         .map(str::to_string);
     Some((pane, label))
+}
+
+/// Whether a pane in a `herdr pane list` answer has a label that starts with `prefix`.
+pub(in crate::dispatch) fn herdr_has_pane_labelled(list: &Value, prefix: &str) -> bool {
+    let panes = list.pointer("/result/panes").and_then(Value::as_array);
+    panes.into_iter().flatten().any(|pane| {
+        let label = pane.get("label").and_then(Value::as_str);
+        label.is_some_and(|label| label.starts_with(prefix))
+    })
 }
 
 /// Find the pane in a `herdr pane list` answer labelled exactly `label`, returning

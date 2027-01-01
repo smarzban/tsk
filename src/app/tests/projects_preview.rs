@@ -799,6 +799,7 @@ fn projects_preview_inert_click_disarms_the_right_seat_cleanup_card_double_click
         .and_then(BoardModel::selected_id)
         .expect("right seat task");
     let row = CleanupRow {
+        in_folder: false,
         merge_check: None,
         check_failed: false,
         pr: crate::ui::board::CleanupPr::default(),

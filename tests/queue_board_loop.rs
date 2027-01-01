@@ -764,6 +764,7 @@ fn board_frame_paints_a_cleanup_verdict_that_landed_while_idle() {
     let mut model = BoardModel::from_domain(&domain, None);
     let check = MergeCheck::default();
     model.begin_cleanup_prompt(CleanupPrompt::single(CleanupRow {
+        in_folder: false,
         merge_check: Some(check.clone()),
         check_failed: false,
         pr: Default::default(),

@@ -250,6 +250,9 @@ pub fn event_text(event: &TaskEvent) -> Option<Cow<'static, str>> {
                 Cow::Borrowed("cleaned · worktree removed, branch kept")
             }
             Some(CleanupOutcome::Missing) => Cow::Borrowed("cleaned · worktree already gone"),
+            Some(CleanupOutcome::ProjectFolder) => {
+                Cow::Borrowed("cleaned · project folder and branch kept")
+            }
         },
         TaskEventKind::OnSet => {
             match detail.and_then(|detail| detail.on_from.as_ref().zip(detail.on_to.as_ref())) {

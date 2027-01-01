@@ -3,7 +3,10 @@ use super::list_json::{
     last_closed_json, reply_json, BlockJson, DispatchJson, ReviewJson, NESTED_FIELDS,
 };
 use super::*;
-use crate::dispatch::{BranchCleanup, CleanupResult, WorkspaceCleanup, WorktreeCleanup};
+use crate::dispatch::{
+    BranchCleanup, CheckoutSource, CleanupResult, WorkspaceCleanup, WorktreeCleanup,
+};
+use crate::domain::CheckoutMode;
 use std::path::PathBuf;
 
 #[test]
@@ -129,20 +132,90 @@ fn nested_fields_are_the_keys_each_object_prints() {
     }
 }
 
+fn preview_of_t12() -> crate::dispatch::PromptPreview {
+    crate::dispatch::PromptPreview {
+        number: 12,
+        assignee: "claude".into(),
+        argv: vec!["claude".into(), "prompt text".into()],
+        env_names: vec!["TSK_AGENT".into()],
+        worktree: None,
+        worktree_source: crate::dispatch::WorktreeSource::Default,
+        checkout: CheckoutMode::Worktree,
+        checkout_source: CheckoutSource::Default,
+        predicted: false,
+        cleaned: false,
+        desk: false,
+    }
+}
+
+#[test]
+fn prompt_preview_names_the_checkout_and_what_decided_it() {
+    use CheckoutMode::{Branch, Worktree};
+    let shown = |checkout, checkout_source, predicted, cleaned| {
+        prompt_preview(crate::dispatch::PromptPreview {
+            worktree: Some("/code/app".into()),
+            checkout,
+            checkout_source,
+            predicted,
+            cleaned,
+            ..preview_of_t12()
+        })
+        .stdout
+    };
+    for (checkout, source, line) in [
+        (
+            Worktree,
+            CheckoutSource::Default,
+            "checkout: worktree (default)\n",
+        ),
+        (
+            Branch,
+            CheckoutSource::Dispatch,
+            "checkout: branch (from [dispatch] checkout)\n",
+        ),
+        (
+            Worktree,
+            CheckoutSource::Project,
+            "checkout: worktree (from [project] checkout)\n",
+        ),
+        (
+            Branch,
+            CheckoutSource::Profile,
+            "checkout: branch (from [agent.claude] checkout)\n",
+        ),
+    ] {
+        let first = shown(checkout, source, true, false);
+        assert!(first.contains(line), "{first}");
+        // What is there already was decided when it was launched.
+        let live = shown(checkout, source, false, false);
+        assert!(!live.contains("checkout:"), "{live}");
+    }
+    let again = shown(Branch, CheckoutSource::Dispatch, true, true);
+    assert!(
+        again.contains(
+            "worktree: /code/app (the project folder)\n\
+             previous dispatch was cleaned: --again goes back to the recorded branch\n"
+        ),
+        "{again}"
+    );
+    let live = shown(Branch, CheckoutSource::Default, false, false);
+    assert!(
+        live.contains("worktree: /code/app (the project folder)\nprompt:\n"),
+        "{live}"
+    );
+}
+
 #[test]
 fn prompt_preview_prints_worktree_line_and_source_note() {
     use crate::dispatch::WorktreeSource;
     let preview = |worktree: Option<&str>, worktree_source, predicted, cleaned, desk| {
         prompt_preview(crate::dispatch::PromptPreview {
-            number: 12,
-            assignee: "claude".into(),
-            argv: vec!["claude".into(), "prompt text".into()],
-            env_names: vec!["TSK_AGENT".into()],
             worktree: worktree.map(str::to_string),
             worktree_source,
             predicted,
             cleaned,
             desk,
+            ..preview_of_t12()
         })
         .stdout
     };

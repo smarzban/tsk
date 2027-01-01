@@ -157,7 +157,7 @@ fn a_change_whose_answer_was_lost_is_known_by_its_id() {
         let counted = &saved["environments"][machine.as_str()];
         assert_eq!(counted["applied_seq"], 1, "{counted}");
         assert_eq!(counted["last"]["id"], operation.to_string(), "{counted}");
-        assert_eq!(saved["format_version"], 10);
+        assert_eq!(saved["format_version"], crate::domain::STORE_FORMAT_VERSION);
 
         // Even deleted there by now, it is not made again, and has the number that it got.
         at(&world, |state| state.soft_delete(new).map(|()| true));

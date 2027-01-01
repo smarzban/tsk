@@ -14,8 +14,8 @@ use super::herdr::{
     created_worktree_from_value, herdr_agent_pane, herdr_agent_pane_labelled, herdr_close_pane,
     herdr_json, herdr_label_pane_with, herdr_missing_builder_pane, herdr_only_review_panes,
     herdr_pane_is_shell, herdr_pane_list, herdr_review_pane_entry, herdr_review_pane_state,
-    herdr_split_pane_id, pane_agent_outcome, pane_anchor_of, prompt_outcome, rename_outcome,
-    HERDR_CALL_TIMEOUT, HERDR_LABEL_TIMEOUT, HERDR_WORKTREE_TIMEOUT,
+    herdr_split_pane_id, herdr_string, pane_agent_outcome, pane_anchor_of, prompt_outcome,
+    rename_outcome, HERDR_CALL_TIMEOUT, HERDR_LABEL_TIMEOUT, HERDR_WORKTREE_TIMEOUT,
 };
 use super::SystemDispatchHost;
 
@@ -71,6 +71,23 @@ impl SystemDispatchHost {
                 branch: String::new(),
                 workspace_id: rex::pending_id(worktree),
                 root_pane_id: String::new(),
+            });
+        }
+        if super::in_place::is_project_folder(project, worktree) {
+            let output = crate::process::output(
+                Command::new(&self.herdr)
+                    .args(["workspace", "create", "--cwd"])
+                    .arg(worktree)
+                    .args(["--label", label, "--no-focus"]),
+                "herdr",
+                HERDR_CALL_TIMEOUT,
+            )?;
+            let created = herdr_json(output)?;
+            return Ok(CreatedWorktree {
+                path: worktree.to_path_buf(),
+                branch: String::new(),
+                workspace_id: herdr_string(&created, "/result/workspace/workspace_id")?,
+                root_pane_id: herdr_string(&created, "/result/root_pane/pane_id")?,
             });
         }
         let output = crate::process::output(
