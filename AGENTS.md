@@ -98,6 +98,8 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | Packaging tests | `python3 scripts/run-packaging-tests.py` (or `python3 -m unittest discover -s tests/packaging`, Python 3.11+) |
 | Site | `npm ci && npm test && npm run build` in `site/` |
 
+- To prove a change in the running app, follow `.agents/skills/verify-tsk/SKILL.md`. `.agents/skills/verify-tsk/scripts/features-for` lists the features a diff touches.
+
 ### Run the green bar
 
 1. `pgrep -lx 'cargo|rustc'` must print nothing: a second cargo holds the `target/` lock.

@@ -20,6 +20,7 @@ site/node_modules/
 site/dist/
 site/.astro/
 
-# Local release preparation and Python test caches
+# Local release preparation, verification runs, and Python test caches
 /dist-release/
+/.verify/
 __pycache__/

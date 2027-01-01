@@ -1,0 +1,1219 @@
+#!/usr/bin/env python3
+"""Drive an isolated tsk instance for verification. Never touches ~/.tsk."""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import pathlib
+import pty
+import re
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import uuid
+
+SKILL_ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+def find_repo_root() -> pathlib.Path:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(SKILL_ROOT), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return pathlib.Path(proc.stdout.strip())
+    except OSError:
+        pass
+    return SKILL_ROOT.parents[2]
+
+
+REPO_ROOT = find_repo_root()
+VERIFY_ROOT = REPO_ROOT / ".verify"
+VENV_DIR = VERIFY_ROOT / "env"
+DEFAULT_BINARY = REPO_ROOT / "target" / "release" / "tsk"
+PINNED_PACKAGES = ("pyte==0.8.2", "wcwidth==0.8.3")
+SCRATCH_MARKER = ".verify-tsk-scratch"
+CSI_RE = re.compile(rb"\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
+RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+STORE_VERBS = {
+    "add",
+    "list",
+    "status",
+    "edit",
+    "steps",
+    "trash",
+    "archive",
+    "unarchive",
+    "project",
+    "clean",
+    "reply",
+    "watch",
+    "artifacts",
+    "checks",
+}
+
+
+def attach_venv() -> None:
+    if not VENV_DIR.is_dir():
+        return
+    for candidate in sorted((VENV_DIR / "lib").glob("python*/site-packages")):
+        if candidate.is_dir() and str(candidate) not in sys.path:
+            sys.path.insert(0, str(candidate))
+
+
+attach_venv()
+
+try:
+    import pyte
+except ImportError:  # pragma: no cover - installed by `control-tsk setup`
+    pyte = None  # type: ignore[assignment]
+
+
+def die(message: str, code: int = 1) -> None:
+    print(message, file=sys.stderr)
+    raise SystemExit(code)
+
+
+def validate_run_id(run_id: str) -> str:
+    if not RUN_ID_RE.match(run_id):
+        die(f"invalid run id {run_id!r} · use letters, digits, ., _, -", code=2)
+    return run_id
+
+
+def run_dir(run_id: str) -> pathlib.Path:
+    return VERIFY_ROOT / validate_run_id(run_id)
+
+
+def run_file(run_id: str) -> pathlib.Path:
+    return run_dir(run_id) / "run.json"
+
+
+def load_run(run_id: str) -> dict:
+    path = run_file(run_id)
+    if not path.is_file():
+        die(f"no active run {run_id!r} · run control-tsk init first", code=2)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        die(f"corrupt run file {path}: {error}", code=2)
+    if data.get("created_by") != "verify-tsk" or data.get("run_id") != run_id:
+        die(f"refusing to drive run file not owned by verify-tsk: {path}", code=2)
+    return data
+
+
+def save_run(data: dict) -> None:
+    path = run_file(data["run_id"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def binary_path(run: dict | None = None) -> pathlib.Path:
+    override = os.environ.get("TSK_BIN")
+    if override:
+        return pathlib.Path(override).expanduser().resolve()
+    if run and run.get("binary"):
+        return pathlib.Path(run["binary"]).expanduser().resolve()
+    return DEFAULT_BINARY.resolve()
+
+
+def strip_ansi(data: bytes) -> str:
+    cleaned = CSI_RE.sub(b"", data)
+    cleaned = cleaned.replace(b"\r", b"")
+    return cleaned.decode("utf-8", errors="replace")
+
+
+def decode_screen(raw: bytes, width: int, height: int) -> str:
+    """Decode PTY bytes to a plain-text terminal grid."""
+    if pyte is not None:
+        screen = pyte.Screen(width, height)
+        stream = pyte.ByteStream(screen)
+        stream.feed(raw)
+        return "\n".join(line.rstrip() for line in screen.display)
+    return strip_ansi(raw)
+
+
+def ensure_dirs(path: pathlib.Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+
+
+def write_walkthrough_dismissed(config_dir: pathlib.Path) -> None:
+    ensure_dirs(config_dir)
+    (config_dir / "walkthrough.json").write_text('{"dismissed":true}\n', encoding="utf-8")
+
+
+def write_scratch_marker(scratch: pathlib.Path, run_id: str, token: str) -> None:
+    marker = scratch / SCRATCH_MARKER
+    marker.write_text(
+        json.dumps({"created_by": "verify-tsk", "run_id": run_id, "token": token}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def verify_owned_scratch(run: dict) -> tuple[pathlib.Path | None, str | None]:
+    """Check that `run['scratch']` is a real run-owned directory inside the system temp root."""
+    scratch_raw = run.get("scratch")
+    token = run.get("scratch_token")
+    run_id = run.get("run_id")
+    if not isinstance(scratch_raw, str) or not scratch_raw:
+        return None, "run metadata is missing scratch path"
+    if not isinstance(token, str) or not token:
+        return None, "run metadata is missing scratch_token"
+    scratch = pathlib.Path(scratch_raw)
+    if scratch.is_symlink():
+        return None, f"scratch is a symlink (refused): {scratch}"
+    if not scratch.is_dir():
+        return None, f"scratch directory missing: {scratch}"
+    resolved = scratch.resolve()
+    temp_root = pathlib.Path(tempfile.gettempdir()).resolve()
+    if resolved.parent != temp_root:
+        return None, f"scratch is outside temp root {temp_root}: {resolved}"
+    expected_prefix = f"tsk-verify-{run_id}-"
+    if not resolved.name.startswith(expected_prefix):
+        return None, f"scratch name {resolved.name!r} does not match {expected_prefix!r}"
+    marker = resolved / SCRATCH_MARKER
+    if marker.is_symlink() or not marker.is_file():
+        return None, f"scratch ownership marker missing: {marker}"
+    try:
+        meta = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        return None, f"scratch ownership marker unreadable: {error}"
+    if (
+        meta.get("created_by") != "verify-tsk"
+        or meta.get("run_id") != run_id
+        or meta.get("token") != token
+    ):
+        return None, f"scratch ownership marker does not match run {run_id!r}"
+    return resolved, None
+
+
+def assert_owned_scratch(run: dict) -> pathlib.Path:
+    scratch, problem = verify_owned_scratch(run)
+    if problem or scratch is None:
+        die(f"refusing to touch unverified scratch: {problem}", code=2)
+    return scratch
+
+
+def assert_owned_state_dir(run: dict) -> pathlib.Path:
+    scratch = assert_owned_scratch(run)
+    state = pathlib.Path(run["state_dir"])
+    home_tsk = (pathlib.Path.home() / ".tsk").resolve()
+    if state.is_symlink() or not state.is_dir():
+        die(f"state_dir missing or symlink: {state}", code=2)
+    resolved = state.resolve()
+    if resolved == home_tsk:
+        die("refusing to touch ~/.tsk", code=2)
+    try:
+        resolved.relative_to(scratch)
+    except ValueError:
+        die(f"refusing to write outside run scratch {scratch}: {resolved}", code=2)
+    return resolved
+
+
+def safe_label(label: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", label.strip()).strip("-")
+    if not cleaned:
+        die(f"invalid evidence label {label!r}", code=2)
+    return cleaned
+
+
+def process_identity(pid: int) -> dict[str, str] | None:
+    """Read launch time (UTC) and full untruncated command line for a PID via `ps`."""
+    env = {k: v for k, v in os.environ.items() if k != "COLUMNS"}
+    env["LC_ALL"] = "C"
+    env["TZ"] = "UTC"
+    try:
+        proc = subprocess.run(
+            ["ps", "-ww", "-o", "lstart=,args=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    if not lines:
+        return None
+    parts = lines[0].split(None, 5)
+    if len(parts) < 6:
+        return None
+    lstart = " ".join(parts[:5])
+    args = parts[5]
+    return {"lstart": lstart, "tz": "UTC", "args": args}
+
+
+def _segment_matches(marker_seg: str, actual_seg: str) -> bool:
+    """Linear-time segment check tolerating C-locale non-ASCII escaping (no regex backtracking)."""
+    if marker_seg.isascii():
+        return actual_seg == marker_seg
+    pieces = re.split(r"[^\x00-\x7f]+", marker_seg)
+    head, tail = pieces[0], pieces[-1]
+    if not actual_seg.startswith(head) or not actual_seg.endswith(tail):
+        return False
+    pos = len(head)
+    end = len(actual_seg) - len(tail)
+    if pos >= end:
+        return False
+    for middle in pieces[1:-1]:
+        # Require at least one escaped byte before each inner ASCII piece.
+        found = actual_seg.find(middle, pos + 1, end)
+        if found < 0:
+            return False
+        pos = found + len(middle)
+    return pos < end
+
+
+def _segment_prefix_matches(marker_seg: str, actual_seg: str) -> bool:
+    """Linear-time final-segment check allowing trailing CLI args, spaces, and C-locale escapes."""
+    if marker_seg.isascii():
+        return actual_seg == marker_seg or (
+            actual_seg.startswith(marker_seg) and actual_seg[len(marker_seg)].isspace()
+        )
+    pieces = re.split(r"[^\x00-\x7f]+", marker_seg)
+    head, tail = pieces[0], pieces[-1]
+    if not actual_seg.startswith(head):
+        return False
+    pos = len(head)
+    for middle in pieces[1:-1]:
+        gap_end = pos
+        while gap_end < len(actual_seg) and not actual_seg[gap_end].isspace():
+            gap_end += 1
+        found = actual_seg.find(middle, pos + 1, gap_end + len(middle))
+        if found < 0:
+            return False
+        pos = found + len(middle)
+    gap_end = pos
+    while gap_end < len(actual_seg) and not actual_seg[gap_end].isspace():
+        gap_end += 1
+    if not tail:
+        return gap_end > pos
+    search_from = pos + 1
+    limit = gap_end + len(tail)
+    while search_from <= limit:
+        found = actual_seg.find(tail, search_from, limit)
+        if found < 0:
+            return False
+        after = found + len(tail)
+        if after == len(actual_seg) or actual_seg[after].isspace():
+            return True
+        search_from = found + 1
+    return False
+
+
+def marker_matches_args(marker: str, args: str) -> bool:
+    """Check whether path `marker` appears in `ps` args in linear time without ReDoS."""
+    if marker in args:
+        return True
+    m_segs = marker.split("/")
+    a_segs = args.split("/")
+    if len(m_segs) < 2 or len(a_segs) < len(m_segs):
+        return False
+    inner_m = m_segs[1:-1]
+    last_m = m_segs[-1]
+    span = len(m_segs) - 1
+    for i in range(1, len(a_segs) - span + 2):
+        prev = a_segs[i - 1]
+        if prev and not prev[-1].isspace():
+            continue
+        if not all(_segment_matches(m, a) for m, a in zip(inner_m, a_segs[i : i + len(inner_m)])):
+            continue
+        if _segment_prefix_matches(last_m, a_segs[i + len(inner_m)]):
+            return True
+    return False
+
+
+def ps_available() -> bool:
+    return shutil.which("ps") is not None and process_identity(os.getpid()) is not None
+
+
+def _identity_compatible(ident: object) -> bool:
+    return (
+        isinstance(ident, dict)
+        and ident.get("tz") == "UTC"
+        and bool(ident.get("lstart"))
+        and bool(ident.get("args"))
+    )
+
+
+def assert_compatible_run(run: dict) -> None:
+    """Refuse pre-upgrade or incomplete run metadata before mutating run.json."""
+    missing: list[str] = []
+    if not isinstance(run.get("scratch_token"), str) or not run.get("scratch_token"):
+        missing.append("scratch_token")
+    if run.get("board_pid") is not None and not _identity_compatible(run.get("board_pid_identity")):
+        missing.append("board_pid_identity(tz=UTC)")
+    if run.get("board_proxy_pid") is not None and not _identity_compatible(
+        run.get("board_proxy_pid_identity")
+    ):
+        missing.append("board_proxy_pid_identity(tz=UTC)")
+    if missing:
+        die(
+            f"incompatible run file for {run['run_id']!r} (missing {', '.join(missing)}); "
+            f"inspect recorded PIDs manually and retire {run_file(run['run_id'])} by hand",
+            code=2,
+        )
+
+
+def pid_matches_recorded(
+    pid: int | None,
+    recorded: dict | None,
+    role_marker: str | None = None,
+) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if not _identity_compatible(recorded):
+        return False
+    expected_lstart = recorded["lstart"]
+    expected_args = recorded["args"]
+    current = process_identity(pid)
+    if current is None:
+        return False
+    if current["lstart"] != expected_lstart or current["args"] != expected_args:
+        return False
+    if role_marker and not marker_matches_args(role_marker, current["args"]):
+        return False
+    return True
+
+
+def cmd_setup(_: argparse.Namespace) -> int:
+    ensure_dirs(VERIFY_ROOT)
+    venv_python = VENV_DIR / "bin" / "python3"
+    if not venv_python.is_file():
+        subprocess.run([sys.executable, "-m", "venv", str(VENV_DIR)], check=True)
+    subprocess.run(
+        [
+            str(venv_python),
+            "-m",
+            "pip",
+            "install",
+            "--disable-pip-version-check",
+            "-q",
+            *PINNED_PACKAGES,
+        ],
+        check=True,
+    )
+    check = subprocess.run(
+        [
+            str(venv_python),
+            "-c",
+            "import importlib.metadata, pyte; print(importlib.metadata.version('pyte'))",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "venv": str(VENV_DIR),
+                "pyte": check.stdout.strip(),
+                "packages": list(PINNED_PACKAGES),
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    run_id = (
+        validate_run_id(args.run_id)
+        if args.run_id
+        else time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8]
+    )
+    if run_file(run_id).exists():
+        die(f"run id already exists: {run_id}", code=2)
+    binary = binary_path()
+    if not binary.is_file():
+        die(f"missing binary {binary} · build with `cargo build --release` from repo root", code=2)
+    scratch = pathlib.Path(tempfile.mkdtemp(prefix=f"tsk-verify-{run_id}-")).resolve()
+    scratch_token = uuid.uuid4().hex
+    state_dir = scratch / "state"
+    config_dir = scratch / "config"
+    cwd = scratch / "cwd"
+    project_dir = scratch / "verify-alpha"
+    xdg_config = scratch / "xdg-config"
+    xdg_state = scratch / "xdg-state"
+    evidence_dir = run_dir(run_id)
+    for path in (state_dir, config_dir, cwd, project_dir, xdg_config, xdg_state, evidence_dir):
+        ensure_dirs(path)
+    write_walkthrough_dismissed(config_dir)
+    write_scratch_marker(scratch, run_id, scratch_token)
+    data = {
+        "created_by": "verify-tsk",
+        "run_id": run_id,
+        "repo_root": str(REPO_ROOT),
+        "scratch": str(scratch),
+        "scratch_token": scratch_token,
+        "state_dir": str(state_dir),
+        "config_dir": str(config_dir),
+        "cwd": str(cwd),
+        "project_dir": str(project_dir),
+        "evidence_dir": str(evidence_dir),
+        "binary": str(binary),
+        "board_pid": None,
+        "board_pid_identity": None,
+        "board_proxy_pid": None,
+        "board_proxy_pid_identity": None,
+        "board_width": 80,
+        "board_height": 24,
+        "board_ctl": None,
+        "board_out": None,
+        "pyte_available": pyte is not None,
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    save_run(data)
+    print(json.dumps(data, indent=2))
+    return 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    run = load_run(args.run)
+    binary = binary_path(run)
+    problems: list[str] = []
+    if not binary.is_file():
+        problems.append(f"binary missing: {binary}")
+    scratch, scratch_problem = verify_owned_scratch(run)
+    if scratch_problem:
+        problems.append(scratch_problem)
+    for key in ("state_dir", "config_dir", "cwd", "project_dir", "evidence_dir"):
+        raw = run.get(key)
+        if not isinstance(raw, str) or not raw:
+            problems.append(f"{key} missing from run metadata")
+            continue
+        path = pathlib.Path(raw)
+        if not path.is_dir():
+            problems.append(f"{key} missing: {path}")
+        if path.is_symlink():
+            problems.append(f"{key} is a symlink (tsk refuses): {path}")
+        if scratch is not None and key != "evidence_dir":
+            try:
+                path.resolve().relative_to(scratch)
+            except ValueError:
+                problems.append(f"{key} resolves outside scratch {scratch}: {path.resolve()}")
+    home_tsk = (pathlib.Path.home() / ".tsk").resolve()
+    if run.get("state_dir") and pathlib.Path(run["state_dir"]).resolve() == home_tsk:
+        problems.append("state_dir resolves to ~/.tsk · refuse")
+    if run.get("config_dir") and not (pathlib.Path(run["config_dir"]) / "walkthrough.json").is_file():
+        problems.append("walkthrough.json missing under config_dir")
+    if pyte is None:
+        problems.append("pyte not installed · run `control-tsk setup` to populate .verify/env")
+    if not ps_available():
+        problems.append("`ps` command not available for PID identity checks")
+    pid = run.get("board_pid")
+    board_marker = run.get("board_binary") or str(binary)
+    if pid is not None and not pid_matches_recorded(
+        pid, run.get("board_pid_identity"), board_marker
+    ):
+        problems.append(f"recorded board_pid {pid} is not running or does not match launch identity")
+    proxy_pid = run.get("board_proxy_pid")
+    proxy_marker = str(scratch / "board-proxy.py") if scratch is not None else "board-proxy.py"
+    if proxy_pid is not None and not pid_matches_recorded(
+        proxy_pid, run.get("board_proxy_pid_identity"), proxy_marker
+    ):
+        problems.append(
+            f"recorded board_proxy_pid {proxy_pid} is not running or does not match launch identity"
+        )
+    report = {
+        "ok": not problems,
+        "run_id": run["run_id"],
+        "binary": str(binary),
+        "scratch": run.get("scratch"),
+        "state_dir": run.get("state_dir"),
+        "config_dir": run.get("config_dir"),
+        "cwd": run.get("cwd"),
+        "project_dir": run.get("project_dir"),
+        "evidence_dir": run.get("evidence_dir"),
+        "pyte_available": pyte is not None,
+        "board_pid": pid,
+        "board_proxy_pid": proxy_pid,
+        "problems": problems,
+    }
+    print(json.dumps(report, indent=2))
+    return 0 if not problems else 2
+
+
+def cli_env(run: dict) -> dict[str, str]:
+    scratch = pathlib.Path(run["scratch"]).resolve()
+    xdg_config = scratch / "xdg-config"
+    xdg_state = scratch / "xdg-state"
+    xdg_data = scratch / "xdg-data"
+    xdg_cache = scratch / "xdg-cache"
+    for d in (xdg_config, xdg_state, xdg_data, xdg_cache):
+        ensure_dirs(d)
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("HERDR_", "REX_", "TSK_", "PI_", "OMP_"))
+        and k
+        not in (
+            "XDG_CONFIG_HOME",
+            "XDG_STATE_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+            "ZDOTDIR",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+        )
+    }
+    env.update(
+        {
+            "TSK_STATE_DIR": run["state_dir"],
+            "TSK_CONFIG_DIR": run["config_dir"],
+            "TSK_NO_UPDATE_CHECK": "1",
+            "TERM": "xterm-256color",
+            "HOME": str(scratch),
+            "XDG_CONFIG_HOME": str(xdg_config),
+            "XDG_STATE_HOME": str(xdg_state),
+            "XDG_DATA_HOME": str(xdg_data),
+            "XDG_CACHE_HOME": str(xdg_cache),
+            "HERDR_SOCKET_PATH": str(scratch / "herdr.sock"),
+            "HERDR_CONFIG_PATH": str(scratch / "herdr-config.toml"),
+            "ZDOTDIR": str(scratch),
+        }
+    )
+    return env
+
+
+def validate_and_inject_state_dir(
+    argv: list[str], owned_state_dir: pathlib.Path, cwd: pathlib.Path
+) -> list[str]:
+    """Refuse any explicit --state-dir outside this run's store; inject ours for store verbs."""
+    if not argv:
+        return argv
+    has_state_dir = False
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--":
+            break
+        val: str | None = None
+        if arg == "--state-dir":
+            has_state_dir = True
+            if i + 1 < len(argv):
+                val = argv[i + 1]
+                i += 1
+            else:
+                die("missing value for --state-dir", code=2)
+        elif arg.startswith("--state-dir="):
+            has_state_dir = True
+            val = arg[len("--state-dir=") :]
+        if val is not None:
+            candidate = pathlib.Path(val).expanduser()
+            if not candidate.is_absolute():
+                candidate = cwd / candidate
+            resolved = candidate.resolve()
+            if resolved != owned_state_dir:
+                die(
+                    f"refusing --state-dir outside this run's store ({owned_state_dir}): {val}",
+                    code=2,
+                )
+        i += 1
+    if has_state_dir:
+        return argv
+    head, *rest = argv
+    if head in STORE_VERBS and not any(arg in ("-h", "--help") for arg in rest):
+        return [head, f"--state-dir={owned_state_dir}", *rest]
+    return argv
+
+
+def cmd_cli(args: argparse.Namespace) -> int:
+    run = load_run(args.run)
+    owned_state = assert_owned_state_dir(run)
+    binary = binary_path(run)
+    if not binary.is_file():
+        die(f"missing binary {binary}", code=2)
+    cwd = pathlib.Path(args.cwd or run["cwd"]).expanduser().resolve()
+    argv = validate_and_inject_state_dir(list(args.argv), owned_state, cwd)
+    completed = subprocess.run(
+        [str(binary), *argv],
+        cwd=str(cwd),
+        env=cli_env(run),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    sys.stdout.write(completed.stdout)
+    sys.stderr.write(completed.stderr)
+    artifact = {
+        "run_id": run["run_id"],
+        "command": [str(binary), *argv],
+        "cwd": str(cwd),
+        "exit_code": completed.returncode,
+        "stdout": completed.stdout,
+        "stderr": completed.stderr,
+    }
+    if args.name:
+        label = safe_label(args.name)
+        fname = f"{label}.json" if label.startswith("cli-") else f"cli-{label}.json"
+    else:
+        stamp = f"{time.strftime('%H%M%S')}-{time.time_ns() % 1_000_000:06d}"
+        fname = f"cli-{stamp}.json"
+    path = pathlib.Path(run["evidence_dir"]) / fname
+    path.write_text(json.dumps(artifact, indent=2) + "\n", encoding="utf-8")
+    print(f"evidence: {path}", file=sys.stderr)
+    return completed.returncode
+
+
+PROXY_SCRIPT = """#!/usr/bin/env python3
+import fcntl, json, os, pathlib, select, struct, sys, termios
+master = int(sys.argv[1])
+meta = pathlib.Path(sys.argv[2])
+ctl = pathlib.Path(sys.argv[3])
+out = pathlib.Path(sys.argv[4])
+ctl.mkdir(parents=True, exist_ok=True)
+out.mkdir(parents=True, exist_ok=True)
+buf = bytearray()
+seq = 0
+meta.write_text(json.dumps({"master": master, "pid": os.getpid()}) + "\\n", encoding="utf-8")
+raw_path = out / "screen.raw"
+raw_tmp = out / "screen.raw.tmp"
+seq_path = out / "screen.seq"
+while True:
+    for cmd_path in sorted(ctl.glob("cmd-*.json")):
+        try:
+            cmd = json.loads(cmd_path.read_text(encoding="utf-8"))
+        except Exception:
+            cmd_path.unlink(missing_ok=True)
+            continue
+        kind = cmd.get("kind")
+        if kind == "write":
+            os.write(master, bytes(cmd["data"]))
+        elif kind == "resize":
+            fcntl.ioctl(
+                master,
+                termios.TIOCSWINSZ,
+                struct.pack("HHHH", cmd["height"], cmd["width"], 0, 0),
+            )
+        elif kind == "quit":
+            cmd_path.unlink(missing_ok=True)
+            os.close(master)
+            raise SystemExit(0)
+        cmd_path.unlink(missing_ok=True)
+        (out / f"ack-{cmd_path.name}").write_text("ok\\n", encoding="utf-8")
+    ready, _, _ = select.select([master], [], [], 0.05)
+    if ready:
+        try:
+            chunk = os.read(master, 65536)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf.extend(chunk)
+        seq += 1
+        raw_tmp.write_bytes(bytes(buf))
+        os.replace(raw_tmp, raw_path)
+        seq_path.write_text(str(seq), encoding="utf-8")
+"""
+
+
+def board_role_markers(run: dict) -> tuple[str, str]:
+    board_marker = run.get("board_binary") or str(binary_path(run))
+    scratch, problem = verify_owned_scratch(run)
+    proxy_marker = str(scratch / "board-proxy.py") if scratch and not problem else "board-proxy.py"
+    return board_marker, proxy_marker
+
+
+def require_live_board(run: dict) -> None:
+    board_marker, proxy_marker = board_role_markers(run)
+    board_ok = pid_matches_recorded(
+        run.get("board_pid"), run.get("board_pid_identity"), board_marker
+    )
+    proxy_ok = pid_matches_recorded(
+        run.get("board_proxy_pid"), run.get("board_proxy_pid_identity"), proxy_marker
+    )
+    if not board_ok or not proxy_ok or not run.get("board_out") or not run.get("board_ctl"):
+        die(
+            f"board not running for run {run['run_id']} · run `control-tsk board start --run {run['run_id']}`",
+            code=2,
+        )
+
+
+def terminate_popen(proc: subprocess.Popen | None) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=2.0)
+    except Exception:
+        try:
+            proc.kill()
+            proc.wait(timeout=1.0)
+        except Exception:
+            pass
+
+
+def cmd_board_start(args: argparse.Namespace) -> int:
+    run = load_run(args.run)
+    assert_compatible_run(run)
+    scratch = assert_owned_scratch(run)
+    assert_owned_state_dir(run)
+    if pyte is None:
+        die("pyte is required for PTY screen decoding · run `control-tsk setup` first", code=2)
+    if not ps_available():
+        die("`ps` command is required to track board process identity", code=2)
+    if pid_matches_recorded(
+        run.get("board_pid"), run.get("board_pid_identity"), board_role_markers(run)[0]
+    ):
+        die(f"board already running as pid {run['board_pid']} for run {run['run_id']}", code=2)
+    binary = binary_path(run)
+    if not binary.is_file():
+        die(f"missing binary {binary}", code=2)
+    width = args.width
+    height = args.height
+    cwd = pathlib.Path(args.cwd or run["cwd"]).expanduser().resolve()
+    ctl_dir = scratch / "board-ctl"
+    out_dir = scratch / "board-out"
+    for d in (ctl_dir, out_dir):
+        if d.exists():
+            shutil.rmtree(d)
+        ensure_dirs(d)
+    master, slave = pty.openpty()
+    child: subprocess.Popen | None = None
+    proxy_proc: subprocess.Popen | None = None
+    try:
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
+        child = subprocess.Popen(
+            [str(binary)],
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            cwd=str(cwd),
+            env=cli_env(run),
+            start_new_session=True,
+            preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
+        )
+        os.close(slave)
+        slave = -1
+        proxy = scratch / "board-proxy.py"
+        proxy.write_text(PROXY_SCRIPT, encoding="utf-8")
+        proxy_log = scratch / "board-proxy.log"
+        meta_path = scratch / "board-proxy.json"
+        with proxy_log.open("w", encoding="utf-8") as log_fh:
+            proxy_proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    str(proxy),
+                    str(master),
+                    str(meta_path),
+                    str(ctl_dir),
+                    str(out_dir),
+                ],
+                pass_fds=(master,),
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        os.close(master)
+        master = -1
+        board_ident = process_identity(child.pid)
+        proxy_ident = process_identity(proxy_proc.pid)
+        if (
+            board_ident is None
+            or proxy_ident is None
+            or not marker_matches_args(str(binary), board_ident["args"])
+            or not marker_matches_args(str(proxy), proxy_ident["args"])
+        ):
+            die("failed to capture verified launch identity for board or proxy process")
+        run["board_pid"] = child.pid
+        run["board_pid_identity"] = board_ident
+        run["board_binary"] = str(binary)
+        run["board_proxy_pid"] = proxy_proc.pid
+        run["board_proxy_pid_identity"] = proxy_ident
+        run["board_width"] = width
+        run["board_height"] = height
+        run["board_cwd"] = str(cwd)
+        run["board_ctl"] = str(ctl_dir)
+        run["board_out"] = str(out_dir)
+        save_run(run)
+    except BaseException:
+        if slave >= 0:
+            os.close(slave)
+        if master >= 0:
+            os.close(master)
+        terminate_popen(child)
+        terminate_popen(proxy_proc)
+        raise
+    deadline = time.monotonic() + 8.0
+    raw_path = out_dir / "screen.raw"
+    while time.monotonic() < deadline:
+        if raw_path.is_file():
+            text = decode_screen(raw_path.read_bytes(), width, height)
+            if any(marker in text for marker in ("desk", "NEEDS YOU", "ON DECK", "no open tasks")):
+                break
+        time.sleep(0.05)
+    else:
+        stop_board_pids(run)
+        die("board did not paint within 8s · check board-proxy.log under scratch")
+    print(
+        json.dumps(
+            {
+                "run_id": run["run_id"],
+                "board_pid": child.pid,
+                "board_proxy_pid": proxy_proc.pid,
+                "width": width,
+                "height": height,
+                "cwd": str(cwd),
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
+def board_send(run: dict, payload: dict, timeout: float = 2.0, *, required: bool = True) -> bool:
+    ctl = pathlib.Path(run["board_ctl"])
+    out = pathlib.Path(run["board_out"])
+    name = f"cmd-{time.time_ns()}.json"
+    path = ctl / name
+    tmp = ctl / f".{name}.tmp"
+    tmp.write_text(json.dumps(payload), encoding="utf-8")
+    os.replace(tmp, path)
+    ack = out / f"ack-{name}"
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if ack.is_file():
+            ack.unlink(missing_ok=True)
+            return True
+        time.sleep(0.01)
+    if required:
+        die(f"board proxy did not ack {name}")
+    path.unlink(missing_ok=True)
+    return False
+
+
+def named_key(name: str) -> bytes:
+    table = {
+        "enter": b"\r",
+        "esc": b"\x1b",
+        "tab": b"\t",
+        "backspace": b"\x7f",
+        "space": b" ",
+        "up": b"\x1b[A",
+        "down": b"\x1b[B",
+        "right": b"\x1b[C",
+        "left": b"\x1b[D",
+        "alt-left": b"\x1b[1;3D",
+        "alt-right": b"\x1b[1;3C",
+        "shift-m": b"M",
+    }
+    if name in table:
+        return table[name]
+    if len(name) == 6 and name.startswith("ctrl-") and "a" <= name[5] <= "z":
+        return bytes([ord(name[5]) - ord("a") + 1])
+    if name.startswith("text:"):
+        return name[len("text:") :].encode("utf-8")
+    if len(name) == 1:
+        return name.encode("utf-8")
+    die(
+        f"unknown key {name!r} · use named keys (enter, esc, tab, backspace, space, "
+        "up/down/left/right, ctrl-a..ctrl-z, shift-m) or 'text:<string>'",
+        code=2,
+    )
+
+
+def cmd_board_keys(args: argparse.Namespace) -> int:
+    run = load_run(args.run)
+    require_live_board(run)
+    for token in args.keys:
+        board_send(run, {"kind": "write", "data": list(named_key(token))})
+        time.sleep(0.05)
+    return 0
+
+
+def current_screen(run: dict) -> tuple[bytes, str]:
+    require_live_board(run)
+    raw_path = pathlib.Path(run["board_out"]) / "screen.raw"
+    if not raw_path.is_file():
+        die("no screen capture yet")
+    raw = raw_path.read_bytes()
+    text = decode_screen(raw, int(run.get("board_width", 80)), int(run.get("board_height", 24)))
+    return raw, text
+
+
+def cmd_board_dump(args: argparse.Namespace) -> int:
+    run = load_run(args.run)
+    raw, text = current_screen(run)
+    ev_dir = pathlib.Path(run["evidence_dir"])
+    if args.path:
+        dest = pathlib.Path(args.path)
+        if not dest.is_absolute():
+            dest = ev_dir / dest
+    elif args.name:
+        dest = ev_dir / f"{safe_label(args.name)}.txt"
+    else:
+        dest = ev_dir / "board-screen.txt"
+    ensure_dirs(dest.parent)
+    dest.write_text(text + "\n", encoding="utf-8")
+    ansi_dest = dest.with_suffix(".ansi")
+    ansi_dest.write_bytes(raw)
+    print(text)
+    print(f"evidence: {dest}", file=sys.stderr)
+    print(f"evidence: {ansi_dest}", file=sys.stderr)
+    return 0
+
+
+def cmd_board_wait(args: argparse.Namespace) -> int:
+    run = load_run(args.run)
+    require_live_board(run)
+    raw_path = pathlib.Path(run["board_out"]) / "screen.raw"
+    deadline = time.monotonic() + args.timeout
+    needle = args.substring
+    width = int(run.get("board_width", 80))
+    height = int(run.get("board_height", 24))
+    last_text = ""
+    while time.monotonic() < deadline:
+        if raw_path.is_file():
+            last_text = decode_screen(raw_path.read_bytes(), width, height)
+            present = needle in last_text
+            if (not present) if args.absent else present:
+                print(json.dumps({"ok": True, "absent": args.absent, "substring": needle}))
+                return 0
+        time.sleep(0.05)
+    verb = "disappear" if args.absent else "appear"
+    print(f"last screen:\n{last_text}", file=sys.stderr)
+    die(f"timed out waiting for {needle!r} to {verb}")
+
+
+def stop_board_pids(run: dict) -> None:
+    if (
+        run.get("board_pid") is not None or run.get("board_proxy_pid") is not None
+    ) and not ps_available():
+        die(
+            f"`ps` is required to verify and stop recorded board processes for run {run['run_id']!r}; "
+            "restore `ps` on PATH before retrying",
+            code=2,
+        )
+    board_marker, proxy_marker = board_role_markers(run)
+    proxy_owned = pid_matches_recorded(
+        run.get("board_proxy_pid"), run.get("board_proxy_pid_identity"), proxy_marker
+    )
+    board_owned = pid_matches_recorded(
+        run.get("board_pid"), run.get("board_pid_identity"), board_marker
+    )
+    if proxy_owned and board_owned and run.get("board_ctl") and run.get("board_out"):
+        board_send(run, {"kind": "write", "data": list(named_key("ctrl-q"))}, timeout=0.8, required=False)
+        time.sleep(0.2)
+    targets: list[tuple[str, str, str]] = [
+        ("board_pid", "board_pid_identity", board_marker),
+        ("board_proxy_pid", "board_proxy_pid_identity", proxy_marker),
+    ]
+    for pid_key, ident_key, marker in targets:
+        pid = run.get(pid_key)
+        if pid is None:
+            continue
+        if pid_matches_recorded(pid, run.get(ident_key), marker):
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        elif process_identity(pid) is not None:
+            print(
+                f"note: refusing to signal stale or reused {pid_key} {pid}",
+                file=sys.stderr,
+            )
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        if not any(
+            pid_matches_recorded(run.get(pid_key), run.get(ident_key), marker)
+            for pid_key, ident_key, marker in targets
+        ):
+            break
+        time.sleep(0.05)
+    for pid_key, ident_key, marker in targets:
+        pid = run.get(pid_key)
+        if pid is not None and pid_matches_recorded(pid, run.get(ident_key), marker):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        run[pid_key] = None
+        run[ident_key] = None
+    scratch, problem = verify_owned_scratch(run)
+    if scratch is not None and not problem:
+        for sub in ("board-out", "board-ctl"):
+            target = scratch / sub
+            if target.exists() and not target.is_symlink():
+                shutil.rmtree(target, ignore_errors=True)
+    run["board_ctl"] = None
+    run["board_out"] = None
+    run["board_binary"] = None
+    save_run(run)
+
+
+def cmd_board_quit(args: argparse.Namespace) -> int:
+    run = load_run(args.run)
+    assert_compatible_run(run)
+    if not run.get("board_pid") and not run.get("board_proxy_pid") and not run.get("board_out"):
+        print(json.dumps({"ok": True, "note": "board not running"}))
+        return 0
+    stop_board_pids(run)
+    print(json.dumps({"ok": True, "run_id": run["run_id"]}))
+    return 0
+
+
+def cmd_store(args: argparse.Namespace) -> int:
+    run = load_run(args.run)
+    state = assert_owned_state_dir(run)
+    path = state / "tsk.json"
+    if not path.is_file():
+        print(json.dumps({"exists": False, "path": str(path)}))
+        return 0
+    content = path.read_text(encoding="utf-8")
+    if args.name:
+        dest = pathlib.Path(run["evidence_dir"]) / f"store-{safe_label(args.name)}.json"
+        dest.write_text(content, encoding="utf-8")
+        print(f"evidence: {dest}", file=sys.stderr)
+    sys.stdout.write(content)
+    return 0
+
+
+def cmd_reset(args: argparse.Namespace) -> int:
+    run = load_run(args.run)
+    assert_compatible_run(run)
+    state = assert_owned_state_dir(run)
+    if run.get("board_pid") or run.get("board_proxy_pid") or run.get("board_out"):
+        stop_board_pids(run)
+        run = load_run(args.run)
+    shutil.rmtree(state)
+    ensure_dirs(state)
+    write_walkthrough_dismissed(pathlib.Path(run["config_dir"]))
+    print(json.dumps({"ok": True, "run_id": run["run_id"], "state_dir": str(state)}, indent=2))
+    return 0
+
+
+def cmd_cleanup(args: argparse.Namespace) -> int:
+    run = load_run(args.run)
+    assert_compatible_run(run)
+    scratch_raw = run.get("scratch")
+    owned_scratch: pathlib.Path | None = None
+    if isinstance(scratch_raw, str) and scratch_raw:
+        scratch_path = pathlib.Path(scratch_raw)
+        if scratch_path.exists() or scratch_path.is_symlink():
+            owned_scratch = assert_owned_scratch(run)
+    if run.get("board_pid") or run.get("board_proxy_pid") or run.get("board_out"):
+        stop_board_pids(run)
+        run = load_run(args.run)
+    evidence = pathlib.Path(run["evidence_dir"])
+    removed_scratch: str | None = None
+    if owned_scratch is not None and not args.keep_scratch:
+        shutil.rmtree(owned_scratch, ignore_errors=True)
+        removed_scratch = str(owned_scratch)
+    run_file(args.run).unlink(missing_ok=True)
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "run_id": args.run,
+                "removed_scratch": removed_scratch,
+                "evidence_kept": str(evidence),
+                "evidence_exists": evidence.is_dir(),
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="control-tsk", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    setup_p = sub.add_parser("setup", help="create pinned .verify/env with pyte")
+    setup_p.set_defaults(func=cmd_setup)
+
+    init_p = sub.add_parser("init", help="allocate an isolated verification run")
+    init_p.add_argument("--run-id")
+    init_p.set_defaults(func=cmd_init)
+
+    doctor_p = sub.add_parser("doctor", help="read-only health check for a run")
+    doctor_p.add_argument("--run", required=True)
+    doctor_p.set_defaults(func=cmd_doctor)
+
+    cli_p = sub.add_parser("cli", help="run tsk CLI against the run's isolated store")
+    cli_p.add_argument("--run", required=True)
+    cli_p.add_argument("--cwd")
+    cli_p.add_argument("--name", help="evidence filename label under .verify/<run-id>/")
+    cli_p.add_argument("argv", nargs=argparse.REMAINDER)
+    cli_p.set_defaults(func=cmd_cli)
+
+    board = sub.add_parser("board", help="drive the TUI board in a PTY")
+    board_sub = board.add_subparsers(dest="board_command", required=True)
+
+    start_p = board_sub.add_parser("start")
+    start_p.add_argument("--run", required=True)
+    start_p.add_argument("--width", type=int, default=80)
+    start_p.add_argument("--height", type=int, default=24)
+    start_p.add_argument("--cwd")
+    start_p.set_defaults(func=cmd_board_start)
+
+    keys_p = board_sub.add_parser("keys")
+    keys_p.add_argument("--run", required=True)
+    keys_p.add_argument("keys", nargs="+")
+    keys_p.set_defaults(func=cmd_board_keys)
+
+    dump_p = board_sub.add_parser("dump")
+    dump_p.add_argument("--run", required=True)
+    dump_p.add_argument("--name")
+    dump_p.add_argument("--path")
+    dump_p.set_defaults(func=cmd_board_dump)
+
+    wait_p = board_sub.add_parser("wait")
+    wait_p.add_argument("--run", required=True)
+    wait_p.add_argument("substring")
+    wait_p.add_argument("--absent", action="store_true")
+    wait_p.add_argument("--timeout", type=float, default=5.0)
+    wait_p.set_defaults(func=cmd_board_wait)
+
+    quit_p = board_sub.add_parser("quit")
+    quit_p.add_argument("--run", required=True)
+    quit_p.set_defaults(func=cmd_board_quit)
+
+    store_p = sub.add_parser("store", help="print tsk.json for the run")
+    store_p.add_argument("--run", required=True)
+    store_p.add_argument("--name")
+    store_p.set_defaults(func=cmd_store)
+
+    reset_p = sub.add_parser("reset", help="stop board and clear run store; keep evidence")
+    reset_p.add_argument("--run", required=True)
+    reset_p.set_defaults(func=cmd_reset)
+
+    cleanup_p = sub.add_parser("cleanup", help="stop board and remove scratch; keep evidence")
+    cleanup_p.add_argument("--run", required=True)
+    cleanup_p.add_argument("--keep-scratch", action="store_true")
+    cleanup_p.set_defaults(func=cmd_cleanup)
+
+    return parser
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+    if args.command == "cli":
+        if args.argv and args.argv[0] == "--":
+            args.argv = args.argv[1:]
+        if not args.argv:
+            die("usage: control-tsk cli --run <run-id> -- <tsk args…>", code=2)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
