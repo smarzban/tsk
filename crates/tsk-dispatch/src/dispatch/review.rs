@@ -13,8 +13,8 @@ use crate::agents::{AgentProfile, AgentProfiles, RenderContext};
 use crate::domain::{AgentHost, BlockOn, Dispatch, DomainState, HumanStatus, Task, TaskScope};
 
 use super::{
-    launcher::{powershell_launch_line, sh_launch_line},
-    naming::{agent_name, rendered_artifacts, rendered_steps},
+    launcher::{launcher_key, powershell_launch_line, sh_launch_line},
+    naming::{agent_name, rendered_artifacts, rendered_steps, short_hash_hex},
     route::{other_host, owned_elsewhere},
     system::git::normalize_windows_path,
     AgentNaming, DispatchError, DispatchHost, HostKind, HostPlatform, RootPaneError,
@@ -53,26 +53,26 @@ pub fn review_label(number: u64, reviewer: &str) -> String {
     format!("{head}{}", &hash[..keep])
 }
 
-fn short_hash_hex(input: &str) -> String {
-    let mut hash: u32 = 0x811c_9dc5;
-    for byte in input.bytes() {
-        hash ^= u32::from(byte);
-        hash = hash.wrapping_mul(0x0100_0193);
-    }
-    format!("{:06x}", hash & 0x00ff_ffff)
-}
-
 /// Whether `label` has the shape [`review_label`] produces: `review-t<digits>-<non-empty>`,
 /// `review-t<digits>_<non-empty>`, or `review-t<digits>`.
 pub fn is_review_label(label: &str) -> bool {
-    let Some(rest) = label.strip_prefix("review-t") else {
-        return false;
+    reviewed_task(label).is_some()
+}
+
+/// The digits of a [`is_review_label`].
+pub(super) fn reviewed_task(label: &str) -> Option<&str> {
+    let rest = label.strip_prefix("review-t")?;
+    let (number, named) = match rest.find(['-', '_']) {
+        Some(sep) => (&rest[..sep], rest.len() > sep + 1),
+        None => (rest, true),
     };
-    let Some(sep) = rest.find(['-', '_']) else {
-        return !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit());
-    };
-    let (number, profile) = (&rest[..sep], &rest[sep + 1..]);
-    !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) && !profile.is_empty()
+    let digits = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
+    (digits && named).then_some(number)
+}
+
+/// Whether `label` is one of a reviewer of task `number`.
+pub(super) fn is_review_of(label: &str, number: u64) -> bool {
+    reviewed_task(label).is_some_and(|task| task == number.to_string())
 }
 
 /// Launcher key for a reviewer launch: double-hyphen delimiter separates `session` from
@@ -438,7 +438,7 @@ pub fn launch_reviewer_with_host(
     }
     let platform = host.platform();
     let label = review_label(eligible.number, &eligible.reviewer);
-    let launcher_key = review_launcher_key(&eligible.record.session, &eligible.reviewer);
+    let launcher_key = review_launcher_key(&launcher_key(&eligible.record), &eligible.reviewer);
     let base = review_base(&eligible.record);
     let steps = rendered_steps(task);
     let artifacts = rendered_artifacts(task);
@@ -505,7 +505,7 @@ pub fn launch_reviewer_with_host(
     // Snapshot pending state BEFORE inspecting the pane to seal the TOCTOU window where the
     // launcher deletes itself and starts the agent while `labelled_review_pane` runs.
     let pending_before = host.launcher_pending(&launcher_key);
-    let existing = host.labelled_review_pane(&eligible.record.session, &label)?;
+    let existing = host.labelled_review_pane(&eligible.record, &label)?;
     match existing {
         Some(ReviewPane {
             state: ReviewPaneState::Busy,

@@ -77,7 +77,8 @@ pub struct Notice {
 pub enum AgentHost {
     /// A Herdr workspace.
     Herdr,
-    /// A Rex tab (or, for a dispatch from before tabs, a whole Rex session).
+    /// A Rex tab, or one pane of a tab it shares (or, for a dispatch from before tabs, a whole Rex
+    /// session).
     Rex,
 }
 
@@ -119,11 +120,15 @@ impl AgentHost {
         }
     }
 
-    /// [`Self::noun`] for a recorded workspace or tab id. A bare Rex session id is a dispatch
-    /// from before tabs, which had a session of its own.
+    /// [`Self::noun`] for a recorded workspace, tab, or pane id. A bare Rex session id is a
+    /// dispatch from before tabs, which had a session of its own.
     pub fn noun_of(id: &str) -> &'static str {
-        if id.starts_with("session:") && !id.contains('/') {
-            return "session";
+        if let Some(rest) = id.strip_prefix("session:") {
+            match rest.split_once('/') {
+                None => return "session",
+                Some((_, inner)) if inner.starts_with("block:") => return "pane",
+                Some(_) => {}
+            }
         }
         Self::of_legacy_id(id).noun()
     }
@@ -6570,5 +6575,18 @@ mod tests {
         let mut with_attempts = document;
         with_attempts["active_attempts"] = serde_json::json!([]);
         assert!(serde_json::from_value::<DomainState>(with_attempts).is_err());
+    }
+
+    #[test]
+    fn a_recorded_place_is_called_what_it_is() {
+        for (id, noun) in [
+            ("w1", "workspace"),
+            ("session:a", "session"),
+            ("session:a/window:b", "tab"),
+            ("session:a/block:b", "pane"),
+            ("rex-pending:/w/t1", "tab"),
+        ] {
+            assert_eq!(AgentHost::noun_of(id), noun, "{id}");
+        }
     }
 }

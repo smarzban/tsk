@@ -110,6 +110,7 @@ PI_PROVIDER = "anthropic"
 | `prompt` | No | The agent's first message. Replaces project `prompt`, `[dispatch] prompt`, and the default |
 | `prompt_append` | No | Text added after the prompt, after `[dispatch]` and project `prompt_append`. A table sets `prompt` or `prompt_append`, not both |
 | `env` | No | Environment variables for this agent only, as strings |
+| `placement` | No | `tab`, `split`, or `minimized`: where this agent [opens in Rex](#placement). Overrides the project's and `[dispatch]` `placement` |
 
 - A name follows the thread rules: lowercase letters, digits, `-` and `.`, starting with a letter or digit, up to 32 characters. Quote a name with dots: `[agent."review.strict"]`.
 - tsk sets `TSK_AGENT` to the profile name, so the agent's blocks, reviews, and replies carry that name.
@@ -221,12 +222,13 @@ worktrees = "~/code/my-app-worktrees"
 | `prompt` | Prompt replacing `[dispatch]` `prompt` and the default for this project |
 | `prompt_append` | Text added after the prompt, after `[dispatch]` `prompt_append` and before the profile's own `prompt_append`. A table sets `prompt` or `prompt_append`, not both |
 | `pull_request` | `auto` or `off`, overriding [`[dispatch]` `pull_request`](#pull-requests) |
+| `placement` | `tab`, `split`, or `minimized`, overriding [`[dispatch]` `placement`](#placement) |
 | `worktrees` | Worktree root for this repository, overriding [`[dispatch]` `worktrees`](#worktree-location). Must be absolute or start with `~`, outside the project |
 
 - The key is the repository's path. `~` is your home folder, and a trailing slash or a symlinked spelling of the same folder still matches.
 - When two keys name the same repository, the first one in the file wins.
 - Desk tasks have no project, so they get no project settings and `{on}` is `you`.
-- An unknown key, a `review_on` that is not a valid name, a `pull_request` other than `auto` or `off`, or setting both `prompt` and `prompt_append` is an [error](#errors) like a broken profile.
+- An unknown key, a `review_on` that is not a valid name, a `pull_request` other than `auto` or `off`, a `placement` other than `tab`, `split`, or `minimized`, or setting both `prompt` and `prompt_append` is an [error](#errors) like a broken profile.
 - A bad `worktrees` value inside `[project."<path>"]` keeps profiles usable and only refuses dispatch and `--show-prompt` with `agent-config`.
 
 How tsk launches the command:
@@ -253,6 +255,7 @@ prompt_append = "Skip opening a pull request until tests pass."
 | `prompt` | Prompt replacing the default for every dispatch |
 | `prompt_append` | Text added after the prompt for every dispatch, before project and profile `prompt_append`. A table sets `prompt` or `prompt_append`, not both |
 | `pull_request` | `auto` (default) or `off`: whether agents are asked for a [pull request](#pull-requests) |
+| `placement` | `tab` (default), `split`, or `minimized`: where agents [open in Rex](#placement) |
 
 - tsk picks the worktree root from `[project."<path>"]` `worktrees`, then `[dispatch]` `worktrees`, then `worktrees` in the state directory.
 - Each worktree goes under `<worktrees>/<repo>/`, such as `~/code/worktrees/app/tsk-t12-fix-login-timeout`.
@@ -261,6 +264,39 @@ prompt_append = "Skip opening a pull request until tests pass."
 - Inside-project paths are refused to avoid embedded repositories after `git add -A`. They also keep file watchers, builds, searches, and parent config lookups away from nested checkouts.
 - A task already dispatched keeps its worktree where it is. Cleanup removes it from there.
 - A relaunch after cleanup recreates the worktree under the current setting.
+
+### Placement
+
+`placement` says where a dispatched agent opens in Rex. Set it for every project, for one project, or for one agent:
+
+```toml
+[dispatch]
+placement = "split"   # "tab" (the default), "split", or "minimized"
+
+[agent.planner]
+command = ["claude"]
+placement = "tab"
+```
+
+| Value | The agent opens |
+| --- | --- |
+| `tab` | In a new tab |
+| `split` | In a new pane to the right of the one you dispatch from |
+| `minimized` | In a minimized floating pane of the tab you dispatch from |
+
+The first one set decides:
+
+1. `placement` in the assignee's [`[agent.<name>]`](#agent-profiles).
+2. `placement` in [`[project."<path>"]`](#project-settings).
+3. `placement` in `[dispatch]`.
+4. A new tab.
+
+- No value takes the focus from the pane you work in.
+- With several tasks marked, each one gets its own tab or pane. With `split`, each pane opens beside the one before it, so yours keeps half of the space.
+- An agent always gets a tab when tsk does not know its own Rex pane, and on [another machine](/docs/dispatch/#on-another-machine).
+- Herdr ignores the setting: each dispatch gets a workspace.
+
+What a pane means for relaunch and cleanup: [tab or pane](/docs/dispatch/#tab-or-pane).
 
 ### Merge method
 

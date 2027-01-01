@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
+use crate::dispatch::{ClosedWorkspace, WorkspaceCleanup};
+use crate::domain::AgentHost;
 use crate::ui::mouse::BoardPopup;
 
 use super::*;
@@ -343,10 +345,8 @@ pub enum CleanupRowState {
     /// Removed. `branch_kept` holds the short and full reason the branch stayed, if it did.
     Cleaned {
         branch_kept: Option<(String, String)>,
-        /// The worktree was already gone when the worker reached it.
-        worktree_gone: bool,
-        /// That gone worktree's workspace, still open: closed (`Ok`), or why Herdr kept it.
-        workspace: Option<Result<(), String>>,
+        /// What became of the workspace, when the worktree was already gone as the worker reached it.
+        workspace: Option<ClosedWorkspace>,
         /// The cleanup's fetch warning.
         warning: Option<String>,
     },
@@ -362,7 +362,6 @@ impl CleanupRowState {
     pub fn cleaned(branch_kept: Option<(String, String)>) -> Self {
         Self::Cleaned {
             branch_kept,
-            worktree_gone: false,
             workspace: None,
             warning: None,
         }
@@ -391,7 +390,7 @@ impl CleanupRowState {
                     ..
                 }
                 | Self::Cleaned {
-                    workspace: Some(Err(_)),
+                    workspace: Some((_, Some(_))),
                     ..
                 }
                 | Self::Cleaned {
@@ -441,10 +440,30 @@ pub struct CleanupRun {
     /// not merged under `m`).
     pub unmerged: Vec<(String, String)>,
     /// A marked set's tasks whose worktree was already gone and whose workspace was still
-    /// open: closed once the completion saved, or why it stayed open.
-    pub workspaces: Vec<(String, Result<(), String>)>,
+    /// open: what became of it once the completion saved.
+    pub workspaces: Vec<(String, ClosedWorkspace)>,
     /// Those that are still being closed, by identifier.
     pub closing: Option<(Vec<String>, crate::dispatch::CloseJob)>,
+}
+
+/// What `records` ran in: a Herdr `workspace`, or a Rex `tab` or `pane`. A cleanup only touches records
+/// of the host it runs in. With one agent in a pane that shares its tab, none is called a tab.
+pub fn agents_noun<'a>(records: impl Iterator<Item = &'a crate::domain::Dispatch>) -> &'static str {
+    let nouns = records.map(|record| AgentHost::noun_of(&record.session));
+    nouns
+        .reduce(|first, next| if next == "pane" { next } else { first })
+        .unwrap_or("workspace")
+}
+
+/// What closing the workspace of `record`, whose worktree was gone, did, and what stayed open beside
+/// it. One that was closed before leaves nothing to tell.
+pub fn closed_parts(
+    record: Option<&crate::domain::Dispatch>,
+    (did, why): &ClosedWorkspace,
+) -> Vec<String> {
+    let closed = (*did == WorkspaceCleanup::Removed)
+        .then(|| format!("{} closed", agents_noun(record.into_iter())));
+    closed.into_iter().chain(why.clone()).collect()
 }
 
 /// One pull request a cleanup card's `m` merged.
@@ -484,11 +503,7 @@ impl CleanupRun {
             return;
         };
         let (identifiers, _) = self.closing.take().expect("they were being closed");
-        let closed = landed.into_iter().map(|(_, warning)| match warning {
-            Some(warning) => Err(warning),
-            None => Ok(()),
-        });
-        self.workspaces.extend(identifiers.into_iter().zip(closed));
+        self.workspaces.extend(identifiers.into_iter().zip(landed));
     }
 
     /// Apply landed merged checks to the rows still waiting. True when the worker may start:
@@ -526,18 +541,10 @@ impl CleanupRun {
         format!("cleaning {} of {total}…", (landed + 1).min(total.max(1)))
     }
 
-    /// What this run's agents ran in: a Herdr `workspace` or a Rex `session`. A cleanup only
-    /// touches records of the host it runs in, so every row shares one.
-    pub fn noun(&self) -> &'static str {
-        self.plan
-            .first()
-            .map(|row| row.record.host)
-            .or_else(|| {
-                self.rows
-                    .iter()
-                    .find_map(|row| row.inspected.as_ref().map(|record| record.host))
-            })
-            .map_or("workspace", crate::domain::AgentHost::noun)
+    /// What this run's agents ran in, for a line about all of them.
+    fn noun(&self) -> &'static str {
+        let rows = self.rows.iter().filter_map(|row| row.inspected.as_ref());
+        agents_noun(self.plan.iter().map(|row| &row.record).chain(rows))
     }
 
     /// The merge `m` made for a task, if any.
@@ -559,25 +566,24 @@ impl CleanupRun {
         match &row.state {
             CleanupRowState::Cleaned {
                 branch_kept,
-                worktree_gone,
                 workspace,
                 warning,
             } => {
                 if self.bulk.is_some() {
                     parts.push("done".into());
                 }
-                parts.push(if *worktree_gone {
+                parts.push(if workspace.is_some() {
                     "worktree already gone".into()
                 } else {
                     "cleaned".into()
                 });
-                match workspace {
-                    Some(Ok(())) => parts.push(format!("{} closed", self.noun())),
-                    Some(Err(why)) => parts.push(why.clone()),
-                    None => {}
-                }
+                parts.extend(
+                    workspace
+                        .iter()
+                        .flat_map(|closed| closed_parts(row.inspected.as_ref(), closed)),
+                );
                 match branch_kept {
-                    Some(_) if *worktree_gone => parts.push("branch kept".into()),
+                    Some(_) if workspace.is_some() => parts.push("branch kept".into()),
                     Some((short, _)) => parts.push(format!("branch kept ({short})")),
                     None => {}
                 }
@@ -631,7 +637,7 @@ impl CleanupRun {
     pub(super) fn cleanup_summary(&self) -> (String, bool) {
         let clean = self.refused.is_empty()
             && !self.rows.iter().any(|row| row.state.exception())
-            && self.workspaces.iter().all(|(_, closed)| closed.is_ok());
+            && self.workspaces.iter().all(|(_, (_, why))| why.is_none());
         let Some((done, missing)) = self.bulk else {
             let Some(row) = self.rows.first() else {
                 return ("done".into(), true);
@@ -680,19 +686,22 @@ impl CleanupRun {
         let gone = self
             .workspaces
             .iter()
-            .map(|(identifier, closed)| (identifier.clone(), closed.is_ok()))
+            .map(|(identifier, (did, _))| (identifier.clone(), *did))
             .chain(self.rows.iter().filter_map(|row| match &row.state {
                 CleanupRowState::Cleaned {
-                    workspace: Some(closed),
+                    workspace: Some((did, _)),
                     ..
-                } => Some((format!("T{}", row.number), closed.is_ok())),
+                } => Some((format!("T{}", row.number), *did)),
                 _ => None,
             }))
             .collect::<Vec<_>>();
-        let closed = gone.iter().filter(|(_, closed)| *closed).count();
+        let closed = gone
+            .iter()
+            .filter(|(_, did)| *did == WorkspaceCleanup::Removed)
+            .count();
         let open = gone
             .iter()
-            .filter(|(_, closed)| !closed)
+            .filter(|(_, did)| *did == WorkspaceCleanup::Kept)
             .map(|(identifier, _)| identifier.as_str())
             .collect::<Vec<_>>();
         let build = |named: bool| {

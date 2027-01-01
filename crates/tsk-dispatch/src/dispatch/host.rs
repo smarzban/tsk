@@ -111,7 +111,7 @@ impl HostKind {
         }
     }
 
-    /// Whether the workspace `workspace_id` is still open on `worktree`, a checkout already
+    /// Whether the workspace of `record` is still open on `worktree`, a checkout already
     /// deleted. No host: never open.
     ///
     /// Cleanup refuses a record another host owns before asking, so each arm sees only its own
@@ -120,10 +120,10 @@ impl HostKind {
     /// Rex tabs never change checkout, so the recorded tab is open while Rex lists it.
     /// A Rex that cannot answer leaves it open, for the close to fail and say why. `cli` is this
     /// host's own command.
-    pub(super) fn workspace_open_on(self, cli: &Path, workspace_id: &str, worktree: &Path) -> bool {
+    pub(super) fn workspace_open_on(self, cli: &Path, record: &Dispatch, worktree: &Path) -> bool {
         match self {
-            Self::Herdr => herdr_workspace_open_on(cli, workspace_id, worktree),
-            Self::Rex => super::rex::workspace_exists(cli, workspace_id).unwrap_or(true),
+            Self::Herdr => herdr_workspace_open_on(cli, &record.session, worktree),
+            Self::Rex => rex_dispatch_open(cli, record, worktree).unwrap_or(true),
             Self::Standalone => false,
         }
     }
@@ -152,24 +152,24 @@ impl HostKind {
         }
     }
 
-    /// Whether a workspace `workspace_id` is open on one of `project`'s worktrees, and if so
+    /// Whether the workspace of `record` is open on one of `project`'s worktrees, and if so
     /// whether that checkout is `worktree`: `(exists, matches)`. No host: `(false, true)`.
     ///
     /// Rex knows no worktrees: the tab is looked up by its recorded id, and `worktree`
     /// (already registered with git at the recorded path) must sit where tsk puts a checkout of
-    /// `branch`, `<root>/<repo>/<directory>`, whether or not the session is still open.
+    /// its branch, `<root>/<repo>/<directory>`, whether or not the session is still open.
     pub(super) fn worktree_workspace(
         self,
         cli: &Path,
         project: &Path,
-        (workspace_id, branch): (&str, &str),
+        record: &Dispatch,
         worktree: &Path,
     ) -> Result<(bool, bool), String> {
         match self {
-            Self::Herdr => herdr_worktree_workspace(cli, project, workspace_id, worktree),
+            Self::Herdr => herdr_worktree_workspace(cli, project, &record.session, worktree),
             Self::Rex => Ok((
-                super::rex::workspace_exists(cli, workspace_id)?,
-                follows_path_rule(project, branch, worktree),
+                rex_dispatch_open(cli, record, worktree)?,
+                follows_path_rule(project, &record.branch, worktree),
             )),
             Self::Standalone => Ok((false, true)),
         }
@@ -219,6 +219,12 @@ fn follows_path_rule_on(project: &Path, branch: &str, worktree: &Path, windows: 
     !directory.is_empty()
         && same(worktree.file_name(), Some(std::ffi::OsStr::new(&directory)))
         && same(repo, project.file_name())
+}
+
+/// [`super::rex::dispatch_open`] for the task that the branch of `record` names.
+fn rex_dispatch_open(cli: &Path, record: &Dispatch, worktree: &Path) -> Result<bool, String> {
+    let number = super::naming::task_of_branch(&record.branch);
+    super::rex::dispatch_open(cli, &record.session, number, worktree)
 }
 
 /// Whether the recorded workspace is still open on `worktree`, a checkout already deleted.

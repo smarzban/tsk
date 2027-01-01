@@ -7,7 +7,8 @@ use uuid::Uuid;
 use crate::domain::{AgentHost, Dispatch, DomainState, TaskScope};
 
 use super::super::{
-    check::project_there, pr, rex, route::owned_elsewhere, DispatchHost, HostKind, HostPlatform,
+    check::project_there, launcher::launcher_key, pr, rex, route::owned_elsewhere, DispatchHost,
+    HostKind, HostPlatform,
 };
 use super::{
     removal::{
@@ -15,7 +16,7 @@ use super::{
         RemovalState,
     },
     BranchCleanup, BranchDeletion, BranchRetentionReason, CleanupError, CleanupInspection,
-    CleanupPreview, CleanupRefs, CleanupResult, WorkspaceCleanup, WorktreeCleanup,
+    CleanupPreview, CleanupRefs, CleanupResult, WorkspaceCleanup, WorkspaceClosed, WorktreeCleanup,
 };
 
 /// The board card's preview: cached refs only, so it opens without a network round trip.
@@ -27,6 +28,34 @@ pub fn inspect_cleanup_cached_with_host(
 ) -> Result<CleanupPreview, CleanupError> {
     let plan = cleanup_plan(state, id, CleanupRefs::Cached)?;
     inspect_planned(&plan, host_kind, host)
+}
+
+/// [`inspect_cleanup_cached_with_host`] on the event loop, for a dispatch whose worktree was gone
+/// when its card opened: `None` unless it still is.
+///
+/// Whether something of a recorded Rex pane is still open takes a look at every Rex session. That
+/// is not asked here: it counts as open, for a close off the event loop that finds out.
+pub fn inspect_still_missing(
+    state: &DomainState,
+    id: Uuid,
+    host_kind: HostKind,
+    host: &mut impl DispatchHost,
+) -> Option<CleanupPreview> {
+    let plan = cleanup_plan(state, id, CleanupRefs::Cached).ok()?;
+    let record = &plan.record;
+    if owned_elsewhere(record, host_kind) {
+        return None;
+    }
+    let is_pane =
+        record.env.is_none() && record.host == AgentHost::Rex && rex::names_pane(&record.session);
+    // Without a host, an inspection asks none what is open.
+    let asked = match is_pane {
+        true => HostKind::Standalone,
+        false => host_kind,
+    };
+    let mut preview = inspect_planned(&plan, asked, host).ok()?;
+    preview.inspection.workspace_exists |= is_pane && host_kind.is_hosted();
+    (!preview.inspection.worktree_exists).then_some(preview)
 }
 
 /// One dispatch a cleanup will remove, captured from the domain so the host work can run
@@ -174,25 +203,30 @@ pub(in crate::dispatch) fn clean_here(
 
     // The branch a PR merged into when it was not the recorded base.
     let mut merged_into = None;
-    // Why the workspace of a worktree already gone stayed open.
-    let mut close_warning = None;
+    // Why the workspace stayed open, or what did beside it.
+    let mut left_open = None;
     let (worktree, deletion, workspace) = if preview.inspection.worktree_exists {
         let workspace_removed = host_kind.is_hosted() && preview.inspection.workspace_exists;
-        if host.platform() == HostPlatform::Windows {
-            remove_windows_worktree(host, &preview, workspace_removed)?;
-        } else if workspace_removed && !host.launches_as_command() {
+        let windows = host.platform() == HostPlatform::Windows;
+        let herdr_removes = workspace_removed && !windows && !host.launches_as_command();
+        // Rex has no worktree of its own to remove, and on Windows a running agent holds its files:
+        // close first, so no agent runs in the checkout, then remove it with git, which refuses
+        // uncommitted work.
+        let closed = match workspace_removed && !herdr_removes {
+            true => host
+                .close_task_workspace(&preview.record, preview.number)
+                .map_err(CleanupError::Host)?,
+            false => WorkspaceClosed::whole(),
+        };
+        if windows {
+            remove_windows_worktree(host, &preview)?;
+        } else if herdr_removes {
             // Herdr closes the workspace and removes its worktree in one call, so this is the
             // last look at what the agent wrote since the inspection.
             refuse_new_work(host, &preview)?;
             host.remove_host_worktree(&preview.record.session)
                 .map_err(CleanupError::Host)?;
         } else {
-            if workspace_removed {
-                // Rex has no worktree of its own to remove: close the tab, so no agent runs
-                // in the checkout, then remove it with git, which refuses uncommitted work.
-                host.close_task_workspace(&preview.record.session, preview.number)
-                    .map_err(CleanupError::Host)?;
-            }
             remove_marked_worktree(host, &preview)?;
         }
         let deletion = if preview.record.base_ref.is_none() {
@@ -214,7 +248,9 @@ pub(in crate::dispatch) fn clean_here(
             deletion
         };
         let workspace = if workspace_removed {
-            WorkspaceCleanup::Removed
+            let outcome = closed.outcome();
+            left_open = closed.left;
+            outcome
         } else {
             untouched_workspace(host_kind, &preview.inspection)
         };
@@ -223,7 +259,7 @@ pub(in crate::dispatch) fn clean_here(
         let workspace = if host_kind.is_hosted() && preview.inspection.workspace_exists {
             let (workspace, warning) =
                 close_orphaned_workspace(host, &preview.record, preview.number);
-            close_warning = warning;
+            left_open = warning;
             workspace
         } else {
             untouched_workspace(host_kind, &preview.inspection)
@@ -234,7 +270,7 @@ pub(in crate::dispatch) fn clean_here(
             workspace,
         )
     };
-    host.remove_launcher(&preview.record.session);
+    host.remove_launcher(&launcher_key(&preview.record));
     // A Rex launcher is written under the worktree's provisional id before its tab exists;
     // it is still there when the tab opened but the launcher never reached its own `rm`.
     if preview.record.host == AgentHost::Rex {
@@ -256,7 +292,7 @@ pub(in crate::dispatch) fn clean_here(
     };
     Ok(CleanupResult {
         warning: preview.inspection.warning,
-        workspace_warning: close_warning,
+        workspace_warning: left_open,
         branch_reason,
         remote,
         number: preview.number,
@@ -286,7 +322,8 @@ pub fn untouched_workspace(
 
 /// Close the recorded workspace of a dispatch whose worktree was already gone, which the
 /// inspection found still open: with no checkout left, `herdr worktree remove` cannot close
-/// it. A refused close keeps the workspace and says why; the cleanup converges anyway.
+/// it. A refused close keeps the workspace and says why; the cleanup converges anyway. A pane that
+/// turns out to be gone reads as missing.
 pub fn close_orphaned_workspace(
     host: &mut impl DispatchHost,
     record: &Dispatch,
@@ -298,7 +335,7 @@ pub fn close_orphaned_workspace(
         .on(record.env.as_ref(), host, HostKind::of(record.host))
         .close_workspace(record, number);
     match closed {
-        Ok(()) => (WorkspaceCleanup::Removed, None),
+        Ok(closed) => (closed.outcome(), closed.left),
         Err(error) => (
             WorkspaceCleanup::Kept,
             Some(format!(

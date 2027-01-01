@@ -85,9 +85,13 @@ pub struct LaunchNote {
     pub launcher: String,
     /// The naming still owed to the agent once its record is saved.
     pub naming: Option<AgentNaming>,
-    /// The tabs that carried the agent's name before the launch opened its own, so none of them
-    /// is taken for it. `None` when the host could not say.
+    /// The tabs that carried the agent's name before the launch opened its own, and their panes of
+    /// that name, so none of them is taken for it. `None` when the host could not say.
     pub tabs_before: Option<Vec<String>>,
+    /// The launch opens one pane in a tab it shares, so a host asked what it opened names that
+    /// pane and never the tab.
+    #[serde(default)]
+    pub shares_tab: bool,
     /// What the launch made, for whoever takes it back after this process. `None` before it is
     /// known, and in a note from before this was kept.
     #[serde(default)]

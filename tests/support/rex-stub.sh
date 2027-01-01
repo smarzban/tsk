@@ -60,11 +60,32 @@ case "$1 $2" in
             printf '{"results":[{"query":"%s","status":"not_found"}]}' "${query%%\"*}"
         fi ;;
     session.new_split)
+        if [ -e "$dir/split-hangs" ]; then exec sleep 30; fi
         if [ -e "$dir/split-fails" ]; then echo 'Error: server busy' >&2; exit 1; fi
+        for turn in 1 2 3 4; do
+            [ -e "$dir/split-$turn" ] || continue
+            block="$(show "$dir/split-$turn")"
+            rm "$dir/split-$turn"
+            if [ -z "$block" ]; then echo 'Error: server busy' >&2; exit 1; fi
+            printf '{"block_ids":["%s"],"revision":2}' "$block"
+            exit 0
+        done
         if [ -e "$dir/split-unreadable" ]; then printf 'not json'; exit 0; fi
         printf '%s' '{"anchor_id":"block:b","block_ids":["block:c"],"split_ids":["split:s"],"revision":2}' ;;
+    session.new_layer)
+        if [ -e "$dir/layer-fails" ]; then echo 'Error: server busy' >&2; exit 1; fi
+        if [ -e "$dir/layer-unreadable" ]; then printf 'not json'; exit 0; fi
+        printf '%s' '{"layer_id":"layer:f","block_ids":["block:c"],"revision":2}' ;;
+    session.set_layer_state)
+        if [ -e "$dir/layer-stays" ]; then echo 'Error: server busy' >&2; exit 1; fi
+        printf '{"revision":3}' ;;
     block.close)
         if [ -e "$dir/close-fails" ]; then echo 'Error: server busy' >&2; exit 1; fi
+        if [ -e "$dir/close-moves" ]; then
+            if [ -s "$dir/close-moves" ]; then mv "$dir/close-moves" "$dir/away"; else rm "$dir/close-moves"; fi
+            echo 'Error: block not found (code=not_found)' >&2
+            exit 3
+        fi
         printf '{"block_id":"block:b","revision":3}' ;;
     *) printf '{}' ;;
     esac ;;
@@ -77,6 +98,8 @@ case "$1 $2" in
 'block call')
     case "$7" in
     program_status) serve status ;;
+    program_resume_records)
+        if [ -e "$dir/resume-$6.json" ]; then show "$dir/resume-$6.json"; else printf '{}'; fi ;;
     process)
         if [ -e "$dir/process-moves" ]; then
             rm "$dir/process-moves"

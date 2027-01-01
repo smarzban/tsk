@@ -18,8 +18,8 @@ use super::{
 pub(super) use engine::{clean_here, inspect_here};
 pub use engine::{
     clean_planned_with_host, clean_with_host, cleanup_plan, close_orphaned_workspace,
-    inspect_cleanup_cached_with_host, inspect_planned, join_warnings, untouched_workspace,
-    CleanupPlanRow,
+    inspect_cleanup_cached_with_host, inspect_planned, inspect_still_missing, join_warnings,
+    untouched_workspace, CleanupPlanRow,
 };
 pub use job::{run_cleanup_job, run_cleanup_row, CleanupJob, CleanupSlot};
 #[cfg(test)]
@@ -113,6 +113,32 @@ impl MergeCheck {
 pub enum WorktreeCleanup {
     Removed,
     Missing,
+}
+
+/// What closing a dispatch's workspace did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkspaceClosed {
+    /// Something was closed. A pane may turn out to be gone already.
+    pub closed: bool,
+    /// What stayed open beside it, and why.
+    pub left: Option<String>,
+}
+
+impl WorkspaceClosed {
+    /// The workspace is closed, with all that was in it.
+    pub fn whole() -> Self {
+        Self {
+            closed: true,
+            left: None,
+        }
+    }
+
+    pub(super) fn outcome(&self) -> WorkspaceCleanup {
+        match self.closed {
+            true => WorkspaceCleanup::Removed,
+            false => WorkspaceCleanup::Missing,
+        }
+    }
 }
 
 /// What cleanup did with the dispatch's Herdr workspace.
@@ -231,9 +257,9 @@ pub struct CleanupPreview {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CleanupResult {
-    /// The bounded fetch failed: why.
+    /// Why the bounded fetch failed.
     pub warning: Option<String>,
-    /// Why Herdr kept open the workspace of a worktree already gone: it refused the close.
+    /// What is still open of the workspace, or beside it, and why.
     pub workspace_warning: Option<String>,
     pub branch_reason: Option<BranchRetentionReason>,
     /// The remote a [`BranchRetentionReason::RemoteUnreachable`] names, or the branch a

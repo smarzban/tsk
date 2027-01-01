@@ -7,8 +7,8 @@ use crate::ui::terminal_text;
 
 use super::super::launch_card::LaunchPrompt;
 use super::super::model::{
-    BoardInputMode, BoardModel, CleanupPrompt, CleanupRow, CleanupRowState, CleanupRun,
-    DispatchPrompt, RelaunchPrompt, StartAnywayPrompt,
+    closed_parts, BoardInputMode, BoardModel, CleanupPrompt, CleanupRow, CleanupRowState,
+    CleanupRun, DispatchPrompt, RelaunchPrompt, StartAnywayPrompt,
 };
 use super::super::selector::OptionCard;
 use super::super::sync_card::SyncPrompt;
@@ -219,16 +219,16 @@ pub(crate) fn cleanup_run_overlay<'a>(
                 });
             }
             if let Some(bulk) = &prompt.bulk {
-                for (_, identifier, _) in &bulk.missing {
+                for (_, identifier, record) in &bulk.missing {
                     let workspace = run
                         .workspaces
                         .iter()
                         .find(|(closed, _)| closed == identifier)
-                        .map(|(_, closed)| match closed {
-                            Ok(()) => format!(" · {} closed", run.noun()),
-                            Err(why) => format!(" · {why}"),
-                        })
-                        .unwrap_or_default();
+                        .map(|(_, closed)| closed_parts(Some(record), closed))
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|part| format!(" · {part}"))
+                        .collect::<String>();
                     lines.push(CleanupCardLine::Field {
                         label: identifier.clone(),
                         value: format!("done · worktree already gone{workspace}"),

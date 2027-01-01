@@ -37,6 +37,7 @@ use super::{
     pr::PrProbeResult,
     CleanupError, CleanupPlanRow, CleanupPreview, CleanupResult, Delivery, DispatchError,
     FoundAgent, Launched, LeftBehind, MergeError, MergeOutcome, MergeRow, RootPaneError,
+    WorkspaceClosed,
 };
 
 pub use approve::{Approved, Approver, NotApproved, OwnerApprovals};
@@ -137,7 +138,11 @@ pub trait EnvironmentExecutor {
     fn inspect_cleanup(&mut self, plan: &CleanupPlanRow) -> Result<CleanupPreview, CleanupError>;
     fn clean(&mut self, plan: &CleanupPlanRow) -> Result<CleanupResult, CleanupError>;
     /// Close the workspace of task `number`'s dispatch, whose worktree is gone.
-    fn close_workspace(&mut self, record: &Dispatch, number: u64) -> Result<(), String>;
+    fn close_workspace(
+        &mut self,
+        record: &Dispatch,
+        number: u64,
+    ) -> Result<WorkspaceClosed, String>;
 
     fn probe_pr(&mut self, project: &Path, record: &Dispatch) -> PrProbeResult;
     fn merge_pr(&mut self, row: &MergeRow, method: MergeMethod)

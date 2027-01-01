@@ -293,6 +293,9 @@ fn a_batch_in_one_repository_asks_its_setup_once() {
         "{calls:#?}"
     );
 
+    // The stub has one tab for all three, which is no other task's.
+    let own = [("block:b", "agent", "window:w")];
+    super::tests::rex_layout(&bench.root, &["window:w"], &own);
     bench.reset();
     bulk_cleanup(&state, &ids, &mut host);
     let calls = bench.calls();

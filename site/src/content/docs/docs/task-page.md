@@ -229,6 +229,7 @@ Press `ctrl+g` on the board or the task page to go to the pane the task's agent 
 
 - The task needs a [dispatch](/docs/dispatch/#dispatch) on this machine whose agent is still running. Its status does not matter.
 - It works after you moved the agent's Rex tab to another session. The app that shows your board switches to that session. If it cannot, the status row tells you to switch.
+- An agent in a [minimized pane](/docs/dispatch/#tab-or-pane) comes back into view.
 - With tasks marked, `ctrl+g` goes to the agent of the task under the cursor.
 - When tsk cannot tell which pane is the agent's, it goes nowhere.
 

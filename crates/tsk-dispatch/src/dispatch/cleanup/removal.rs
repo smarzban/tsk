@@ -19,18 +19,13 @@ pub enum RemovalBlock {
     PathTooLong,
 }
 
-/// Windows cleanup: close the workspace first (that ends its agent), make sure nothing still
+/// Windows cleanup, once the workspace is closed (that ends its agent): make sure nothing still
 /// holds the checkout (one brief retry while the agent exits), then let git remove it.
 pub(in crate::dispatch) fn remove_windows_worktree(
     host: &mut (impl caps::GitBackend + caps::TerminalHost + caps::PlatformRuntime),
     preview: &CleanupPreview,
-    close_workspace: bool,
 ) -> Result<(), CleanupError> {
     let (project, worktree) = (&preview.project, Path::new(&preview.record.worktree));
-    if close_workspace {
-        host.close_task_workspace(&preview.record.session, preview.number)
-            .map_err(CleanupError::Host)?;
-    }
     let mut blocked = host
         .removal_blocker(project, worktree)
         .map_err(CleanupError::Host)?;

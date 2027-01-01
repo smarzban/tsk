@@ -186,7 +186,7 @@ impl DispatchHost for ReviewHost {
     }
     fn labelled_review_pane(
         &mut self,
-        _: &str,
+        _: &Dispatch,
         _: &str,
     ) -> Result<Option<ReviewPane>, RootPaneError> {
         if self.clear_pending_on_lookup {
@@ -1223,6 +1223,12 @@ fn herdr_unix_reuses_idle_shell_pane_in_worktree() {
 }
 
 #[cfg(unix)]
+fn find_review(program: &Path) -> Result<Option<ReviewPane>, RootPaneError> {
+    let tab = "session:s1/window:w1";
+    rex::review_block(program, tab, "review-t1-pi", Path::new("/"))
+}
+
+#[cfg(unix)]
 #[test]
 fn rex_review_helpers_issue_expected_commands_and_close_only_the_review_block() {
     let dir = TempDir::new("rex-stub");
@@ -1266,10 +1272,7 @@ esac
     );
     crate::test_stub::write_stub(&stub, script, 0o755);
 
-    assert_eq!(
-        rex::review_block(&stub, "session:s1/window:w1", "review-t1-pi").expect("lookup"),
-        None
-    );
+    assert_eq!(find_review(&stub).expect("lookup"), None);
     let command = vec!["/bin/sh".into(), "/state/launchers/r.sh".into()];
     let opened = rex::open_review_block(
         &stub,
@@ -1284,7 +1287,7 @@ esac
 
     fs::write(dir.path().join("with-review"), "").expect("flag");
     assert_eq!(
-        rex::review_block(&stub, "session:s1/window:w1", "review-t1-pi").expect("found"),
+        find_review(&stub).expect("found"),
         Some(ReviewPane {
             pane_id: "session:s1/block:r".into(),
             state: ReviewPaneState::Shell {
@@ -1296,7 +1299,7 @@ esac
     // Non-login launcher shell (`/bin/zsh`) is classified as Busy, never Shell.
     fs::write(dir.path().join("non-login"), "").expect("flag");
     assert_eq!(
-        rex::review_block(&stub, "session:s1/window:w1", "review-t1-pi").expect("non-login"),
+        find_review(&stub).expect("non-login"),
         Some(ReviewPane {
             pane_id: "session:s1/block:r".into(),
             state: ReviewPaneState::Busy,
@@ -1379,7 +1382,7 @@ esac
         ),
     );
     assert_eq!(
-        rex::review_block(&moved_stub, "session:s1/window:w1", "review-t1-pi").expect("moved"),
+        find_review(&moved_stub).expect("moved"),
         Some(ReviewPane {
             pane_id: "session:s2/block:r2".into(),
             state: ReviewPaneState::Busy,
@@ -1413,10 +1416,7 @@ esac
             dir = closed_dir.path().display()
         ),
     );
-    assert_eq!(
-        rex::review_block(&closed_stub, "session:s1/window:w1", "review-t1-pi").expect("closed"),
-        None
-    );
+    assert_eq!(find_review(&closed_stub).expect("closed"), None);
 }
 
 #[test]
@@ -1468,7 +1468,12 @@ esac
     // Builder closed, reviewer running: find_agent reports WorkspaceGone (AgentGone) and
     // reusable_pane adds a new builder block beside the reviewer block.
     assert!(matches!(
-        rex::find_agent(&stub, "session:s1/window:w1", Some("t1-claude")),
+        rex::find_agent(
+            &stub,
+            "session:s1/window:w1",
+            Some("t1-claude"),
+            Path::new("/")
+        ),
         Err(RootPaneError::WorkspaceGone(_))
     ));
     assert_eq!(
@@ -1560,10 +1565,14 @@ esac
     assert!(calls.contains("pane close w9:p2"), "{calls}");
     fs::remove_file(dir.path().join("fail-rename")).expect("clear flag");
 
+    let w9 = Dispatch {
+        session: "w9".into(),
+        ..super::record::elsewhere()
+    };
     // 3. labelled_review_pane covers Busy (agent), Busy (exec vim), and Shell (zsh).
     fs::write(dir.path().join("agent-busy"), "").expect("flag");
     assert_eq!(
-        host.labelled_review_pane("w9", "review-t1-pi")
+        host.labelled_review_pane(&w9, "review-t1-pi")
             .expect("agent busy"),
         Some(ReviewPane {
             pane_id: "w9:p2".into(),
@@ -1575,7 +1584,7 @@ esac
     fs::write(dir.path().join("with-review"), "").expect("flag");
     fs::write(dir.path().join("exec-vim"), "").expect("flag");
     assert_eq!(
-        host.labelled_review_pane("w9", "review-t1-pi")
+        host.labelled_review_pane(&w9, "review-t1-pi")
             .expect("exec vim"),
         Some(ReviewPane {
             pane_id: "w9:p2".into(),
@@ -1585,7 +1594,7 @@ esac
     fs::remove_file(dir.path().join("exec-vim")).expect("clear flag");
 
     assert_eq!(
-        host.labelled_review_pane("w9", "review-t1-pi")
+        host.labelled_review_pane(&w9, "review-t1-pi")
             .expect("bare shell"),
         Some(ReviewPane {
             pane_id: "w9:p2".into(),
@@ -1598,8 +1607,7 @@ esac
     // 4. Reviewer-only workspace: find_agent returns PaneAgent::Absent, agent_pane refuses.
     fs::write(dir.path().join("reviewer-only"), "").expect("flag");
     assert_eq!(
-        host.find_agent("w9", Some("t1-claude"))
-            .expect("find agent"),
+        host.find_agent(&w9, Some("t1-claude")).expect("find agent"),
         super::super::FoundAgent {
             pane: String::new(),
             label: None,

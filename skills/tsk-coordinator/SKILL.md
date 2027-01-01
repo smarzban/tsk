@@ -23,8 +23,8 @@ a plan or `watch` is for one.
    `tsk add` plan links them by `"ref"`.
 3. **Brief** into the task ([below](#the-brief)). Notes are the user's: ask "append or replace?".
 4. **Start a builder**, one fresh session, worktree and branch per task. With tsk in Herdr or
-   Rex, set the assignee and base, then start: dispatch makes the worktree, its workspace or
-   tab, and the agent. For `--env` the user signs the final notes: `tsk approve T12`.
+   Rex, set the assignee and base, then start: dispatch makes the worktree, workspace,
+   tab or pane, and agent. For `--env` the user signs the final notes: `tsk approve T12`.
    Else start it yourself, in Rex in your session
    (`rex window new -s "${REX_BLOCK:-$REX_SESSION}" … --focus=false`), with
    "T12: read `tsk list T12 --json`." Read its pane: a dialog can swallow a prompt.
