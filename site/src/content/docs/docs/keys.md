@@ -35,6 +35,7 @@ Status, edit, delete, and archive keys take `ctrl`. Bare letters move, open, and
 | Assign to an agent, you, or a person, or **none** | `@` |
 | Choose where the task runs, when [other machines have joined](/docs/board/#environments) | `e` |
 | Reply to a blocked row, or give feedback on a review row | `r` |
+| [Go to the agent](/docs/task-page/#go-to-the-agent) that works on the task | `ctrl+g` |
 | Open / close the done drawer | `d` |
 | Group by none, project, thread, or assignee | `g` |
 | Sort by recent, project, thread, title, assignee, or due; on the Projects view, sort the projects | `s` |
@@ -52,6 +53,7 @@ Status, edit, delete, and archive keys take `ctrl`. Bare letters move, open, and
 
 - On the desk, `t` filters by thread, project, or assignee. On a project board it filters by thread or assignee. When other machines have joined, both add environments.
 - Bare `d`, `s`, and `f` open the drawer, sort, and fold. With `ctrl` they mark done, start, and archive.
+- Bare `g` groups the board. `ctrl+g` goes to the agent.
 
 ### Group headers
 
@@ -138,6 +140,7 @@ In view mode, before you start an edit:
 | Delete your selected reply; with nothing selected, delete the task | `ctrl+x` or `ctrl+Delete` |
 | Assign to an agent, you, or a person | `@` |
 | Open the selected [artifact](/docs/task-page/#artifacts) | `o` |
+| [Go to the agent](/docs/task-page/#go-to-the-agent) that works on the task | `ctrl+g` |
 | Expand / collapse the paper trail | `g`, or `Enter` on its heading |
 | Expand / fold a closed block or review round | `Enter` |
 | Status, undo, and archive, on this task | the [board's](#board) `ctrl` keys |

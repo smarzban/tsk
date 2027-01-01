@@ -9,7 +9,7 @@ mod terminal;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::agents::{DispatchSettings, MergeMethod, WorktreeSource};
+use crate::agents::{AgentPlacement, DispatchSettings, MergeMethod, WorktreeSource};
 use crate::domain::Dispatch;
 use crate::worker_hub::WorkerWaker;
 
@@ -24,13 +24,15 @@ use super::{
         RemovalState,
     },
     exec::ExecutionRouter,
+    focus::{FocusError, FocusJob, FocusRequest, PaneFocus},
+    herdr_pane::{self, HerdrHere},
     launcher::{launcher_file_name, launcher_stem},
     pr,
     reply::ReplyJob,
     review::{ReviewLaunchJob, ReviewLaunchRequest, ReviewPane},
     rex, CreatedWorktree, DispatchHost, FoundAgent, HostKind, HostPlatform, MergeRow,
     OpenSessionError, PaneAgent, PaneAnchor, PrLookup, PrProbe, PromptError, PullRequest,
-    RenameError, Reuse, RootPaneError,
+    RenameError, Reuse, RootPaneError, WorkspaceClosed,
 };
 
 /// How long dispatch waits for Herdr to detect the launched agent before leaving it unnamed.
@@ -94,6 +96,8 @@ pub struct SystemDispatchHost {
     /// Where in Rex tsk runs (`REX_BLOCK`, `REX_SESSION`): a dispatch opens its tab in that
     /// session.
     rex_here: rex::RexHere,
+    /// Where in Herdr tsk runs: diffs and split agents open beside that pane.
+    herdr_here: HerdrHere,
     /// Pull requests a merge just saw merged, by project and branch, until the cleanup after
     /// it looks them up once ([`DispatchHost::note_merged`]). Shared with the clones that run
     /// merges and cleanups off the event loop.
@@ -103,6 +107,9 @@ pub struct SystemDispatchHost {
     /// Set for the length of one batch dispatch or bulk cleanup: what it learned of each
     /// repository once.
     probes: Option<RepoProbeCache>,
+    /// Set for the length of one batch dispatch: the Rex block or Herdr pane that its last split opened.
+    /// The next one opens beside that, so the pane tsk runs in is halved once.
+    last_split: Option<std::sync::Arc<std::sync::Mutex<Option<String>>>>,
     /// Tells the board that work this host runs off its event loop landed.
     waker: WorkerWaker,
     /// The way to the machines that joined this board.
@@ -129,9 +136,11 @@ impl SystemDispatchHost {
             herdr: PathBuf::from("herdr"),
             rex: PathBuf::from("rex"),
             rex_here: rex::RexHere::default(),
+            herdr_here: HerdrHere::default(),
             merged: MergedPrs::default(),
             delete_on_merge: std::sync::Arc::default(),
             probes: None,
+            last_split: None,
             waker: WorkerWaker::none(),
             router: ExecutionRouter::default(),
             serving: false,
@@ -169,6 +178,7 @@ impl SystemDispatchHost {
     fn for_batch(&self) -> Self {
         Self {
             probes: Some(RepoProbeCache::default()),
+            last_split: Some(std::sync::Arc::default()),
             ..self.for_worker()
         }
     }
@@ -179,11 +189,18 @@ impl SystemDispatchHost {
         Self::in_state_dir(state_dir)
             .on(HostKind::detect())
             .in_rex(HostKind::rex_here())
+            .in_herdr(HostKind::herdr_here())
     }
 
     /// Open Rex dispatch tabs in the session `here` names. Tests name the stub's.
     pub fn in_rex(mut self, here: rex::RexHere) -> Self {
         self.rex_here = here;
+        self
+    }
+
+    /// Open diffs and split agents beside this Herdr pane.
+    pub fn in_herdr(mut self, here: HerdrHere) -> Self {
+        self.herdr_here = here;
         self
     }
 
@@ -392,14 +409,45 @@ impl DispatchHost for SystemDispatchHost {
         self.launches_as_command_impl()
     }
 
+    fn placement(&self, wanted: AgentPlacement) -> AgentPlacement {
+        self.placement_impl(wanted)
+    }
+
+    fn create_checkout(
+        &mut self,
+        project: &Path,
+        branch: &str,
+        base: Option<&str>,
+    ) -> Result<CreatedWorktree, String> {
+        self.create_checkout_impl(project, branch, base)
+    }
+
+    fn open_agent_beside(
+        &mut self,
+        anchor: &str,
+        agent: &str,
+        worktree: &Path,
+    ) -> Result<(String, String), String> {
+        herdr_pane::open_beside(&self.herdr, anchor, agent, worktree).map(herdr_pane::recorded_as)
+    }
+
+    fn open_agent_split(
+        &mut self,
+        agent: &str,
+        worktree: &Path,
+    ) -> Result<(String, String), String> {
+        self.open_agent_split_impl(agent, worktree)
+    }
+
     fn open_agent_session(
         &mut self,
+        placement: AgentPlacement,
         near: Option<&str>,
         label: &str,
         worktree: &Path,
         command: &[String],
-    ) -> Result<(String, String), OpenSessionError> {
-        self.open_agent_session_impl(near, label, worktree, command)
+    ) -> Result<(String, String, Option<String>), OpenSessionError> {
+        self.open_agent_session_impl(placement, near, label, worktree, command)
     }
 
     fn inspect_cleanup(
@@ -544,10 +592,10 @@ impl DispatchHost for SystemDispatchHost {
 
     fn find_agent(
         &mut self,
-        workspace_id: &str,
+        record: &Dispatch,
         agent: Option<&str>,
     ) -> Result<FoundAgent, RootPaneError> {
-        self.find_agent_impl(workspace_id, agent)
+        self.find_agent_impl(record, agent)
     }
 
     fn label_pane(&mut self, pane_id: &str, label: &str) -> Result<(), String> {
@@ -556,10 +604,10 @@ impl DispatchHost for SystemDispatchHost {
 
     fn labelled_review_pane(
         &mut self,
-        workspace_id: &str,
+        record: &Dispatch,
         label: &str,
     ) -> Result<Option<ReviewPane>, RootPaneError> {
-        self.labelled_review_pane_impl(workspace_id, label)
+        self.labelled_review_pane_impl(record, label)
     }
 
     fn open_review_pane_beside(
@@ -659,12 +707,36 @@ impl DispatchHost for SystemDispatchHost {
         self.wait_before_retry_impl()
     }
 
-    fn close_task_workspace(&mut self, workspace_id: &str, number: u64) -> Result<(), String> {
-        self.close_task_workspace_impl(workspace_id, number)
+    fn shares_workspace(&mut self, record: &Dispatch, number: u64) -> Result<bool, String> {
+        self.shares_workspace_impl(record, number)
     }
 
-    fn close_workspace(&mut self, workspace_id: &str) -> Result<(), String> {
-        self.close_workspace_impl(workspace_id)
+    fn open_panes(&mut self) -> Result<Vec<String>, String> {
+        match self.rex() {
+            true => Ok(Vec::new()),
+            false => herdr_pane::all_open(&self.herdr),
+        }
+    }
+
+    fn close_task_workspace(
+        &mut self,
+        record: &Dispatch,
+        number: u64,
+    ) -> Result<WorkspaceClosed, String> {
+        self.close_task_workspace_impl(record, number, rex::Closing::Dispatch)
+    }
+
+    fn close_left_reviewers(
+        &mut self,
+        record: &Dispatch,
+        number: u64,
+    ) -> Result<Option<String>, String> {
+        self.close_left_reviewers_impl(record, number)
+    }
+
+    fn close_launched(&mut self, record: &Dispatch, number: u64) -> Result<(), String> {
+        self.close_task_workspace_impl(record, number, rex::Closing::Launch)
+            .map(|_| ())
     }
 
     fn mark_removal(&mut self, workspace_id: &str, started: bool) {
@@ -727,6 +799,18 @@ impl DispatchHost for SystemDispatchHost {
 
     fn begin_replies(&mut self, jobs: Vec<ReplyJob>) -> ReplyBatch {
         self.begin_replies_impl(jobs)
+    }
+
+    fn agent_to_focus(&mut self, record: &Dispatch, agent: &str) -> Result<FoundAgent, FocusError> {
+        self.agent_to_focus_impl(record, agent)
+    }
+
+    fn focus_pane(&mut self, pane: &str) -> Result<PaneFocus, String> {
+        self.focus_pane_impl(pane)
+    }
+
+    fn begin_focus(&mut self, request: FocusRequest) -> FocusJob {
+        self.begin_focus_impl(request)
     }
 
     fn begin_review_launch(&mut self, request: ReviewLaunchRequest) -> ReviewLaunchJob {

@@ -146,7 +146,7 @@ pub(in crate::dispatch) fn reconcile(
         }))),
         // The next launch there goes on in its worktree. One anywhere else would leave it behind.
         FoundLaunch::Worktree(launched) if eligible.env() != Some(env) => {
-            match undo_launch(host, &launched.record, &launched.undo) {
+            match undo_launch(host, eligible.number, &launched.record, &launched.undo) {
                 Some(left) if left.worktree || left.workspace_open => {
                     Err(left_by_interrupted(eligible.number, &left))
                 }
@@ -215,7 +215,7 @@ fn settle_here(
         Leftover::Worktree(record) => {
             host.adopt_launch(&record.session, &note.project, Path::new(&record.worktree));
             let undo = undo_without_agent(&note);
-            let left = undo_launch(host, &record, &undo);
+            let left = undo_launch(host, eligible.number, &record, &undo);
             if let Some(left) = left.filter(|left| left.worktree || left.workspace_open) {
                 leave_for_next(claim, &undo, Some(&left), false).map_err(DispatchError::Host)?;
                 return Err(left_by_interrupted(eligible.number, &left));
@@ -367,6 +367,7 @@ fn request_note(
         launcher: String::new(),
         naming: None,
         tabs_before: None,
+        shares_tab: false,
         undo: None,
     }
 }

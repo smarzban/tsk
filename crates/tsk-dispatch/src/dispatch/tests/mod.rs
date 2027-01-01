@@ -3,6 +3,9 @@
 mod claim;
 mod cleanup;
 mod exec;
+mod focus;
+#[cfg(unix)]
+mod herdr_pane;
 mod herdr_restart;
 mod kit;
 mod launch;
@@ -15,6 +18,8 @@ mod replies;
 mod review;
 mod rex;
 #[cfg(unix)]
+mod rex_pane;
+#[cfg(unix)]
 mod runner;
 mod windows;
 mod worker_hub;
@@ -22,4 +27,4 @@ mod worker_hub;
 #[cfg(unix)]
 pub(super) use self::kit::profiles;
 #[cfg(unix)]
-pub(super) use self::rex::{rex_reports, rex_stub};
+pub(super) use self::rex::{rex_layout, rex_reports, rex_stub};

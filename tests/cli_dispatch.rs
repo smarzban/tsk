@@ -1129,6 +1129,7 @@ fn windows_launcher_delivers_argv_and_env_verbatim_through_powershell() {
             state.to_string_lossy().into_owned(),
         )]
         .into(),
+        placement: None,
     };
     let rendered = profile.render(
         &RenderContext {
@@ -1253,6 +1254,7 @@ fn windows_launcher_hands_arguments_through_an_npm_powershell_shim_intact() {
         prompt: Some(prompt.into()),
         prompt_append: None,
         env: env.clone().into(),
+        placement: None,
     };
     let output = run_windows_launcher(&dir, &bin, &notes, "first title\\");
     assert!(output.status.success(), "{output:?}");
@@ -1264,6 +1266,7 @@ fn windows_launcher_hands_arguments_through_an_npm_powershell_shim_intact() {
         prompt: Some("second".into()),
         prompt_append: None,
         env: env.into(),
+        placement: None,
     };
     let output = run_windows_launcher(&dir, &bin, &empty, "unused");
     assert!(output.status.success(), "{output:?}");
@@ -1302,6 +1305,7 @@ fn windows_launcher_refuses_a_batch_only_program_before_cmd_sees_task_text() {
         prompt: Some("{title}".into()),
         prompt_append: None,
         env: Default::default(),
+        placement: None,
     };
     let title = format!("x\" & echo pwned > \"{}\" & rem \"", injected.display());
 
@@ -1554,9 +1558,9 @@ impl DispatchHost for AgentWritesOnClose {
             ..inspection
         })
     }
-    fn close_workspace(&mut self, _: &str) -> Result<(), String> {
+    fn close_workspace(&mut self, _: &str) -> Result<tsk_tui::dispatch::WorkspaceClosed, String> {
         fs::write(self.worktree.join("agent-notes.txt"), "written on exit").unwrap();
-        Ok(())
+        Ok(tsk_tui::dispatch::WorkspaceClosed::whole())
     }
     fn worktree_dirty(&mut self, worktree: &Path) -> Result<bool, String> {
         self.inner.worktree_dirty(worktree)

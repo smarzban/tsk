@@ -287,7 +287,7 @@ pub(super) fn compact_row(value: &mut serde_json::Value) {
 }
 
 /// What `--compact` leaves of a dispatch: where the agent works. The rest is for cleanup, and
-/// `herdr_workspace_id` repeats `session`.
+/// `herdr_workspace_id` repeats what `session` starts with.
 const COMPACT_DISPATCH: [&str; 6] = ["base", "branch", "cleaned", "host", "session", "worktree"];
 
 /// What `--compact` leaves out of `last_closed`: who a record that is over waited on, when it
@@ -434,8 +434,7 @@ impl<'a> From<&'a crate::domain::Dispatch> for DispatchJson<'a> {
     fn from(record: &'a crate::domain::Dispatch) -> Self {
         Self {
             record,
-            herdr_workspace_id: (record.host == crate::domain::AgentHost::Herdr)
-                .then_some(record.session.as_str()),
+            herdr_workspace_id: record.herdr_workspace(),
         }
     }
 }

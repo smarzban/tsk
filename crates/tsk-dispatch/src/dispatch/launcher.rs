@@ -2,7 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{DispatchError, HostPlatform};
+use crate::domain::Dispatch;
+
+use super::{herdr_pane, naming::short_hash_hex, rex, DispatchError, HostPlatform};
 
 /// Test helper: the unwritten launcher path test hosts return so launch lines stay testable
 /// across crate boundaries without changing the `DispatchHost` default for production or
@@ -33,6 +35,23 @@ pub(super) fn launcher_file_name(workspace_id: &str, platform: HostPlatform) -> 
         HostPlatform::Windows => "ps1",
     };
     format!("{}.{extension}", launcher_stem(workspace_id))
+}
+
+/// What the launchers of the dispatch `record` are named after, for a cleanup to find them. A
+/// relaunch may record another pane, so for one pane it is the branch, and the worktree.
+pub(super) fn launcher_key(record: &Dispatch) -> String {
+    let host = if rex::names_pane(&record.session) {
+        "rex"
+    } else if herdr_pane::names_pane(&record.session) {
+        "herdr"
+    } else {
+        return record.session.clone();
+    };
+    format!(
+        "{host}-pane:{}-{}",
+        record.branch,
+        short_hash_hex(&record.worktree)
+    )
 }
 
 /// A launcher name no other launch in `workspace_id` has. A tab that is slow to start runs its

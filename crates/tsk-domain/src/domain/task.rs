@@ -75,9 +75,10 @@ pub struct Notice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentHost {
-    /// A Herdr workspace.
+    /// A Herdr workspace, or one pane of a workspace it shares.
     Herdr,
-    /// A Rex tab (or, for a dispatch from before tabs, a whole Rex session).
+    /// A Rex tab, or one pane of a tab it shares (or, for a dispatch from before tabs, a whole Rex
+    /// session).
     Rex,
 }
 
@@ -119,13 +120,21 @@ impl AgentHost {
         }
     }
 
-    /// [`Self::noun`] for a recorded workspace or tab id. A bare Rex session id is a dispatch
-    /// from before tabs, which had a session of its own.
+    /// [`Self::noun`] for a recorded workspace, tab, or pane id. A bare Rex session id is a
+    /// dispatch from before tabs, which had a session of its own.
     pub fn noun_of(id: &str) -> &'static str {
-        if id.starts_with("session:") && !id.contains('/') {
-            return "session";
+        if let Some(rest) = id.strip_prefix("session:") {
+            match rest.split_once('/') {
+                None => return "session",
+                Some((_, inner)) if inner.starts_with("block:") => return "pane",
+                Some(_) => {}
+            }
         }
-        Self::of_legacy_id(id).noun()
+        match Self::of_legacy_id(id) {
+            // One pane of a workspace it shares, `<workspace>/<pane>`, or one still to open.
+            Self::Herdr if id.contains('/') || id.starts_with(HERDR_PENDING_PREFIX) => "pane",
+            host => host.noun(),
+        }
     }
 
     /// The host's name as users see it: `Herdr` or `Rex`.
@@ -207,6 +216,29 @@ struct DispatchWire {
     env: Option<EnvId>,
     #[serde(default)]
     operation_id: Option<Uuid>,
+}
+
+/// Leads the recorded id of a Herdr pane that has not opened yet, with the worktree behind it.
+pub const HERDR_PENDING_PREFIX: &str = "herdr-pending:";
+
+/// The workspace that a Herdr dispatch is recorded in as `session`, and its pane there when it shares
+/// that workspace. `None` for a pane that has not opened yet.
+pub fn herdr_place(session: &str) -> Option<(&str, Option<&str>)> {
+    if session.starts_with(HERDR_PENDING_PREFIX) {
+        return None;
+    }
+    Some(match session.split_once('/') {
+        Some((workspace, pane)) => (workspace, Some(pane)),
+        None => (session, None),
+    })
+}
+
+impl Dispatch {
+    /// The Herdr workspace it runs in, its own or one that it has a pane of.
+    pub fn herdr_workspace(&self) -> Option<&str> {
+        let place = herdr_place(&self.session).filter(|_| self.host == AgentHost::Herdr);
+        place.map(|(workspace, _)| workspace)
+    }
 }
 
 impl From<DispatchWire> for Dispatch {
@@ -6570,5 +6602,21 @@ mod tests {
         let mut with_attempts = document;
         with_attempts["active_attempts"] = serde_json::json!([]);
         assert!(serde_json::from_value::<DomainState>(with_attempts).is_err());
+    }
+
+    #[test]
+    fn a_recorded_place_is_called_what_it_is() {
+        for (id, noun) in [
+            ("w1", "workspace"),
+            ("session:a", "session"),
+            ("session:a/window:b", "tab"),
+            ("session:a/block:b", "pane"),
+            ("rex-pending:/w/t1", "tab"),
+            ("w1/w1:p2", "pane"),
+            ("herdr-pending:/w/t1", "pane"),
+            (r"herdr-pending:C:\w\t1", "pane"),
+        ] {
+            assert_eq!(AgentHost::noun_of(id), noun, "{id}");
+        }
     }
 }

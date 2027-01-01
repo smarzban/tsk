@@ -237,7 +237,7 @@ fn mark_tasks(domain: &mut DomainState, model: &mut BoardModel, ids: &[uuid::Uui
 }
 
 #[test]
-fn ctrl_g_is_retired_and_the_palette_lists_no_dispatch_before_a_launch() {
+fn ctrl_g_goes_to_the_agent_and_the_palette_lists_no_dispatch_before_a_launch() {
     let (mut domain, mut model, id) = board_with_task("send it", HumanStatus::Ready);
     set_agent_profiles(&mut model, &["implementer"]);
     domain
@@ -246,7 +246,10 @@ fn ctrl_g_is_retired_and_the_palette_lists_no_dispatch_before_a_launch() {
     model.sync_from_domain(&domain);
 
     for mode in [BoardInputMode::Normal, BoardInputMode::TaskPage] {
-        assert_eq!(map_key(mode, ctrl(KeyCode::Char('g'))), None);
+        assert_eq!(
+            map_key(mode, ctrl(KeyCode::Char('g'))),
+            Some(BoardIntent::FocusAgent)
+        );
         assert_eq!(
             map_key(mode, ctrl(KeyCode::Char('s'))),
             Some(BoardIntent::PrimaryVerb)

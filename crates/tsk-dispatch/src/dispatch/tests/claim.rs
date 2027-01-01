@@ -14,13 +14,15 @@ use super::record::{elsewhere, write, Board};
 use crate::dispatch::check::{LaunchOn, ReleasedTurn};
 use crate::dispatch::claim::LaunchStage;
 use crate::dispatch::{
-    check_with_host, dispatch_and_save, launch_with_host, record_interrupted, save_recording,
-    save_released, save_releasing_planned, save_releasing_with_host, take_launches,
+    check_with_host, dispatch_and_save, launch_with_host, record_interrupted, run_with_host,
+    save_recording, save_released, save_releasing_planned, save_releasing_with_host, take_launches,
     unrecorded_save, ClaimError, CleanupError, DispatchError, DispatchResult, HostKind,
     LaunchClaim, ListedWorktree, ReleasedStart, Reuse, RootPaneError, StoredTask,
     SystemDispatchHost,
 };
-use crate::domain::{CleanupOutcome, DomainState, EnvId, HumanStatus, TaskScope};
+use crate::domain::{
+    AgentHost, CleanupOutcome, Dispatch, DomainState, EnvId, HumanStatus, TaskScope,
+};
 use crate::store::TaskStore;
 
 /// Where [`FakeHost`] puts a worktree.
@@ -1196,7 +1198,7 @@ fn a_note_that_cannot_be_written_costs_none_before_it() {
     let launched = launch_with_host(&job, None, &mut adopting).expect("adopted");
     fs::write(dir.join("tsk.json"), "{").expect("break");
     let (_, saved) = save_recording(&board.store, &mut state, (), |_, ()| ());
-    unrecorded_save(&mut adopting, &launched, &saved.expect_err("broken"));
+    unrecorded_save(&mut adopting, 1, &launched, &saved.expect_err("broken"));
     drop(launched);
     fs::copy(&whole, dir.join("tsk.json")).expect("repair");
 
@@ -1535,6 +1537,44 @@ fn a_launch_notes_the_tabs_that_already_have_its_name() {
         note.expect("a note").tabs_before,
         Some(vec!["session:s/window:theirs".to_string()])
     );
+}
+
+/// A relaunch opens a pane that no record names yet: the note says which ones were there.
+#[test]
+fn a_relaunch_into_a_new_pane_notes_the_panes_that_already_have_its_name() {
+    for (session, reuse, noted) in [
+        ("session:s/block:old", Reuse::Replace as fn(_) -> _, true),
+        ("session:s/block:old", Reuse::Add, true),
+        ("session:s/window:w", Reuse::Replace, false),
+    ] {
+        let board = Board::new(1);
+        write(&board.dir, |state| {
+            let record = Dispatch {
+                session: session.into(),
+                host: AgentHost::Rex,
+                ..elsewhere()
+            };
+            state.record_dispatch(board.ids[0], record).expect("record");
+        });
+        let before = ["session:s/window:w", "session:s/block:old"].map(String::from);
+        let mut stopped = FakeHost {
+            named_tabs: before.to_vec(),
+            command_session: Some(Err("unused".into())),
+            reuse: Some(Ok(reuse("session:s/block:old".into()))),
+            on_session: Some(Box::new(|| panic!("killed"))),
+            ..host(&board)
+        };
+        let run = catch_unwind(AssertUnwindSafe(|| {
+            let mut state = board.store.load().expect("load");
+            let (id, profiles) = (board.ids[0], &board.profiles);
+            run_with_host(&mut state, id, profiles, true, HostKind::Rex, &mut stopped)
+        }));
+        assert!(run.is_err(), "the relaunch was to stop midway: {run:?}");
+        let (_claim, note) = LaunchClaim::take(&board.dir, board.ids[0]).expect("free");
+        let note = note.expect("a note");
+        assert_eq!(note.stage, LaunchStage::Launching);
+        assert_eq!(note.tabs_before, noted.then(|| before.to_vec()));
+    }
 }
 
 /// Cleanup only removes what a record names, so an interrupted launch is recorded for it. The

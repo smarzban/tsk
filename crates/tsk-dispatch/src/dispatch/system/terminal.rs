@@ -3,19 +3,26 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::agents::AgentPlacement;
+use crate::domain::{AgentHost, Dispatch, DomainState, HERDR_PENDING_PREFIX};
+use crate::store::{StoreError, TaskStore};
+
 use super::super::{
+    focus::{FocusError, PaneFocus},
+    herdr_pane::{self, Neighbour, Shared, Wanted},
     host::{self, worktree_path},
+    naming::task_of_branch,
     review::ReviewPane,
-    rex, CreatedWorktree, FoundAgent, OpenSessionError, PaneAgent, PaneAnchor, PromptError,
-    RenameError, Reuse, RootPaneError,
+    rex, CreatedWorktree, FoundAgent, HostKind, OpenSessionError, PaneAgent, PaneAnchor,
+    PromptError, RenameError, Reuse, RootPaneError, WorkspaceClosed,
 };
 use super::git::system_remove_git_worktree;
 use super::herdr::{
     created_worktree_from_value, herdr_agent_pane, herdr_agent_pane_labelled, herdr_close_pane,
-    herdr_json, herdr_label_pane_with, herdr_missing_builder_pane, herdr_only_review_panes,
-    herdr_pane_is_shell, herdr_pane_list, herdr_review_pane_entry, herdr_review_pane_state,
-    herdr_split_pane_id, pane_agent_outcome, pane_anchor_of, prompt_outcome, rename_outcome,
-    HERDR_CALL_TIMEOUT, HERDR_LABEL_TIMEOUT, HERDR_WORKTREE_TIMEOUT,
+    herdr_focus_agent, herdr_json, herdr_label_pane_with, herdr_missing_builder_pane,
+    herdr_only_side_panes, herdr_pane_agent, herdr_pane_anchor, herdr_pane_is_shell,
+    herdr_pane_list, herdr_review_pane_entry, herdr_review_pane_state, prompt_outcome,
+    rename_outcome, HERDR_CALL_TIMEOUT, HERDR_LABEL_TIMEOUT, HERDR_WORKTREE_TIMEOUT,
 };
 use super::SystemDispatchHost;
 
@@ -29,9 +36,7 @@ impl SystemDispatchHost {
     ) -> Result<CreatedWorktree, String> {
         let root = self.effective_worktree_root(project)?;
         if self.rex() {
-            let path = worktree_path(&root, project, branch)
-                .ok_or_else(|| format!("{} has no repository name", project.display()))?;
-            let created = rex::create_worktree(project, &path, branch, base)?;
+            let created = git_checkout(&root, project, branch, base)?;
             self.rex_pending.insert(
                 created.workspace_id.clone(),
                 (project.to_path_buf(), created.path.clone()),
@@ -55,6 +60,20 @@ impl SystemDispatchHost {
             HERDR_WORKTREE_TIMEOUT,
         )?;
         created_worktree_from_value(herdr_json(output)?)
+    }
+
+    pub(super) fn create_checkout_impl(
+        &mut self,
+        project: &Path,
+        branch: &str,
+        base: Option<&str>,
+    ) -> Result<CreatedWorktree, String> {
+        let root = self.effective_worktree_root(project)?;
+        let created = git_checkout(&root, project, branch, base)?;
+        Ok(CreatedWorktree {
+            workspace_id: herdr_pane::pending_id(&created.path),
+            ..created
+        })
     }
 
     pub(super) fn open_worktree_impl(
@@ -119,13 +138,104 @@ impl SystemDispatchHost {
         self.rex()
     }
 
+    pub(super) fn placement_impl(&self, wanted: AgentPlacement) -> AgentPlacement {
+        let beside = match self.kind {
+            _ if self.serving => false,
+            HostKind::Rex => self.rex_here.pane().is_some(),
+            // Herdr has no minimized pane.
+            HostKind::Herdr => wanted == AgentPlacement::Split && self.herdr_here.place().is_some(),
+            HostKind::Standalone => false,
+        };
+        match beside {
+            true => wanted,
+            false => AgentPlacement::Tab,
+        }
+    }
+
+    pub(super) fn open_agent_split_impl(
+        &mut self,
+        agent: &str,
+        worktree: &Path,
+    ) -> Result<(String, String), String> {
+        let mut last = self.lock_last_split();
+        let beside = last.as_deref().and_then(Option::as_deref);
+        let opened = herdr_pane::open(&self.herdr, &self.herdr_here, beside, agent, worktree)?;
+        if let Some(last) = last.as_deref_mut() {
+            *last = Some(opened.1.clone());
+        }
+        Ok(opened)
+    }
+
+    /// The pane that the last split of the batch opened. Hold it until the next one is open, which goes
+    /// beside that.
+    fn lock_last_split(&self) -> Option<std::sync::MutexGuard<'_, Option<String>>> {
+        let last = self.last_split.as_ref()?;
+        Some(last.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    }
+
+    pub(super) fn shares_workspace_impl(
+        &self,
+        record: &Dispatch,
+        number: u64,
+    ) -> Result<bool, String> {
+        if self.rex() {
+            return Ok(rex::names_pane(&record.session));
+        }
+        if herdr_pane::names_pane(&record.session) {
+            return Ok(true);
+        }
+        let shared = self.shared(&record.session, number, Path::new(&record.worktree))?;
+        herdr_pane::has_neighbours(&self.herdr, &record.session, &shared)
+    }
+
+    /// Task `number` on `worktree` in `workspace`, and the agents of other tasks that the board has on
+    /// record as panes there. Read as the store is now: a cleanup before this one may have ended some.
+    fn shared<'a>(
+        &self,
+        workspace: &str,
+        number: u64,
+        worktree: &'a Path,
+    ) -> Result<Shared<'a>, String> {
+        let board = match self.serving {
+            true => DomainState::default(),
+            false => match TaskStore::new(&self.state_dir).load() {
+                Ok(board) => board,
+                Err(StoreError::Missing { .. }) => DomainState::default(),
+                Err(error) => return Err(error.to_string()),
+            },
+        };
+        let others = board
+            .tasks()
+            .iter()
+            .filter(|task| task.number != Some(number));
+        let there = others.filter_map(|task| {
+            let record = task.dispatch.as_ref().filter(|record| {
+                !record.cleaned && record.env.is_none() && record.host == AgentHost::Herdr
+            })?;
+            let (space, pane) = herdr_pane::recorded(&record.session)?;
+            (space == workspace).then(|| Neighbour {
+                task: task
+                    .number
+                    .map_or("another task".into(), |number| format!("T{number}")),
+                pane: pane.to_string(),
+                worktree: PathBuf::from(&record.worktree),
+            })
+        });
+        Ok(Shared {
+            number,
+            worktree,
+            neighbours: there.collect(),
+        })
+    }
+
     pub(super) fn open_agent_session_impl(
         &mut self,
+        placement: AgentPlacement,
         near: Option<&str>,
         label: &str,
         worktree: &Path,
         command: &[String],
-    ) -> Result<(String, String), OpenSessionError> {
+    ) -> Result<(String, String, Option<String>), OpenSessionError> {
         if !self.rex() {
             return Err(OpenSessionError::Failed(
                 "this host cannot open an agent session".into(),
@@ -138,8 +248,25 @@ impl SystemDispatchHost {
             },
             false => self.rex_here.clone(),
         };
-        let session = rex::tab_session(&self.rex, near, &here)?;
-        let opened = rex::open_tab(&self.rex, &session, label, worktree, command)?;
+        let mut last = match placement {
+            AgentPlacement::Split => self.lock_last_split(),
+            AgentPlacement::Tab | AgentPlacement::Minimized => None,
+        };
+        let beside = last.as_deref().cloned().flatten();
+        let opened = rex::open_agent(
+            &self.rex,
+            placement,
+            near,
+            &here,
+            beside.as_deref(),
+            label,
+            worktree,
+            command,
+        )?;
+        if let Some(last) = last.as_deref_mut() {
+            *last = Some(rex::block_id(&opened.1).to_string());
+        }
+        drop(last);
         // Re-key the worktree to the session: a record save that fails after this undoes the
         // launch by the session id, and must still find the worktree to take back.
         let pending = self
@@ -170,22 +297,52 @@ impl SystemDispatchHost {
         &mut self,
         note: &super::super::LaunchNote,
     ) -> Result<Option<String>, String> {
-        if self.rex() && note.record.session.starts_with(rex::PENDING_PREFIX) {
-            return rex::opened_tab(
-                &self.rex,
-                &note.agent,
-                Path::new(&note.record.worktree),
-                note.tabs_before.as_deref().unwrap_or_default(),
-            );
+        if self.rex() {
+            return self.launched_in_rex(note);
         }
         // The launch learned its workspace. It may have been closed since, its agent with it.
         let session = &note.record.session;
-        let open = match self.rex() {
-            true => rex::agent_block(&self.rex, session, Some(&note.agent)).map(drop),
-            false => herdr_pane_list(&self.herdr, session).map(drop),
-        };
-        match open {
-            Ok(()) => Ok(Some(session.clone())),
+        if session.is_empty() || session.starts_with(HERDR_PENDING_PREFIX) {
+            let worktree = Path::new(&note.record.worktree);
+            return herdr_pane::find_unrecorded(
+                &self.herdr,
+                &self.herdr_here,
+                &note.agent,
+                worktree,
+            );
+        }
+        if herdr_pane::names_pane(session) {
+            let wanted = Wanted {
+                agent: Some(&note.agent),
+                worktree: Some(Path::new(&note.record.worktree)),
+                ..Wanted::default()
+            };
+            return match herdr_pane::find(&self.herdr, session, wanted) {
+                Ok((pane, _)) => Ok(Some(herdr_pane::record_id(session, &pane))),
+                Err(RootPaneError::WorkspaceGone(_)) => Ok(None),
+                Err(RootPaneError::Failed(reason)) => Err(reason),
+            };
+        }
+        match herdr_pane_list(&self.herdr, session) {
+            Ok(_) => Ok(Some(session.clone())),
+            Err(RootPaneError::WorkspaceGone(_)) => Ok(None),
+            Err(RootPaneError::Failed(reason)) => Err(reason),
+        }
+    }
+
+    fn launched_in_rex(&self, note: &super::super::LaunchNote) -> Result<Option<String>, String> {
+        let session = &note.record.session;
+        let worktree = Path::new(&note.record.worktree);
+        let before = note.tabs_before.as_deref().unwrap_or_default();
+        let opened =
+            |one_pane| rex::opened_place(&self.rex, &note.agent, worktree, before, one_pane);
+        if session.starts_with(rex::PENDING_PREFIX) {
+            return opened(note.shares_tab);
+        }
+        match rex::agent_block(&self.rex, session, Some(&note.agent), Some(worktree)) {
+            Ok(pane) => Ok(Some(rex::record_id(session, &pane))),
+            // A relaunch closes the recorded pane once the agent's new one is open.
+            Err(RootPaneError::WorkspaceGone(_)) if rex::names_pane(session) => opened(true),
             Err(RootPaneError::WorkspaceGone(_)) => Ok(None),
             Err(RootPaneError::Failed(reason)) => Err(reason),
         }
@@ -193,7 +350,7 @@ impl SystemDispatchHost {
 
     pub(super) fn tabs_named_impl(&mut self, agent: &str) -> Result<Vec<String>, String> {
         match self.rex() {
-            true => rex::labelled_tabs(&self.rex, agent),
+            true => rex::labelled_places(&self.rex, agent),
             false => Ok(Vec::new()),
         }
     }
@@ -201,15 +358,14 @@ impl SystemDispatchHost {
     pub(super) fn remove_host_worktree_impl(&mut self, workspace_id: &str) -> Result<(), String> {
         if self.rex() {
             // Only a launch this host started and could not record is taken back here; cleanup
-            // of a recorded Rex dispatch closes its tab and removes the worktree with git
-            // ([`clean_planned_with_host`]). The session closes first, so no agent is left
-            // running in the removed checkout.
+            // of a recorded Rex dispatch removes the worktree with git
+            // ([`clean_planned_with_host`]). Either has closed the agent's tab or pane by then
+            // ([`Self::close_task_workspace_impl`]).
             let (project, worktree) = self
                 .rex_pending
                 .get(workspace_id)
                 .cloned()
                 .ok_or_else(|| format!("{workspace_id} is not a launch this host took back"))?;
-            rex::close_workspace(&self.rex, workspace_id)?;
             system_remove_git_worktree(&project, &worktree, None)?;
             self.rex_pending.remove(workspace_id);
             return Ok(());
@@ -224,10 +380,9 @@ impl SystemDispatchHost {
 
     pub(super) fn root_pane_impl(&mut self, workspace_id: &str) -> Result<String, RootPaneError> {
         if self.rex() {
-            return rex::agent_block(&self.rex, workspace_id, None);
+            return rex::agent_block(&self.rex, workspace_id, None, None);
         }
-        let list = herdr_pane_list(&self.herdr, workspace_id)?;
-        herdr_agent_pane(&list, None).ok_or_else(|| herdr_missing_builder_pane(&list, workspace_id))
+        self.herdr_agent(workspace_id, Wanted::default())
     }
 
     pub(super) fn reusable_pane_impl(
@@ -239,7 +394,24 @@ impl SystemDispatchHost {
         if self.rex() {
             return rex::reusable_pane(&self.rex, workspace_id, Some(agent), worktree);
         }
-        self.agent_pane_impl(workspace_id, agent).map(Reuse::Type)
+        if herdr_pane::names_pane(workspace_id) {
+            let wanted = Wanted {
+                agent: Some(agent),
+                worktree: Some(worktree),
+                ..Wanted::default()
+            };
+            return self.herdr_agent(workspace_id, wanted).map(Reuse::Type);
+        }
+        let mut list = herdr_pane_list(&self.herdr, workspace_id)?;
+        let number = rex::agent_task(agent).and_then(|number| number.parse().ok());
+        let number = number.ok_or("the agent's name has no task number")?;
+        let shared = self.shared(workspace_id, number, worktree)?;
+        let neighbour = herdr_pane::drop_neighbours(&mut list, &shared);
+        match (herdr_agent_pane(&list, Some(agent)), neighbour) {
+            (Some(pane), _) => Ok(Reuse::Type(pane)),
+            (None, Some(neighbour)) => Ok(Reuse::Add(neighbour)),
+            (None, None) => Err(herdr_missing_builder_pane(&list, workspace_id, Some(agent))),
+        }
     }
 
     pub(super) fn replace_agent_pane_impl(
@@ -263,7 +435,8 @@ impl SystemDispatchHost {
         command: &[String],
     ) -> Result<String, String> {
         if !self.rex() {
-            return Err("this host cannot add an agent pane".into());
+            return herdr_pane::open_beside(&self.herdr, anchor, label, worktree)
+                .map(|(_, pane)| pane);
         }
         rex::add_block(&self.rex, anchor, label, worktree, command)
     }
@@ -274,35 +447,98 @@ impl SystemDispatchHost {
         agent: &str,
     ) -> Result<String, RootPaneError> {
         if self.rex() {
-            return rex::agent_block(&self.rex, workspace_id, Some(agent));
+            return rex::agent_block(&self.rex, workspace_id, Some(agent), None);
         }
-        let list = herdr_pane_list(&self.herdr, workspace_id)?;
-        herdr_agent_pane(&list, Some(agent))
-            .ok_or_else(|| herdr_missing_builder_pane(&list, workspace_id))
+        let wanted = Wanted {
+            agent: Some(agent),
+            ..Wanted::default()
+        };
+        self.herdr_agent(workspace_id, wanted)
+    }
+
+    /// The pane of the agent `wanted` in Herdr: one that shares its workspace, or the one a workspace
+    /// of its own is for.
+    fn herdr_agent(&self, session: &str, wanted: Wanted<'_>) -> Result<String, RootPaneError> {
+        if herdr_pane::names_pane(session) {
+            return herdr_pane::find(&self.herdr, session, wanted).map(|(pane, _)| pane);
+        }
+        let list = herdr_pane_list(&self.herdr, session)?;
+        herdr_agent_pane(&list, wanted.agent)
+            .ok_or_else(|| herdr_missing_builder_pane(&list, session, wanted.agent))
     }
 
     pub(super) fn find_agent_impl(
         &mut self,
-        workspace_id: &str,
+        record: &Dispatch,
         agent: Option<&str>,
     ) -> Result<FoundAgent, RootPaneError> {
+        let workspace_id = &record.session;
         if self.rex() {
-            return rex::find_agent(&self.rex, workspace_id, agent);
+            let worktree = Path::new(&record.worktree);
+            return rex::find_agent(&self.rex, workspace_id, agent, worktree);
+        }
+        if herdr_pane::names_pane(workspace_id) {
+            let wanted = Wanted {
+                agent,
+                number: task_of_branch(&record.branch),
+                worktree: Some(Path::new(&record.worktree)),
+            };
+            let (pane, label) = herdr_pane::find(&self.herdr, workspace_id, wanted)?;
+            let agent = self.pane_agent_impl(&pane).map_err(RootPaneError::Failed)?;
+            return Ok(FoundAgent { pane, label, agent });
         }
         // The pane list that finds the pane carries its label: no `pane get` for it later.
-        let list = herdr_pane_list(&self.herdr, workspace_id)?;
-        let Some((pane, label)) = herdr_agent_pane_labelled(&list, agent) else {
-            if herdr_only_review_panes(&list) {
+        let mut list = herdr_pane_list(&self.herdr, workspace_id)?;
+        let mut found = herdr_agent_pane_labelled(&list, agent);
+        let mut neighbour = None;
+        // A pane by its place alone may be another task's that lost its name. The store tells.
+        let is_named = |label: &Option<String>| label.as_deref().is_some_and(rex::is_agent_label);
+        let number = agent
+            .and_then(rex::agent_task)
+            .and_then(|task| task.parse().ok());
+        if let (Some(number), Some(_)) =
+            (number, found.as_ref().filter(|(_, label)| !is_named(label)))
+        {
+            let shared = self.shared(workspace_id, number, Path::new(&record.worktree))?;
+            neighbour = herdr_pane::drop_neighbours(&mut list, &shared);
+            found = herdr_agent_pane_labelled(&list, agent);
+        }
+        let Some((pane, label)) = found else {
+            if neighbour.is_some() || herdr_only_side_panes(&list, agent) {
                 return Ok(FoundAgent {
                     pane: String::new(),
                     label: None,
                     agent: PaneAgent::Absent,
                 });
             }
-            return Err(herdr_missing_builder_pane(&list, workspace_id));
+            return Err(herdr_missing_builder_pane(&list, workspace_id, agent));
         };
         let agent = self.pane_agent_impl(&pane).map_err(RootPaneError::Failed)?;
         Ok(FoundAgent { pane, label, agent })
+    }
+
+    pub(super) fn agent_to_focus_impl(
+        &mut self,
+        record: &Dispatch,
+        agent: &str,
+    ) -> Result<FoundAgent, FocusError> {
+        if self.rex() {
+            return rex::agent_to_focus(
+                &self.rex,
+                &record.session,
+                agent,
+                Path::new(&record.worktree),
+            );
+        }
+        Ok(self.find_agent_impl(record, Some(agent))?)
+    }
+
+    pub(super) fn focus_pane_impl(&mut self, pane_id: &str) -> Result<PaneFocus, String> {
+        if self.rex() {
+            return rex::focus_block(&self.rex, &self.rex_here, pane_id);
+        }
+        herdr_focus_agent(&self.herdr, pane_id)?;
+        Ok(PaneFocus::Shown)
     }
 
     pub(super) fn label_pane_impl(&mut self, pane_id: &str, label: &str) -> Result<(), String> {
@@ -314,13 +550,18 @@ impl SystemDispatchHost {
 
     pub(super) fn labelled_review_pane_impl(
         &mut self,
-        workspace_id: &str,
+        record: &Dispatch,
         label: &str,
     ) -> Result<Option<ReviewPane>, RootPaneError> {
+        let workspace_id = &record.session;
         if self.rex() {
-            return rex::review_block(&self.rex, workspace_id, label);
+            let worktree = Path::new(&record.worktree);
+            return rex::review_block(&self.rex, workspace_id, label, worktree);
         }
-        let list = herdr_pane_list(&self.herdr, workspace_id)?;
+        let mut list = herdr_pane_list(&self.herdr, herdr_pane::workspace_of(workspace_id))?;
+        if herdr_pane::names_pane(workspace_id) {
+            herdr_pane::keep_panes_in(&mut list, Path::new(&record.worktree));
+        }
         let Some((pane_id, has_agent, cwd)) = herdr_review_pane_entry(&list, label) else {
             return Ok(None);
         };
@@ -351,31 +592,22 @@ impl SystemDispatchHost {
                 command,
             );
         }
-        let list = herdr_pane_list(&self.herdr, workspace_id)?;
-        let (anchor, _) = herdr_agent_pane_labelled(&list, builder_agent).ok_or_else(|| {
-            RootPaneError::WorkspaceGone(format!(
-                "herdr workspace {workspace_id} has no builder pane"
-            ))
-        })?;
-        let output = crate::process::output(
-            Command::new(&self.herdr)
-                .args(["pane", "split", &anchor, "--direction", "right", "--cwd"])
-                .arg(cwd)
-                .arg("--no-focus"),
-            "herdr",
-            HERDR_CALL_TIMEOUT,
-        )
-        .map_err(RootPaneError::Failed)?;
-        let value = herdr_json(output).map_err(RootPaneError::Failed)?;
-        let pane_id = herdr_split_pane_id(&value).ok_or_else(|| {
-            RootPaneError::Failed("herdr pane split response is missing pane_id".into())
-        })?;
-        if let Err(error) = herdr_label_pane_with(&self.herdr, &pane_id, label, HERDR_LABEL_TIMEOUT)
-        {
-            let _ = herdr_close_pane(&self.herdr, &pane_id);
-            return Err(RootPaneError::Failed(error));
-        }
-        Ok(pane_id)
+        let anchor = if herdr_pane::names_pane(workspace_id) {
+            let wanted = Wanted {
+                agent: builder_agent,
+                worktree: Some(cwd),
+                ..Wanted::default()
+            };
+            herdr_pane::find(&self.herdr, workspace_id, wanted)?.0
+        } else {
+            let list = herdr_pane_list(&self.herdr, workspace_id)?;
+            herdr_agent_pane(&list, builder_agent).ok_or_else(|| {
+                RootPaneError::WorkspaceGone(format!(
+                    "herdr workspace {workspace_id} has no builder pane"
+                ))
+            })?
+        };
+        Ok(herdr_pane::open_beside(&self.herdr, &anchor, label, cwd)?.1)
     }
 
     pub(super) fn close_review_pane_impl(&mut self, pane_id: &str) -> Result<(), String> {
@@ -389,12 +621,7 @@ impl SystemDispatchHost {
         if self.rex() {
             return Ok(PaneAnchor::default());
         }
-        let output = crate::process::output(
-            Command::new(&self.herdr).args(["pane", "get", pane_id]),
-            "herdr",
-            HERDR_CALL_TIMEOUT,
-        )?;
-        herdr_json(output).map(|value| pane_anchor_of(&value))
+        herdr_pane_anchor(&self.herdr, pane_id)
     }
 
     pub(super) fn rename_agent_impl(
@@ -440,12 +667,7 @@ impl SystemDispatchHost {
         if self.rex() {
             return rex::pane_agent(&self.rex, pane_id);
         }
-        let output = crate::process::output(
-            Command::new(&self.herdr).args(["agent", "get", pane_id]),
-            "herdr",
-            HERDR_CALL_TIMEOUT,
-        )?;
-        pane_agent_outcome(output.status.success(), &output.stdout, &output.stderr)
+        herdr_pane_agent(&self.herdr, pane_id)
     }
 
     pub(super) fn prompt_named_impl(
@@ -495,24 +717,76 @@ impl SystemDispatchHost {
 
     pub(super) fn close_task_workspace_impl(
         &mut self,
-        workspace_id: &str,
+        record: &Dispatch,
         number: u64,
-    ) -> Result<(), String> {
+        closing: rex::Closing,
+    ) -> Result<WorkspaceClosed, String> {
+        let task = (number, Path::new(&record.worktree));
         if self.rex() {
-            return rex::close_task_workspace(&self.rex, workspace_id, number);
+            return rex::close_workspace(&self.rex, &self.rex_here, &record.session, task, closing);
         }
-        self.close_workspace_impl(workspace_id)
+        if herdr_pane::names_pane(&record.session) {
+            return herdr_pane::close(&self.herdr, &record.session, task, closing);
+        }
+        let shared = match closing {
+            rex::Closing::Dispatch => self.shared(&record.session, number, task.1)?,
+            // Nobody is on record in a workspace that was just made, and taking the launch back has to
+            // work while the store cannot be read.
+            rex::Closing::Launch => Shared {
+                number,
+                worktree: task.1,
+                neighbours: Vec::new(),
+            },
+        };
+        match herdr_pane::close_beside(
+            &self.herdr,
+            &self.herdr_here,
+            &record.session,
+            &shared,
+            closing,
+        )? {
+            Some(closed) => Ok(closed),
+            None => self.close_workspace_impl(&record.session),
+        }
     }
 
-    pub(super) fn close_workspace_impl(&mut self, workspace_id: &str) -> Result<(), String> {
-        if self.rex() {
-            return rex::close_workspace(&self.rex, workspace_id);
+    pub(super) fn close_left_reviewers_impl(
+        &mut self,
+        record: &Dispatch,
+        number: u64,
+    ) -> Result<Option<String>, String> {
+        if !self.rex() {
+            let task = (number, Path::new(&record.worktree));
+            return herdr_pane::close_reviewers(&self.herdr, &record.session, task).map(|()| None);
         }
+        match rex::names_pane(&record.session) {
+            true => rex::close_reviewers(&self.rex, number, Path::new(&record.worktree))
+                .map(|closed| closed.left),
+            false => Ok(None),
+        }
+    }
+
+    pub(super) fn close_workspace_impl(
+        &mut self,
+        workspace_id: &str,
+    ) -> Result<WorkspaceClosed, String> {
         let output = crate::process::output(
             Command::new(&self.herdr).args(["workspace", "close", workspace_id]),
             "herdr",
             HERDR_CALL_TIMEOUT,
         )?;
-        herdr_json(output).map(|_| ())
+        herdr_json(output).map(|_| WorkspaceClosed::whole())
     }
+}
+
+/// Make the worktree for `branch` with git, where dispatch puts one.
+fn git_checkout(
+    root: &Path,
+    project: &Path,
+    branch: &str,
+    base: Option<&str>,
+) -> Result<CreatedWorktree, String> {
+    let path = worktree_path(root, project, branch)
+        .ok_or_else(|| format!("{} has no repository name", project.display()))?;
+    rex::create_worktree(project, &path, branch, base)
 }

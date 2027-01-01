@@ -96,6 +96,8 @@ pub(crate) struct SessionEnv {
     pub(crate) actor: String,
     pub(crate) host_kind: HostKind,
     pub(crate) rex_here: dispatch::rex::RexHere,
+    /// The Herdr workspace and pane the board is in.
+    pub(crate) herdr_here: dispatch::HerdrHere,
     /// `TSK_NO_UPDATE_CHECK`: the session never polls the release check.
     pub(crate) update_opt_out: bool,
     /// Wakes the session's loop when work its hosts run off the event loop lands.
@@ -113,6 +115,7 @@ impl SessionEnv {
             actor: crate::domain::actor_from_env(),
             host_kind: HostKind::detect(),
             rex_here: HostKind::rex_here(),
+            herdr_here: HostKind::herdr_here(),
             update_opt_out: crate::update::opt_out(),
             waker: WorkerWaker::none(),
             // A unit test that forgets to pass its own opener launches nothing.
@@ -144,6 +147,7 @@ impl SessionEnv {
         SystemDispatchHost::in_state_dir(store.path())
             .on(self.host_kind)
             .in_rex(self.rex_here.clone())
+            .in_herdr(self.herdr_here.clone())
             .waking(self.waker.clone())
             // Its workers wait; the event loop never does.
             .routing(self.router.clone().at_once())

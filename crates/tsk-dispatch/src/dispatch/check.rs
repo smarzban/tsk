@@ -343,7 +343,8 @@ fn check_inner(
         if !again {
             return Err(DispatchError::AlreadyDispatched(existing.worktree.clone()));
         }
-        // A cleaned record left nothing open on its host, so any host may relaunch it.
+        // A cleaned record has no agent on its host, so any host may relaunch it. The agent's Rex tab
+        // may still be open for what else is in it.
         if !existing.cleaned && owned_elsewhere(existing, host_kind) {
             return Err(DispatchError::OtherHost(existing.host));
         }

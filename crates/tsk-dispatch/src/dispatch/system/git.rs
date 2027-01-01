@@ -283,7 +283,7 @@ pub(in crate::dispatch) fn system_inspect_cleanup(
         // Nothing to remove, but the workspace it ran in may still be open: cleanup closes it.
         return Ok(CleanupInspection {
             target_matches: true,
-            workspace_exists: host_kind.workspace_open_on(cli, &dispatch.session, &worktree_path),
+            workspace_exists: host_kind.workspace_open_on(cli, dispatch, &worktree_path),
             ..CleanupInspection::default()
         });
     }
@@ -334,12 +334,8 @@ pub(in crate::dispatch) fn system_inspect_cleanup(
         unreachable_remote,
         ..
     } = merge_verdict(project, dispatch, fetch_failure, probes)?;
-    let (workspace_exists, workspace_matches) = host_kind.worktree_workspace(
-        cli,
-        project,
-        (&dispatch.session, &dispatch.branch),
-        &worktree_path,
-    )?;
+    let (workspace_exists, workspace_matches) =
+        host_kind.worktree_workspace(cli, project, dispatch, &worktree_path)?;
     Ok(CleanupInspection {
         warning,
         unreachable_remote,

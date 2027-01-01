@@ -8,6 +8,8 @@ mod cleanup;
 mod elsewhere;
 mod error;
 pub mod exec;
+mod focus;
+mod herdr_pane;
 mod host;
 mod launch;
 mod launcher;
@@ -43,11 +45,12 @@ pub use claim::{
 };
 pub use cleanup::{
     clean_planned_with_host, clean_with_host, cleanup_plan, close_orphaned_workspace,
-    inspect_cleanup_cached_with_host, inspect_planned, join_warnings, run_cleanup_job,
-    run_cleanup_row, untouched_workspace, BranchCleanup, BranchDeletion, BranchRetentionReason,
-    CleanupError, CleanupInspection, CleanupJob, CleanupPlanRow, CleanupPreview, CleanupRefs,
-    CleanupResult, CleanupSlot, MergeCheck, MergeVerdict, RemovalBlock, RemovalState,
-    WorkspaceCleanup, WorktreeCleanup, MERGE_CHECK_TIMEOUT,
+    inspect_cleanup_cached_with_host, inspect_planned, inspect_still_missing, join_warnings,
+    run_cleanup_job, run_cleanup_row, untouched_workspace, BranchCleanup, BranchDeletion,
+    BranchRetentionReason, CleanupError, CleanupInspection, CleanupJob, CleanupPlanRow,
+    CleanupPreview, CleanupRefs, CleanupResult, CleanupSlot, MergeCheck, MergeVerdict,
+    RemovalBlock, RemovalState, WorkspaceCleanup, WorkspaceClosed, WorktreeCleanup,
+    MERGE_CHECK_TIMEOUT,
 };
 pub use elsewhere::{
     release_on_a_copy, save_releasing_elsewhere, NoDispatchHost, SavedElsewhere, LAUNCHES_ELSEWHERE,
@@ -57,6 +60,10 @@ pub use error::{
     NEEDS_GIT_PROJECT, NO_ASSIGNEE, NO_HOST, UNSUPPORTED_PLATFORM,
 };
 pub use exec::{EnvironmentExecutor, ExecServer, ExecutionRouter, LocalExecutor, RemoteExecutor};
+pub use focus::{
+    focus_agent_with_host, FocusError, FocusJob, FocusRequest, PaneFocus, FOCUS_ELSEWHERE,
+};
+pub use herdr_pane::HerdrHere;
 pub use host::HostKind;
 pub use launch::{
     commit_launch, launch_bulk_job, launch_with_host, run_with_host, run_with_host_base,

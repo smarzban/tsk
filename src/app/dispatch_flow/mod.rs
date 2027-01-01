@@ -1,6 +1,7 @@
 pub(super) mod approve;
 pub(super) mod bulk;
 pub(super) mod elsewhere;
+pub(super) mod focus;
 pub(super) mod replies;
 pub(super) mod review;
 pub(super) mod start;

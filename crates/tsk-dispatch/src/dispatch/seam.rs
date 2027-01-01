@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::agents::{DispatchSettings, MergeMethod, WorktreeSource};
+use crate::agents::{AgentPlacement, DispatchSettings, MergeMethod, WorktreeSource};
 use crate::domain::Dispatch;
 
 use uuid::Uuid;
@@ -18,12 +18,13 @@ use super::{
         CleanupInspection, CleanupJob, CleanupPlanRow, MergeCheck, RemovalBlock, RemovalState,
     },
     exec::ExecutionRouter,
+    focus::{focus_agent_with_host, FocusError, FocusJob, FocusRequest, PaneFocus},
     launch::launch_bulk_job,
     launcher::unwritten_launcher,
     pr,
     reply::{run_reply_job, ReplyJob},
     review::{launch_reviewer_with_host, ReviewLaunchJob, ReviewLaunchRequest, ReviewPane},
-    HostKind, MergeRow, PrLookup, PrLookupError, PrProbe, PullRequest,
+    HostKind, MergeRow, PrLookup, PrLookupError, PrProbe, PullRequest, WorkspaceClosed,
 };
 
 /// Which shell a host launches agents through and whose filesystem rules cleanup meets.
@@ -69,12 +70,12 @@ impl From<String> for RootPaneError {
     }
 }
 
-/// Why [`DispatchHost::open_agent_session`] has no tab to hand back.
+/// Why [`DispatchHost::open_agent_session`] has no tab or pane to hand back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenSessionError {
-    /// No tab opened, or the one that opened was closed again.
+    /// None opened, or the one that opened was closed again.
     Failed(String),
-    /// The host took the request but its answer names no tab: one may be open, running the
+    /// The host took the request but its answer names none: one may be open, running the
     /// agent in the worktree, so the checkout stays.
     Uncertain(String),
 }
@@ -212,14 +213,14 @@ pub trait DispatchHost {
         Err("checking a recorded dispatch is not supported".into())
     }
     /// The workspace an interrupted launch sent its agent to, `None` when it never opened one or
-    /// that one is closed.
+    /// that one is closed. For a launch that stopped before that, the pane it opened to send it to.
     /// Only a host that launches as a command learns the id after the launch: it looks for a tab
     /// with the agent's name that was not there before ([`Self::tabs_named`]).
     fn launched_session(&mut self, note: &LaunchNote) -> Result<Option<String>, String> {
         Ok(Some(note.record.session.clone()))
     }
-    /// The open tabs that carry `agent`'s name, on a host that launches as a command. Another
-    /// board's task can have the same number and profile.
+    /// The open tabs that carry `agent`'s name, and their panes of that name, on a host that
+    /// launches as a command. Another board's task can have the same number and profile.
     fn tabs_named(&mut self, _agent: &str) -> Result<Vec<String>, String> {
         Ok(Vec::new())
     }
@@ -449,7 +450,8 @@ pub trait DispatchHost {
         Err("this host cannot replace an agent pane".into())
     }
     /// Open a new pane running `command` in `worktree`, labelled `label`, beside `anchor` in its
-    /// session, after the agent's own pane was closed: the new pane id. Nothing is closed.
+    /// session, after the agent's own pane was closed: the new pane id. Nothing is closed. A host
+    /// that types the launch line opens a shell there, whatever `command` is.
     fn add_agent_pane(
         &mut self,
         _anchor: &str,
@@ -466,15 +468,16 @@ pub trait DispatchHost {
     fn agent_pane(&mut self, workspace_id: &str, _agent: &str) -> Result<String, RootPaneError> {
         self.root_pane(workspace_id)
     }
-    /// The pane of the agent `agent` names in `workspace_id` ([`Self::agent_pane`], or
+    /// The pane of the agent `agent` names in the workspace of `record` ([`Self::agent_pane`], or
     /// [`Self::root_pane`] without a name) and what runs there ([`Self::pane_agent`]). A host
     /// reuses the listing that found the pane where it can; a failed agent read is
     /// [`RootPaneError::Failed`].
     fn find_agent(
         &mut self,
-        workspace_id: &str,
+        record: &Dispatch,
         agent: Option<&str>,
     ) -> Result<FoundAgent, RootPaneError> {
+        let workspace_id = &record.session;
         let pane = match agent {
             Some(agent) => self.agent_pane(workspace_id, agent)?,
             None => self.root_pane(workspace_id)?,
@@ -492,11 +495,11 @@ pub trait DispatchHost {
     fn label_pane(&mut self, _pane_id: &str, _label: &str) -> Result<(), String> {
         Ok(())
     }
-    /// Look up an existing reviewer pane or block labelled `label` in `workspace_id`, and
+    /// Look up an existing reviewer pane or block labelled `label` for the dispatch `record`, and
     /// report whether it is busy, at a bare shell (with its cwd if known), or exited.
     fn labelled_review_pane(
         &mut self,
-        _workspace_id: &str,
+        _record: &Dispatch,
         _label: &str,
     ) -> Result<Option<ReviewPane>, RootPaneError> {
         Err(RootPaneError::Failed(
@@ -518,7 +521,7 @@ pub trait DispatchHost {
             "this host cannot open a reviewer pane".into(),
         ))
     }
-    /// Close only the reviewer pane or block `pane_id` (used to roll back a failed launch).
+    /// Close only the pane or block `pane_id`, a reviewer's or one that a failed launch added.
     fn close_review_pane(&mut self, _pane_id: &str) -> Result<(), String> {
         Err("this host cannot close a reviewer pane".into())
     }
@@ -540,16 +543,57 @@ pub trait DispatchHost {
     fn launches_as_command(&self) -> bool {
         false
     }
-    /// Open the tab that runs `command` in `worktree`, labelled `label`: `(workspace id,
-    /// pane id)`. `near` is the workspace a relaunch replaces, whose session the tab goes back
-    /// to while it is open. Only a host that [`Self::launches_as_command`] has one.
+    /// Where an agent opens whose settings say `wanted`: in a tab, unless this host runs in a pane
+    /// that it can open another one beside.
+    fn placement(&self, _wanted: AgentPlacement) -> AgentPlacement {
+        AgentPlacement::Tab
+    }
+    /// Make a worktree with git alone, for an agent that opens in a pane of a workspace it shares.
+    /// Its workspace id is provisional until [`Self::open_agent_split`].
+    fn create_checkout(
+        &mut self,
+        _project: &Path,
+        _branch: &str,
+        _base: Option<&str>,
+    ) -> Result<CreatedWorktree, String> {
+        Err("this host cannot open an agent in a split".into())
+    }
+    /// Open a shell in `worktree` beside the pane tsk runs in, named for `agent`, for the launch line:
+    /// `(workspace id, pane id)`. Only a host whose [`Self::placement`] answers a split, and that does
+    /// not [launch as a command](Self::launches_as_command), has one.
+    fn open_agent_split(
+        &mut self,
+        _agent: &str,
+        _worktree: &Path,
+    ) -> Result<(String, String), String> {
+        Err("this host cannot open an agent in a split".into())
+    }
+    /// The ids of all panes that are open now, for a launch to know which one it did not open. Only Herdr
+    /// has any to tell: it may answer with a workspace that was open already.
+    fn open_panes(&mut self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    /// [`Self::open_agent_split`] beside the pane `anchor`, in whatever workspace that is.
+    fn open_agent_beside(
+        &mut self,
+        _anchor: &str,
+        _agent: &str,
+        _worktree: &Path,
+    ) -> Result<(String, String), String> {
+        Err("this host cannot open an agent in a split".into())
+    }
+    /// Open the tab or pane that runs `command` in `worktree`, labelled `label`: `(workspace id,
+    /// pane id, note)`, with a note on what did not go as asked. `placement` is what
+    /// [`Self::placement`] gave. `near` is the workspace a relaunch replaces, whose session a tab
+    /// goes back to while it is open. Only a host that [`Self::launches_as_command`] has one.
     fn open_agent_session(
         &mut self,
+        _placement: AgentPlacement,
         _near: Option<&str>,
         _label: &str,
         _worktree: &Path,
         _command: &[String],
-    ) -> Result<(String, String), OpenSessionError> {
+    ) -> Result<(String, String, Option<String>), OpenSessionError> {
         Err(OpenSessionError::Failed(
             "this host cannot open an agent session".into(),
         ))
@@ -601,14 +645,39 @@ pub trait DispatchHost {
     /// The pause before cleanup checks a worktree again that files still in use blocked: a
     /// closed workspace's agent may take a moment to exit.
     fn wait_before_retry(&mut self) {}
+    /// Whether the workspace of task `number`'s dispatch, `record`, holds more than the task: its agent
+    /// opened as one pane of it, or another task's did since. It then stays open, so the host cannot
+    /// remove the worktree with it.
+    fn shares_workspace(&mut self, _record: &Dispatch, _number: u64) -> Result<bool, String> {
+        Ok(false)
+    }
+    /// Close the workspace of task `number`'s dispatch, `record`. Rex needs the task to
+    /// tell its agent from other work in a session a dispatch from before tabs opened.
+    fn close_task_workspace(
+        &mut self,
+        record: &Dispatch,
+        _number: u64,
+    ) -> Result<WorkspaceClosed, String> {
+        self.close_workspace(&record.session)
+    }
+    /// Close the reviewers of task `number` that outlived the pane its `record` names, before a
+    /// relaunch records another one that does not lead to them. Says which may be one and stay open.
+    fn close_left_reviewers(
+        &mut self,
+        _record: &Dispatch,
+        _number: u64,
+    ) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    /// Close what the launch of task `number` opened, to take the launch back. In Rex another task's
+    /// agent may have opened in the same tab since: that one stays. Fails when the launch's own may
+    /// still be open.
+    fn close_launched(&mut self, record: &Dispatch, _number: u64) -> Result<(), String> {
+        self.close_workspace(&record.session).map(|_| ())
+    }
     /// Close a Herdr workspace without touching its checkout (Windows cleanup closes before it
     /// checks and removes).
-    /// Close the workspace of task `number`'s dispatch, `workspace_id`. Rex needs the task to
-    /// tell its agent from other work in a session a dispatch from before tabs opened.
-    fn close_task_workspace(&mut self, workspace_id: &str, _number: u64) -> Result<(), String> {
-        self.close_workspace(workspace_id)
-    }
-    fn close_workspace(&mut self, _workspace_id: &str) -> Result<(), String> {
+    fn close_workspace(&mut self, _workspace_id: &str) -> Result<WorkspaceClosed, String> {
         Err("workspace close is not supported by this host".into())
     }
     /// Record that git's removal of the worktree in `workspace_id` is under way (`true`)
@@ -754,6 +823,25 @@ pub trait DispatchHost {
             batch.land(run_reply_job(job, self));
         }
         batch
+    }
+    /// [`Self::find_agent`] for going to the agent of `record`, where a pane that may be it under
+    /// another label is no failure of the host.
+    fn agent_to_focus(&mut self, record: &Dispatch, agent: &str) -> Result<FoundAgent, FocusError> {
+        Ok(self.find_agent(record, Some(agent))?)
+    }
+    /// Give `pane` the focus and bring it into view.
+    fn focus_pane(&mut self, _pane: &str) -> Result<PaneFocus, String> {
+        Err("this host focuses no pane".into())
+    }
+    /// Go to a task's agent off the event loop where the host can. The default lands it before
+    /// returning (test hosts).
+    fn begin_focus(&mut self, request: FocusRequest) -> FocusJob
+    where
+        Self: Sized,
+    {
+        let job = FocusJob::default();
+        job.finish(focus_agent_with_host(&request, self));
+        job
     }
     /// Launch a reviewer off the event loop where the host can. The default runs inline before
     /// returning so inline test hosts land synchronously.

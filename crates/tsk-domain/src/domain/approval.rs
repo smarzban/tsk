@@ -206,15 +206,16 @@ fn project_id(task: &Task) -> Option<&str> {
     }
 }
 
-/// The agent that the dispatch of `task` was launched with, whoever the task was given to since.
-fn dispatched_agent(task: &Task) -> &str {
-    let mut history = task.history.iter().rev();
-    let launched = history.find(|event| event.kind == TaskEventKind::Dispatched);
-    let agent = launched.and_then(|event| event.detail.as_ref()?.assignee.as_deref());
-    agent.unwrap_or_else(|| task.agent_assignee().unwrap_or_default())
-}
-
 impl Task {
+    /// The agent that the dispatch was launched with, whoever the task was given to since. Empty
+    /// when the task no longer tells.
+    pub fn dispatched_agent(&self) -> &str {
+        let mut history = self.history.iter().rev();
+        let launched = history.find(|event| event.kind == TaskEventKind::Dispatched);
+        let agent = launched.and_then(|event| event.detail.as_ref()?.assignee.as_deref());
+        agent.unwrap_or_else(|| self.agent_assignee().unwrap_or_default())
+    }
+
     /// Take the approval away. What the owner signs from here on is of a later generation.
     pub(super) fn end_approval(&mut self) {
         if self.approval.take().is_some() {
@@ -247,7 +248,7 @@ impl DomainState {
         let project_id = project_id(task).ok_or("a desk task has no repository")?;
         let profile_name = match action.brief() {
             Some(_) => task.agent_assignee().ok_or("the task has no agent")?,
-            None => dispatched_agent(task),
+            None => task.dispatched_agent(),
         };
         let runner = self.runner_of(task, &action);
         let runner_device_id = runner.ok_or("the task does not run on a paired machine")?;
@@ -313,7 +314,7 @@ impl DomainState {
         let brief = manifest.action.brief();
         let agent = match brief {
             Some(_) => task.agent_assignee().unwrap_or_default(),
-            None => dispatched_agent(task),
+            None => task.dispatched_agent(),
         };
         let holds = on_it
             && manifest.task_id == id

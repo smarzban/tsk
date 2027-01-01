@@ -221,6 +221,7 @@ The commands and the board work as they do on Home. Every machine sees each chan
 | Command | Why |
 | --- | --- |
 | `tsk dispatch`, `tsk clean` | Home starts agents and cleans up after them |
+| `tsk focus` | It goes to an agent on Home |
 | `--again`, `--clean`, `--merge`, and `--send` on `tsk status`, and `--send` on `tsk reply` | They reach an agent or a pull request |
 | `tsk backup`, `tsk restore`, `tsk trash`, `tsk list --deleted` | They work on Home's own files |
 
@@ -229,6 +230,7 @@ On the board:
 - Starting a task that would launch an agent refuses and says why. `tsk status T12 started` sets the status, launches nothing, and prints `no launch: …`.
 - A reply or a send-back is saved, and the status row says its agent is not told. Send it from Home.
 - `ctrl+d` marks a task done without the cleanup card.
+- `ctrl+g` goes to no agent. Use it on Home.
 - A file artifact opens only on the machine it is on.
 - A [base branch](/docs/dispatch/#base-branch) you type is checked by the [runner](/docs/dispatch/#on-another-machine) of the task's machine. When none is connected, it is checked at the launch.
 

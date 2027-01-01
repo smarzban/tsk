@@ -2,7 +2,7 @@
 //! the card inspected. The painter, the keys and the mouse all read the same option list, so
 //! a line on the card is exactly what its key does.
 
-use super::model::{CleanupPrompt, CleanupRow};
+use super::model::{agents_noun, CleanupPrompt, CleanupRow};
 use super::selector::{CardChoice, CardOption, OptionCard, OptionSelector};
 use crate::agents::MergeMethod;
 use crate::dispatch::pr::{self, MergeRefusal, PrLookupError, PrState};
@@ -322,7 +322,7 @@ fn possessive(names: &[String], one: &str, many: &str) -> String {
 }
 
 /// What the card calls the place an agent ran, one and many: a Herdr workspace is an `agent
-/// pane`, a Rex tab an `agent tab`.
+/// pane` like a Rex pane, and a Rex tab an `agent tab`.
 type PaneNoun = (&'static str, &'static str);
 const HERDR_PANE: PaneNoun = ("agent pane", "agent panes");
 const REX_PANE: PaneNoun = ("agent tab", "agent tabs");
@@ -382,19 +382,12 @@ struct Buckets {
 }
 
 impl CleanupPrompt {
-    /// What this card calls an agent's pane. A card holds records of the host it runs in
-    /// only, so the first record decides.
+    /// What this card calls an agent's pane.
     fn pane_noun(&self) -> PaneNoun {
-        let row_host = self
-            .rows
-            .iter()
-            .find_map(|row| row.inspected.as_ref().map(|record| record.host));
-        let missing_host = self
-            .bulk
-            .as_ref()
-            .and_then(|bulk| bulk.missing.first().map(|(_, _, record)| record.host));
-        match row_host.or(missing_host) {
-            Some(crate::domain::AgentHost::Rex) => REX_PANE,
+        let rows = self.rows.iter().filter_map(|row| row.inspected.as_ref());
+        let missing = self.bulk.iter().flat_map(|bulk| &bulk.missing);
+        match agents_noun(rows.chain(missing.map(|(_, _, record)| record))) {
+            "tab" | "session" => REX_PANE,
             _ => HERDR_PANE,
         }
     }

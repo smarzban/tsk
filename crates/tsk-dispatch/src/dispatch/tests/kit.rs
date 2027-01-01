@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use uuid::Uuid;
 
-use crate::agents::{AgentProfiles, MergeMethod};
+use crate::agents::{AgentPlacement, AgentProfiles, MergeMethod};
 #[cfg(unix)]
 use crate::domain::AgentHost;
 use crate::domain::{Dispatch, DomainState, ProvenanceOrigin, TaskScope};
@@ -242,11 +242,12 @@ impl DispatchHost for FakeHost {
 
     fn open_agent_session(
         &mut self,
+        _: AgentPlacement,
         _near: Option<&str>,
         label: &str,
         worktree: &Path,
         command: &[String],
-    ) -> Result<(String, String), OpenSessionError> {
+    ) -> Result<(String, String, Option<String>), OpenSessionError> {
         self.sessions
             .push((label.into(), worktree.to_path_buf(), command.to_vec()));
         if let Some(on_session) = &mut self.on_session {
@@ -255,6 +256,7 @@ impl DispatchHost for FakeHost {
         self.command_session
             .clone()
             .expect("a command-session host")
+            .map(|(session, pane)| (session, pane, None))
             .map_err(match self.session_uncertain {
                 true => OpenSessionError::Uncertain,
                 false => OpenSessionError::Failed,
@@ -280,6 +282,9 @@ impl DispatchHost for FakeHost {
         worktree: &Path,
         command: &[String],
     ) -> Result<(String, Option<String>), String> {
+        if let Some(on_session) = &mut self.on_session {
+            on_session();
+        }
         self.replaced.push((
             pane_id.into(),
             label.into(),
@@ -296,6 +301,9 @@ impl DispatchHost for FakeHost {
         worktree: &Path,
         command: &[String],
     ) -> Result<String, String> {
+        if let Some(on_session) = &mut self.on_session {
+            on_session();
+        }
         self.added.push((
             anchor.into(),
             label.into(),
@@ -496,19 +504,27 @@ impl DispatchHost for FakeHost {
         self.retry_waits += 1;
     }
 
-    fn close_task_workspace(&mut self, workspace_id: &str, number: u64) -> Result<(), String> {
-        self.closed_task_ids.push((workspace_id.into(), number));
-        self.close_workspace(workspace_id)
+    fn close_task_workspace(
+        &mut self,
+        record: &Dispatch,
+        number: u64,
+    ) -> Result<WorkspaceClosed, String> {
+        self.closed_task_ids.push((record.session.clone(), number));
+        self.close_workspace(&record.session)?;
+        Ok(WorkspaceClosed::whole())
     }
 
-    fn close_workspace(&mut self, workspace_id: &str) -> Result<(), String> {
+    fn close_workspace(
+        &mut self,
+        workspace_id: &str,
+    ) -> Result<crate::dispatch::WorkspaceClosed, String> {
         if let Some(error) = self.close_error.clone() {
             return Err(error);
         }
         self.events.push("close");
         self.closed += 1;
         self.closed_ids.push(workspace_id.into());
-        Ok(())
+        Ok(crate::dispatch::WorkspaceClosed::whole())
     }
 
     fn removal_blocker(&mut self, _: &Path, _: &Path) -> Result<Option<RemovalBlock>, String> {

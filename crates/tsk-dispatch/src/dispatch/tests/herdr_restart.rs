@@ -365,7 +365,7 @@ mod herdr_restart_tests {
 
         let empty = serde_json::json!({"result": {"panes": []}});
         assert_eq!(
-            herdr_missing_builder_pane(&empty, "w1"),
+            herdr_missing_builder_pane(&empty, "w1", None),
             RootPaneError::Failed("herdr workspace w1 has no root pane".into())
         );
 
@@ -374,7 +374,7 @@ mod herdr_restart_tests {
             {"pane_id": "w1:p3", "label": "review-t12"},
         ]}});
         assert_eq!(
-            herdr_missing_builder_pane(&only_reviewer, "w1"),
+            herdr_missing_builder_pane(&only_reviewer, "w1", None),
             RootPaneError::Failed(
                 "herdr workspace w1 has only a reviewer pane left; close it to relaunch".into()
             )

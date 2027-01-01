@@ -35,6 +35,7 @@ tsk list
 | [`tsk dispatch`](#dispatch) | Launch a task's assigned agent in its own worktree |
 | [`tsk approve`](#approve) | Sign what an agent on another machine may do |
 | [`tsk clean`](#clean) | Remove a dispatched task's worktree and merged branch |
+| [`tsk focus`](#focus) | Go to the pane a task's agent runs in |
 | [`tsk archive`](#archive) / [`unarchive`](#unarchive) | Hide a task, or put it back |
 | [`tsk project`](#project) | Archive, unarchive, or title a project, or say which directory is one |
 | [`tsk serve`](#serve) | Serve the board to the devices you paired with it |
@@ -52,7 +53,7 @@ tsk list
 - `tsk --help` lists the commands. `tsk help <command>` and `tsk <command> --help` print the same reference for one command: usage, flags, examples, refusals, and exit codes. Help wraps at 80 columns.
 - `-h` is the same as `--help`, for `tsk` and every command.
 - An unknown flag prints a `hint:` line above the usage, such as `hint: use -n or --notes for the notes` or `hint: did you mean --thread?`.
-- `add`, `status`, `edit`, `steps`, `checks`, `artifacts`, `reply`, `dispatch`, `clean`, `archive`, and `unarchive` take `--json` for a [receipt](#receipts) of the change.
+- `add`, `status`, `edit`, `steps`, `checks`, `artifacts`, `reply`, `dispatch`, `clean`, `focus`, `archive`, and `unarchive` take `--json` for a [receipt](#receipts) of the change.
 - On a [paired device](/docs/environments/#work-on-a-device), commands about tasks work on Home's board. The ones that belong to Home refuse with `home-only`.
 - `tsk --version` (or `-V`) prints `tsk <version>`. It takes no command.
 - Every command that reads or writes tasks or pairs machines takes `--state-dir <dir>` to use another [state directory](/docs/storage/#location). `setup`, `update`, and `guide` do not.
@@ -404,7 +405,7 @@ A task waits while any `after` entry has `done: false`.
 | `notes` | Notes, or `null` |
 | `steps` | Each step's `id`, `done`, `short_id` (for [`tsk steps`](#steps)), and `text` |
 | `artifacts` | Each artifact's `target`, `label` (or `null`), `by`, `round` (the review round it came with, `0` for none), and `at` |
-| `dispatch` | Present once dispatched: `argv`, `worktree`, `branch`, `host` (`herdr` or `rex`), `session` (Herdr workspace, or Rex `<session>/<window>` where the tab opened), `at`, and `cleaned: true` once cleaned. Includes `base`, `base_ref`, `base_commit`, `base_remote` when set, `herdr_workspace_id` on Herdr, and `env`, the id of the other machine it ran on |
+| `dispatch` | Present once dispatched: `argv`, `worktree`, `branch`, `host` (`herdr` or `rex`), `session` (Herdr workspace, or Rex `<session>/<window>` where the tab opened; for a [pane](/docs/dispatch/#tab-or-pane), Herdr `<workspace>/<pane>` or Rex `<session>/<block>`), `at`, and `cleaned: true` once cleaned. Includes `base`, `base_ref`, `base_commit`, `base_remote` when set, `herdr_workspace_id` (the workspace alone) on Herdr, and `env`, the id of the other machine it ran on |
 | `past_blocks`, `past_reviews` | Closed blocks and rounds, oldest first. Each adds `closed_at` and `closed_by`. Absent when empty |
 | `activity` | Every event on the task, newest first, below |
 
@@ -830,7 +831,7 @@ tsk reply T12 "Use postgres" --send
 
 ## dispatch
 
-Launches an assigned task's agent in its own Git worktree and a Herdr workspace or Rex tab, then sets the task `started`. [Dispatch](/docs/dispatch/#dispatch) explains names, prompts, and what the agent gets.
+Launches an assigned task's agent in its own Git worktree and a Herdr workspace, Rex tab, or [pane](/docs/dispatch/#tab-or-pane), then sets the task `started`. [Dispatch](/docs/dispatch/#dispatch) explains names, prompts, and what the agent gets.
 
 ```text
 tsk dispatch <task> [--again] [--base <branch>] [--json] [--compact] [--state-dir <dir>]
@@ -852,7 +853,7 @@ tsk dispatch <task> --show-prompt [--base <branch>] [--state-dir <dir>]
 - A task dispatched in the other host (Herdr or Rex) refuses `--again` with `other-host` until its dispatch is cleaned. Relaunch it from that host.
 - Output is `dispatched T12 to @claude in <worktree>`.
 - A refusal changes nothing. A launch that fails removes what it created ([Dispatch](/docs/dispatch/#dispatch)).
-- Exit 3 after a launch means its record was not saved. tsk takes the launch back and prints `launch undone` or names what stayed. If it says `the agent may still run`, look for it in Herdr (`herdr agent get t12-claude`) or in the Rex tab `t12-claude`. The next `tsk dispatch T12` records that agent instead of starting a second one. The same holds for `tsk status T12 started`.
+- Exit 3 after a launch means its record was not saved. tsk takes the launch back and prints `launch undone` or names what stayed. If it says `the agent may still run`, look for it in Herdr (`herdr agent get t12-claude`) or in the Rex tab or pane `t12-claude`. The next `tsk dispatch T12` records that agent instead of starting a second one. The same holds for `tsk status T12 started`.
 - On Windows dispatch is a preview ([Windows](/docs/dispatch/#windows-preview)).
 
 **Refusals:** codes and exits in the [exit contract](#exit-contract).
@@ -930,7 +931,7 @@ Output is `approved T12 for devbox: launch, once, as it is now`, or `T12 is not 
 
 ## clean
 
-Removes a dispatched task's worktree, and inside Herdr or Rex its workspace or tab, without changing its status. To finish and clean in one step, use `tsk status T12 done --clean`.
+Removes a dispatched task's worktree, and inside Herdr or Rex its workspace, tab, or pane, without changing its status. To finish and clean in one step, use `tsk status T12 done --clean`.
 
 ```text
 tsk clean <task> [--merge] [--json] [--compact] [--state-dir <dir>]
@@ -958,7 +959,7 @@ Output is one line: `cleaned T12: worktree <path> (removed), branch <name> (kept
 | `number`, `title` | The task |
 | `worktree` | `path`, and `outcome`: `removed` or `missing` |
 | `branch` | `name`, `outcome` (`removed` or `kept`), and `reason` for a kept branch |
-| `workspace` | The dispatch's Herdr workspace or Rex tab: `id`, and `outcome`: `removed`, `kept`, or `missing` |
+| `workspace` | The dispatch's Herdr workspace, or Rex tab or pane: `id`, and `outcome`: `removed`, `kept`, or `missing` |
 | `warning` | A failed fetch, or a workspace the host would not close; `null` otherwise |
 | `merge` | With `--merge`: `pr`, `url`, `method`, and `remote_branch` (`kept`, `deleted`, or `null`) |
 | `status` | With `--merge`: `done` |
@@ -969,6 +970,29 @@ When a step after the merge fails, `--merge --json` prints `number`, `merge`, `s
 
 ```sh
 tsk clean T12 --json
+```
+
+## focus
+
+Goes to the pane a dispatched task's agent runs in, as [`ctrl+g`](/docs/task-page/#go-to-the-agent) does on the board. Run it in the host the agent runs in, Herdr or Rex.
+
+```text
+tsk focus <task> [--json] [--state-dir <dir>]
+```
+
+- Output is `went to T12's agent`. Nothing on the task changes.
+- `--json` prints `number` and `focus`:
+
+| `focus` | Meaning |
+| --- | --- |
+| `shown` | The agent's pane is in view and has the focus |
+| `other-session` | It has the focus in another Rex session. Switch to that session |
+| `unknown` | It has the focus, and Rex did not say which session you are in |
+
+**Refusals:** codes and exits in the [exit contract](#exit-contract).
+
+```sh
+tsk focus T12
 ```
 
 ## archive
@@ -1493,7 +1517,7 @@ tsk guide worker
 | `reply` | `number`, `kind` (`block` or `review`), `by`; with `--send`, `sent` and `send_note` |
 | `dispatch` | `number`, `status`, `assignee`, `host`, `session`, `worktree`, `branch`, `base` |
 | `archive`, `unarchive` | `number`, `archived` |
-| `add`, `clean` | Their `--json` output, above |
+| `add`, `clean`, `focus` | Their `--json` output, above |
 
 ```sh
 tsk status T12 ready --json
@@ -1531,6 +1555,7 @@ A refusal prints `tsk <command>: <code>: <message>` on stderr, such as `tsk stat
 | `reply` | `unknown-task`, `soft-deleted-task`, `not-blocked`, `empty-reply`, `text-too-long` |
 | `dispatch` | `unknown-task`, `soft-deleted-task`, `done-task`, `archived-task`, `no-assignee`, `assignee-not-agent`, `unknown-agent`, `agent-config`, `already-dispatched`, `other-host`, `no-host`, `other-environment`, `ambiguous-environment`, `needs-git-project`, `unknown-base`, `no-default-base`, `host-failed`, `unsafe-state-dir`; on Windows `unsupported-platform`; for another machine the codes [below](#codes-about-other-machines) |
 | `clean` | `unknown-task`, `not-dispatched`, `already-cleaned`, `dirty-worktree`, `worktree-mismatch`, `other-host`, `host-failed`, `removal-timed-out`, `partly-removed`. Windows: `files-in-use`, `path-too-long`. With `--merge`: `gh-unavailable`, `no-pr`, `pr-not-open`, `pr-base-mismatch`, `merge-failed`, `merge-config` |
+| `focus` | `unknown-task`, `soft-deleted-task`, `not-dispatched`, `already-cleaned`, `other-machine`, `other-host`, `no-host`, `agent-gone`, `agent-unconfirmed`, `host-failed` |
 | `archive`, `unarchive` | `unknown-task`, `soft-deleted-task` |
 | `project title` | `unknown-project`, `title-taken`, `invalid-title` |
 | `project link`, `project add` | [On this machine](#on-this-machine) |

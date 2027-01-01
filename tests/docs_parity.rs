@@ -348,7 +348,8 @@ fn board_md_palette_table_matches_the_palette_catalog() {
             "A task is selected" | "An assigned task without a dispatch record is selected" => {
                 &with_selection
             }
-            "A task with a dispatch record is selected" => &with_dispatch,
+            "A task with a dispatch record is selected"
+            | "A dispatched task is selected, until its dispatch is cleaned up" => &with_dispatch,
             "A task with an open block or review is selected or marked" => &with_block,
             "Two or more tasks are marked" => &with_marks,
             "A task is selected and other machines have joined" => &on_joined_board,
@@ -379,6 +380,7 @@ fn board_md_palette_table_matches_the_palette_catalog() {
             "A task is selected"
             | "An assigned task without a dispatch record is selected"
             | "A task with a dispatch record is selected"
+            | "A dispatched task is selected, until its dispatch is cleaned up"
             | "Two or more tasks are marked" => assert!(
                 !always.contains(label),
                 "{label:?} is documented as selection-only but the empty board offers it"
@@ -476,7 +478,8 @@ fn board_md_palette_table_matches_the_palette_catalog() {
                     "Always",
                     "A task list has focus",
                     "A task is selected",
-                    "A task with a dispatch record is selected"
+                    "A task with a dispatch record is selected",
+                    "A dispatched task is selected, until its dispatch is cleaned up"
                 ]
             ),
             "a dispatched board offers {label:?} but board.md's table does not list it"
@@ -602,6 +605,8 @@ fn expected_intent(action: &str) -> Option<BoardIntent> {
         BoardIntent::File
     } else if action.starts_with("quit") {
         BoardIntent::Quit
+    } else if action.starts_with("[go to the agent]") {
+        BoardIntent::FocusAgent
     } else {
         return None;
     })

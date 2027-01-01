@@ -286,6 +286,7 @@ fn what_only_home_can_do_is_refused_by_name() {
     for args in [
         &["dispatch", "T1"][..],
         &["clean", "T1"],
+        &["focus", "T1"],
         &["trash", "list"],
         // Not an empty list: Home has some, and does not tell.
         &["list", "--deleted"],

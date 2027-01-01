@@ -98,7 +98,7 @@ fn embedded_coordinator_skill_shares_the_version_and_pins_its_hash() {
     assert!(COORDINATOR_MD.contains("\nname: tsk-coordinator\n"));
     assert_eq!(
         fnv1a(COORDINATOR_MD),
-        0x0a83_07a6_a0a5_12ea,
+        0x94d7_0ddc_d16d_17f1,
         "skills/tsk-coordinator/SKILL.md changed: refresh this hash pin, and bump both skills' `version:` only if this is the first skill edit since the last release"
     );
 }

@@ -264,6 +264,22 @@ impl DispatchNames {
     }
 }
 
+/// The low 24 bits of the FNV-1a hash of `input`, in six hex digits.
+pub(super) fn short_hash_hex(input: &str) -> String {
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in input.bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    format!("{:06x}", hash & 0x00ff_ffff)
+}
+
+/// The number of the task that a dispatch named `branch` for.
+pub(super) fn task_of_branch(branch: &str) -> Option<u64> {
+    let number = branch.strip_prefix("tsk/t")?.split('-').next()?;
+    number.parse().ok()
+}
+
 /// Label for a dispatch whose branch already exists (a cleaned record recreated by `--again`).
 pub fn workspace_label(number: u64, title: &str) -> String {
     DispatchNames::new(number, title).label

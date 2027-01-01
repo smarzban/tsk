@@ -15,7 +15,7 @@ use super::super::{
     launch::LaunchUndo, pr::mergeable, pr::PrProbeResult, system::REMOVAL_TIMEOUT, CleanupError,
     CleanupPlanRow, CleanupPreview, CleanupRefs, CleanupResult, Delivery, DispatchError,
     FoundAgent, Launched, LeftBehind, MergeError, MergeOutcome, MergeRow, PrLookupError,
-    RootPaneError, HERDR_WORKTREE_TIMEOUT,
+    RootPaneError, WorkspaceCleanup, WorkspaceClosed, HERDR_WORKTREE_TIMEOUT,
 };
 use super::link::{json, CallFailure, LinkError, Linked};
 use super::there::LaunchAck;
@@ -312,18 +312,18 @@ impl EnvironmentExecutor for RemoteExecutor {
     }
 
     /// A cleanup there, which finds that the worktree is gone and closes what it left open.
-    fn close_workspace(&mut self, record: &Dispatch, _number: u64) -> Result<(), String> {
+    fn close_workspace(
+        &mut self,
+        record: &Dispatch,
+        _number: u64,
+    ) -> Result<WorkspaceClosed, String> {
         let action = ApprovedAction::Clean {
             dispatch: dispatch_of(record)?,
         };
         let cleaned: Result<CleanupResult, CleanupError> = self
             .ask_done(wire::CLEAN, action, CLEAN)
             .map_err(|error| error.to_string())?;
-        let cleaned = cleaned.map_err(|error| error.to_string())?;
-        match cleaned.workspace_warning {
-            Some(warning) => Err(warning),
-            None => Ok(()),
-        }
+        closed_there(cleaned.map_err(|error| error.to_string())?)
     }
 
     fn probe_pr(&mut self, _project: &Path, record: &Dispatch) -> PrProbeResult {
@@ -370,5 +370,61 @@ fn named(project: &Path, base: Option<&str>) -> wire::ProjectRequest {
     wire::ProjectRequest {
         project: project.to_string_lossy().into_owned(),
         base: base.map(str::to_string),
+    }
+}
+
+/// What a cleanup there closed, for a dispatch whose worktree is gone. A tab that was closed before
+/// is [`WorkspaceCleanup::Missing`], as on this machine: nothing was closed now.
+fn closed_there(cleaned: CleanupResult) -> Result<WorkspaceClosed, String> {
+    match (cleaned.workspace, cleaned.workspace_warning) {
+        (WorkspaceCleanup::Kept, Some(warning)) => Err(warning),
+        (workspace, left) => Ok(WorkspaceClosed {
+            closed: workspace != WorkspaceCleanup::Missing,
+            left,
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::{BranchCleanup, WorktreeCleanup};
+    use super::*;
+
+    #[test]
+    fn a_cleanup_there_says_what_it_closed_and_what_it_left_open() {
+        let cleaned = |workspace, workspace_warning: Option<&str>, warning: Option<&str>| {
+            closed_there(CleanupResult {
+                warning: warning.map(str::to_string),
+                workspace_warning: workspace_warning.map(str::to_string),
+                branch_reason: None,
+                remote: None,
+                number: 1,
+                title: String::new(),
+                worktree_path: String::new(),
+                branch_name: String::new(),
+                base: None,
+                workspace_id: String::new(),
+                worktree: WorktreeCleanup::Missing,
+                branch: BranchCleanup::Kept,
+                workspace,
+            })
+        };
+        let closed = |closed, left: Option<&str>| {
+            Ok(WorkspaceClosed {
+                closed,
+                left: left.map(str::to_string),
+            })
+        };
+        use WorkspaceCleanup::{Kept, Missing, Removed};
+        assert_eq!(cleaned(Removed, None, None), closed(true, None));
+        assert_eq!(cleaned(Missing, None, None), closed(false, None));
+        // A fetch that failed says nothing about what is open.
+        for fetch in [None, Some("fetch timed out")] {
+            let left = Some("left r1");
+            assert_eq!(cleaned(Removed, left, fetch), closed(true, left));
+            assert_eq!(cleaned(Missing, left, fetch), closed(false, left));
+            assert_eq!(cleaned(Removed, None, fetch), closed(true, None));
+            assert_eq!(cleaned(Kept, Some("busy"), fetch), Err("busy".into()));
+        }
     }
 }

@@ -12,13 +12,14 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::agents::MergeMethod;
+use crate::agents::{AgentPlacement, MergeMethod};
 use crate::domain::Dispatch;
 
 use super::{
     BranchDeletion, CleanupInspection, CreatedWorktree, DispatchHost, FoundAgent, HostKind,
     HostPlatform, MergeCheck, OpenSessionError, PaneAgent, PaneAnchor, PrLookup, PromptError,
     PullRequest, RemovalBlock, RemovalState, RenameError, Reuse, ReviewPane, RootPaneError,
+    WorkspaceClosed,
 };
 
 macro_rules! capability_view_trait_items {
@@ -159,15 +160,30 @@ capability_view! {
         _label: &str,
     ) -> Result<CreatedWorktree, String>;
     fn remove_host_worktree(&mut self, _workspace_id: &str) -> Result<(), String>;
-    fn close_workspace(&mut self, _workspace_id: &str) -> Result<(), String>;
-    fn close_task_workspace(&mut self, workspace_id: &str, _number: u64) -> Result<(), String>;
+    fn close_workspace(&mut self, _workspace_id: &str) -> Result<WorkspaceClosed, String>;
+    fn shares_workspace(&mut self, _record: &Dispatch, _number: u64) -> Result<bool, String>;
+    fn close_task_workspace(&mut self, record: &Dispatch, _number: u64) -> Result<WorkspaceClosed, String>;
+    fn close_left_reviewers(&mut self, _record: &Dispatch, _number: u64) -> Result<Option<String>, String>;
+    fn placement(&self, _wanted: AgentPlacement) -> AgentPlacement;
+    fn create_checkout(
+        &mut self,
+        _project: &Path,
+        _branch: &str,
+        _base: Option<&str>,
+    ) -> Result<CreatedWorktree, String>;
+    fn open_agent_split(
+        &mut self,
+        _agent: &str,
+        _worktree: &Path,
+    ) -> Result<(String, String), String>;
     fn open_agent_session(
         &mut self,
+        _placement: AgentPlacement,
         _near: Option<&str>,
         _label: &str,
         _worktree: &Path,
         _command: &[String],
-    ) -> Result<(String, String), OpenSessionError>;
+    ) -> Result<(String, String, Option<String>), OpenSessionError>;
     fn launches_as_command(&self) -> bool;
     fn root_pane(&mut self, workspace_id: &str) -> Result<String, RootPaneError>;
     fn reusable_pane(
@@ -193,13 +209,13 @@ capability_view! {
     fn agent_pane(&mut self, workspace_id: &str, _agent: &str) -> Result<String, RootPaneError>;
     fn find_agent(
         &mut self,
-        workspace_id: &str,
+        record: &Dispatch,
         agent: Option<&str>,
     ) -> Result<FoundAgent, RootPaneError>;
     fn label_pane(&mut self, _pane_id: &str, _label: &str) -> Result<(), String>;
     fn labelled_review_pane(
         &mut self,
-        _workspace_id: &str,
+        _record: &Dispatch,
         _label: &str,
     ) -> Result<Option<ReviewPane>, RootPaneError>;
     fn open_review_pane_beside(

@@ -1,7 +1,7 @@
 //! What a board on another machine than its store leaves out. Launches, cleanups, merges and
 //! replies to agents happen on the board's own machine only, whoever asks.
 
-use crate::dispatch::LAUNCHES_ELSEWHERE;
+use crate::dispatch::{FOCUS_ELSEWHERE, LAUNCHES_ELSEWHERE};
 use crate::domain::DomainState;
 use crate::ui::input::BoardIntent;
 
@@ -16,6 +16,7 @@ pub(in crate::app) const REPLIES_ELSEWHERE: &str =
 pub(in crate::app) fn refusal(intent: &BoardIntent) -> Option<&'static str> {
     match intent {
         BoardIntent::DispatchAgain | BoardIntent::LaunchReviewer => Some(LAUNCHES_ELSEWHERE),
+        BoardIntent::FocusAgent => Some(FOCUS_ELSEWHERE),
         // Their cards never open here.
         BoardIntent::ConfirmCleanup
         | BoardIntent::KeepCleanup

@@ -125,9 +125,7 @@ pub fn confirm_cleanup_with_host(
                 .and_then(|task| task.dispatch.as_ref())
                 .is_some_and(|record| record == inspected);
             let still_missing = if same_dispatch {
-                dispatch::inspect_cleanup_cached_with_host(domain, *id, host_kind, host)
-                    .ok()
-                    .filter(|preview| !preview.inspection.worktree_exists)
+                dispatch::inspect_still_missing(domain, *id, host_kind, host)
             } else {
                 None
             };
