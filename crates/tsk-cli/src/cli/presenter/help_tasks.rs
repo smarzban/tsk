@@ -247,7 +247,7 @@ pub fn dispatch_help() -> CliOutput {
                     ),
                     (
                         "checkout",
-                        "in [agent.<name>], [project.\"<path>\"], or [dispatch], first one set wins; worktree (default): one each; branch: a branch in the project folder, one task at a time",
+                        "on the task (tsk edit --checkout), then in [agent.<name>], [project.\"<path>\"], or [dispatch], first one set wins; worktree (default): one each; branch: a branch in the project folder, one task at a time",
                     ),
                 ],
             ),
@@ -490,13 +490,13 @@ pub fn reply_help() -> CliOutput {
 pub fn edit_help() -> CliOutput {
     help(HelpDoc {
         usage: lines(EDIT_USAGE),
-        purpose: "Change a task's title, notes, assignee, thread, dispatch base, environment, due date, the tasks it runs after, or who its open block or review waits on. Scope stays as it is.".into(),
+        purpose: "Change a task's title, notes, assignee, thread, dispatch base, checkout, environment, due date, the tasks it runs after, or who its open block or review waits on. Scope stays as it is.".into(),
         groups: vec![
             group(
                 "Arguments",
                 &[(
                     "<task>...",
-                    "a task number, L- name or UUID; several take --assignee, --unassign, --base, --clear-base, --env, --clear-env, --after, --clear-after, and --on, as one set",
+                    "a task number, L- name or UUID; several take --assignee, --unassign, --base, --clear-base, --checkout, --clear-checkout, --env, --clear-env, --after, --clear-after, and --on, as one set",
                 )],
             ),
             group(
@@ -526,6 +526,11 @@ pub fn edit_help() -> CliOutput {
                         "--clear-base",
                         "dispatch from the project's default branch",
                     ),
+                    (
+                        "--checkout worktree|branch",
+                        "where its agent works: a worktree of its own, or a branch in the project folder",
+                    ),
+                    ("--clear-checkout", "leave that to config.toml"),
                     ("--env <name>", "run on this joined machine, by its name on the board"),
                     ("--clear-env", "run where the project does"),
                     (

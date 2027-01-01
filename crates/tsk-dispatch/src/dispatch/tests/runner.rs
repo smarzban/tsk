@@ -2890,3 +2890,27 @@ fn a_runner_makes_a_worktree_whatever_its_checkout_says() {
     let again = rig.dispatch(&mut rig.board(), true).expect("again");
     in_worktree(&again.record);
 }
+
+/// A task that asks for the project folder is refused before anything is asked of the runner.
+#[test]
+fn a_task_for_the_project_folder_goes_to_no_runner() {
+    use crate::domain::CheckoutMode;
+    let rig = Rig::new("checkout-of-a-task");
+    let set = |checkout| {
+        rig.change(|state| {
+            let set = state.set_checkout_batch(&[rig.task], checkout);
+            assert_eq!(set, Ok(true));
+        });
+    };
+    set(Some(CheckoutMode::Branch));
+    let arrived = rig.machine.arrived.load(Ordering::SeqCst);
+    let refused = rig.dispatch(&mut rig.board(), false);
+    let Err(DispatchError::OtherEnvironment(why)) = refused else {
+        panic!("{refused:?}");
+    };
+    assert!(why.contains("--clear-checkout"), "{why}");
+    assert_eq!(rig.machine.arrived.load(Ordering::SeqCst), arrived);
+    assert_eq!(rig.done().starts, 0);
+    set(Some(CheckoutMode::Worktree));
+    rig.dispatched();
+}

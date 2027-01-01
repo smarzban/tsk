@@ -306,6 +306,15 @@ pub(super) fn apply_list_pickers(
         {
             super::envs::confirm_env_picker(domain, model).map(ArmResult::Handled)
         }
+        BoardIntent::OpenCheckoutPicker => {
+            super::checkout::open_checkout_picker(domain, model);
+            Ok(ArmResult::Handled(IntentOutcome::None))
+        }
+        BoardIntent::ConfirmListPicker
+            if model.list_picker_kind() == Some(crate::ui::board::ListPickerKind::Checkout) =>
+        {
+            super::checkout::confirm_checkout_picker(domain, model).map(ArmResult::Handled)
+        }
         BoardIntent::OpenBasePicker => {
             if model.ui.project_picker().is_some() || model.ui.recovery.is_some() {
                 return Ok(ArmResult::Handled(IntentOutcome::None));

@@ -228,7 +228,8 @@ pub const STARTER_CONFIG: &str = r##"# tsk configuration
 #   checkout       "worktree" (the default): each task gets a worktree of its
 #                  own; "branch": each task gets a branch in the project folder,
 #                  one task at a time. `[agent.<name>]` `checkout` wins over
-#                  `[project."<path>"]`, which wins over this one
+#                  `[project."<path>"]`, which wins over this one, and a task
+#                  can say for itself (`!c branch`)
 # [dispatch]
 # worktrees = "~/code/worktrees"
 
@@ -1363,6 +1364,8 @@ const PROMPT_AND_APPEND_CONFLICT: &str =
 /// What decided where a dispatch works.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CheckoutSource {
+    /// The task itself.
+    Task,
     /// `[agent.<name>] checkout`.
     Profile,
     /// `[project."<path>"] checkout`.
@@ -1403,15 +1406,17 @@ impl DispatchSettings {
         ConfigDocument::parse(content).dispatch_settings()
     }
 
-    /// Where an agent with this profile works in a project with these settings, and what says so:
-    /// the first `checkout` that is set.
+    /// Where the agent of a task works that asks for `task`, has this profile, and is in a project
+    /// with these settings, and what says so: the first one that is set.
     pub fn checkout_for(
         &self,
+        task: Option<CheckoutMode>,
         profile: &AgentProfile,
         project: Option<&ProjectSettings>,
     ) -> (CheckoutMode, CheckoutSource) {
         let project = project.and_then(|project| project.checkout);
         [
+            (task, CheckoutSource::Task),
             (profile.checkout, CheckoutSource::Profile),
             (project, CheckoutSource::Project),
             (self.checkout, CheckoutSource::Dispatch),
@@ -2689,11 +2694,12 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
     }
 
     #[test]
-    fn a_checkout_is_the_first_one_set_by_profile_project_and_dispatch() {
+    fn a_checkout_is_the_first_one_set_by_task_profile_project_and_dispatch() {
         use CheckoutMode::{Branch, Worktree};
-        for (own, project, dispatch, decided) in [
-            (None, None, None, (Worktree, CheckoutSource::Default)),
+        for (task, own, project, dispatch, decided) in [
+            (None, None, None, None, (Worktree, CheckoutSource::Default)),
             (
+                None,
                 None,
                 None,
                 Some("branch"),
@@ -2701,21 +2707,38 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
             ),
             (
                 None,
+                None,
                 Some("worktree"),
                 Some("branch"),
                 (Worktree, CheckoutSource::Project),
             ),
             (
+                None,
                 Some("worktree"),
                 Some("branch"),
                 Some("branch"),
                 (Worktree, CheckoutSource::Profile),
             ),
             (
+                None,
                 Some("branch"),
                 Some("worktree"),
                 None,
                 (Branch, CheckoutSource::Profile),
+            ),
+            (
+                Some(Branch),
+                Some("worktree"),
+                Some("worktree"),
+                None,
+                (Branch, CheckoutSource::Task),
+            ),
+            (
+                Some(Worktree),
+                Some("branch"),
+                None,
+                Some("branch"),
+                (Worktree, CheckoutSource::Task),
             ),
         ] {
             let line = |value: Option<&str>| {
@@ -2732,7 +2755,11 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
             let settings = document.dispatch_settings().expect("dispatch");
             let profile = profiles.get("pi").expect("profile");
             let project = profiles.project(Path::new("/repos/app"));
-            assert_eq!(settings.checkout_for(profile, project), decided, "{config}");
+            assert_eq!(
+                settings.checkout_for(task, profile, project),
+                decided,
+                "{config}"
+            );
         }
     }
 

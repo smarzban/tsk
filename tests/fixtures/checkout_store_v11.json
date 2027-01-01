@@ -1,0 +1,74 @@
+{
+  "format_version": 11,
+  "next_task_number": 2,
+  "next_notice_number": 1,
+  "tasks": [
+    {
+      "id": "11111111-1111-4111-8111-111111111111",
+      "number": 1,
+      "revision": "22222222-2222-4222-8222-222222222222",
+      "title": "Pinned checkout task",
+      "notes": null,
+      "checkout": "branch",
+      "status": "open",
+      "scope": {
+        "project": {
+          "path": "/tmp/example-project"
+        }
+      },
+      "provenance": "manual",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1700000000,
+            123456700
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "cleaned",
+          "at": [
+            1700000050,
+            123456700
+          ],
+          "by": "you",
+          "detail": {
+            "outcome": "project_folder"
+          }
+        },
+        {
+          "kind": "checkout_set",
+          "at": [
+            1700000100,
+            123456800
+          ],
+          "by": "you",
+          "detail": {
+            "checkout": "branch"
+          }
+        }
+      ],
+      "execution_generation": 1,
+      "soft_deleted": false,
+      "created_at": [
+        1700000000,
+        123456700
+      ],
+      "updated_at": [
+        1700000100,
+        123456800
+      ]
+    }
+  ],
+  "projects": {},
+  "undo_stack": [
+    {
+      "set_checkout": {
+        "id": "11111111-1111-4111-8111-111111111111",
+        "previous": "worktree",
+        "expected_revision": "22222222-2222-4222-8222-222222222222"
+      }
+    }
+  ]
+}

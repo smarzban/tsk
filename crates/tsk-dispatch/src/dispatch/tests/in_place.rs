@@ -241,6 +241,41 @@ fn the_first_checkout_that_is_set_decides_where_the_agent_works() {
     }
 }
 
+/// The task's own word wins over each setting, before its first launch and after a cleanup.
+#[test]
+fn a_tasks_own_checkout_wins_over_every_setting() {
+    for (settings, own, in_folder) in [
+        ("branch", CheckoutMode::Worktree, false),
+        ("worktree", CheckoutMode::Branch, true),
+    ] {
+        let mut folder = Folder::new("own-checkout");
+        folder.checkouts(Some(settings), Some(settings), Some(settings));
+        let id = folder.task("Fix login");
+        let set = |folder: &mut Folder, to| {
+            folder
+                .state
+                .set_checkout_batch(&[id], to)
+                .expect("checkout");
+            folder.save();
+        };
+        set(&mut folder, Some(own));
+        assert_eq!(folder.previews_in_folder(id), in_folder, "{own:?}");
+        let record = folder.dispatch(id, false).expect("dispatch").record;
+        folder.assert_place(&record, in_folder, own.name());
+        // Said while its agent runs, it counts once that is cleaned up.
+        set(&mut folder, None);
+        assert_eq!(folder.previews_in_folder(id), in_folder, "{own:?} runs");
+        folder.close_tab();
+        let record = folder.dispatch(id, true).expect("again").record;
+        folder.assert_place(&record, in_folder, "the same place");
+        folder.clean(id);
+        folder.git(&["switch", "-q", "main"]);
+        assert_eq!(folder.previews_in_folder(id), !in_folder, "{own:?} cleaned");
+        let record = folder.dispatch(id, true).expect("again").record;
+        folder.assert_place(&record, !in_folder, "the settings decide now");
+    }
+}
+
 #[test]
 fn a_relaunch_keeps_the_place_of_the_dispatch_whatever_the_profile_says_by_then() {
     for (first, then) in [("branch", "worktree"), ("worktree", "branch")] {

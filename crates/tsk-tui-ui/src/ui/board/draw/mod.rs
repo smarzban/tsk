@@ -399,6 +399,7 @@ impl OverlayPayloads {
                 Some(crate::ui::board::ListPickerKind::Assignee) => "assignee",
                 Some(crate::ui::board::ListPickerKind::WaitingOn) => "waiting on",
                 Some(crate::ui::board::ListPickerKind::Base) => "base",
+                Some(crate::ui::board::ListPickerKind::Checkout) => "checkout",
                 Some(crate::ui::board::ListPickerKind::Env) => "run on",
                 Some(crate::ui::board::ListPickerKind::GroupBy) => "group by",
                 Some(crate::ui::board::ListPickerKind::SortBy) => "sort by",

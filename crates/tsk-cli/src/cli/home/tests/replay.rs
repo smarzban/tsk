@@ -8,7 +8,7 @@ use crate::cli::serve::rpc::change::{
     EditReply, NewReply, OldReply, OneTask, SetChecks, Undo, MAX_BASE_ITEMS, MAX_CHANGES,
 };
 use crate::cli::serve::rpc::merge::{Conflicting, Field, TaskBase};
-use crate::domain::{Assignee, CheckState, ReviewDraft};
+use crate::domain::{Assignee, CheckState, CheckoutMode, ReviewDraft};
 use crate::spool::{read_all_waiting, QueuedChange};
 
 const AWAY: fn() -> Failure = || Failure::Away(String::new());
@@ -480,7 +480,7 @@ fn changes_of_different_fields_come_together() {
         };
         state.edit_task(id, &edit).map(|_| true)
     };
-    let cases: [(&str, Mine, Theirs); 6] = [
+    let cases: [(&str, Mine, Theirs); 7] = [
         ("title and due", |id| title(id, "mine"), due),
         (
             "notes and title",
@@ -490,6 +490,11 @@ fn changes_of_different_fields_come_together() {
         (
             "thread and title",
             |id| edit(id, |it| it.thread = Some(text("mine"))),
+            retitled,
+        ),
+        (
+            "checkout and title",
+            |id| edit(id, |it| it.checkout = Some(Some(CheckoutMode::Branch))),
             retitled,
         ),
         (
@@ -526,6 +531,7 @@ fn changes_of_different_fields_come_together() {
                 task.status,
                 task.steps.clone(),
                 task.after.clone(),
+                task.checkout,
             )
         };
         assert_eq!(told(&now), told(&shown), "{what}");
@@ -539,7 +545,7 @@ fn changes_of_different_fields_come_together() {
 fn changes_of_the_same_field_are_a_conflict() {
     type Mine = fn(Uuid) -> Change;
     type Theirs = fn(&mut DomainState, Uuid) -> Result<bool, DomainError>;
-    let cases: [(&str, Mine, Theirs, &[Field]); 9] = [
+    let cases: [(&str, Mine, Theirs, &[Field]); 11] = [
         (
             "title",
             |id| title(id, "mine"),
@@ -611,6 +617,18 @@ fn changes_of_the_same_field_are_a_conflict() {
             |id| edit(id, |it| it.base = Some(text("main"))),
             |state, id| state.assign(id, Some(Assignee::person("sam"))),
             &[Field::Assignee, Field::Base],
+        ),
+        (
+            "checkout",
+            |id| edit(id, |it| it.checkout = Some(Some(CheckoutMode::Branch))),
+            |state, id| state.set_checkout_batch(&[id], Some(CheckoutMode::Worktree)),
+            &[Field::Checkout],
+        ),
+        (
+            "checkout and base",
+            |id| edit(id, |it| it.checkout = Some(Some(CheckoutMode::Branch))),
+            |state, id| state.set_base(id, text("main")),
+            &[Field::Base, Field::Checkout],
         ),
         (
             "deleted",

@@ -8,8 +8,8 @@ use std::sync::{Arc, Barrier};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tsk_tui::domain::{
-    DomainError, DomainState, EnvId, HumanStatus, ProvenanceOrigin, RepositoryOrigin, Step,
-    TargetEnv, TaskEdit, TaskEventKind, TaskScope, STORE_FORMAT_VERSION,
+    CheckoutMode, DomainError, DomainState, EnvId, HumanStatus, ProvenanceOrigin, RepositoryOrigin,
+    Step, TargetEnv, TaskEdit, TaskEventKind, TaskScope, STORE_FORMAT_VERSION,
 };
 use tsk_tui::store::TaskStore;
 use uuid::Uuid;
@@ -595,6 +595,32 @@ fn literal_v10_projects_and_prerequisites_migrate_field_for_field() {
     loaded.undo().expect("the undo entry is live");
     let task = loaded.get(waiting).expect("task");
     assert_eq!((task.after.len(), &task.after_ids[..]), (0, &[shared][..]));
+}
+
+/// The literal v11 names of everything that says where an agent works.
+#[test]
+fn literal_v11_checkouts_round_trip_field_for_field() {
+    let dir = temp_state_dir();
+    let _guard = TempDirGuard(dir.clone());
+    let literal = include_str!("fixtures/checkout_store_v11.json");
+    fs::write(dir.join("tsk.json"), literal).expect("install fixture");
+    let store = TaskStore::new(&dir);
+    let mut loaded = store.load().expect("load fixture");
+    let id = loaded.tasks()[0].id;
+    assert_eq!(loaded.tasks()[0].checkout, Some(CheckoutMode::Branch));
+    store.save(&loaded).expect("save");
+    let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).expect("json");
+    assert_eq!(
+        json(&fs::read_to_string(dir.join("tsk.json")).expect("live")),
+        json(literal)
+    );
+    loaded.undo().expect("the undo entry is live");
+    let checkout = loaded.get(id).expect("task").checkout;
+    assert_eq!(checkout, Some(CheckoutMode::Worktree));
+
+    let mut document = json(literal);
+    document["tasks"][0]["checkout"] = "somewhere".into();
+    assert_store_document_refused_without_rewrite(document);
 }
 
 /// An older tsk must not open a store and drop what it does not know, wherever that is.

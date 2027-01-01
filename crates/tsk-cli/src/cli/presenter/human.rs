@@ -368,6 +368,7 @@ pub fn prompt_preview(preview: PromptPreview) -> CliOutput {
     );
     if preview.predicted {
         let source = match preview.checkout_source {
+            CheckoutSource::Task => "from the task".into(),
             CheckoutSource::Profile => {
                 format!("from [agent.{}] checkout", terminal_text(&preview.assignee))
             }

@@ -987,6 +987,7 @@ pub fn map_board_mouse(
         | BoardInputMode::EditScope
         | BoardInputMode::EditAssignee
         | BoardInputMode::SelectBase
+        | BoardInputMode::SelectCheckout
         | BoardInputMode::SelectEnv
         | BoardInputMode::SelectAfter => match hit_at(hits, pos) {
             Some(QueueHitTarget::FormTitle) => {
@@ -1003,6 +1004,7 @@ pub fn map_board_mouse(
             }
             Some(QueueHitTarget::FormEnv) => Some(BoardIntent::OpenEnvPicker),
             Some(QueueHitTarget::FormBase) => Some(BoardIntent::OpenBasePicker),
+            Some(QueueHitTarget::FormCheckout) => Some(BoardIntent::OpenCheckoutPicker),
             Some(QueueHitTarget::FormAfter) => Some(BoardIntent::OpenAfterPicker),
             Some(QueueHitTarget::FormThread) => {
                 Some(BoardIntent::FocusFormField(CaptureField::Thread))
@@ -1055,6 +1057,7 @@ pub fn map_board_mouse(
             }
             Some(QueueHitTarget::FormEnv) => Some(BoardIntent::OpenEnvPicker),
             Some(QueueHitTarget::FormBase) => Some(BoardIntent::OpenBasePicker),
+            Some(QueueHitTarget::FormCheckout) => Some(BoardIntent::OpenCheckoutPicker),
             Some(QueueHitTarget::FormAfter) => Some(BoardIntent::OpenAfterPicker),
             Some(QueueHitTarget::Step(index)) if model.task_editing() => {
                 Some(BoardIntent::SelectStep(index))
@@ -1086,6 +1089,7 @@ pub fn map_board_mouse(
             }
             Some(QueueHitTarget::FormEnv) => Some(BoardIntent::OpenEnvPicker),
             Some(QueueHitTarget::FormBase) => Some(BoardIntent::OpenBasePicker),
+            Some(QueueHitTarget::FormCheckout) => Some(BoardIntent::OpenCheckoutPicker),
             Some(QueueHitTarget::FormAfter) => Some(BoardIntent::OpenAfterPicker),
             Some(QueueHitTarget::FooterBefore(number)) => Some(BoardIntent::OpenBeforeTask(number)),
             // View mode: `@name` or `+ assign` opens the quick assignee picker.
@@ -1131,6 +1135,7 @@ pub fn map_board_mouse(
             }
             Some(QueueHitTarget::FormEnv) => Some(BoardIntent::OpenEnvPicker),
             Some(QueueHitTarget::FormBase) => Some(BoardIntent::OpenBasePicker),
+            Some(QueueHitTarget::FormCheckout) => Some(BoardIntent::OpenCheckoutPicker),
             Some(QueueHitTarget::FormAfter) => Some(BoardIntent::OpenAfterPicker),
             Some(QueueHitTarget::Step(index)) => Some(BoardIntent::SelectStep(index)),
             Some(QueueHitTarget::StepAdd) => Some(BoardIntent::BeginAppendStep),

@@ -88,6 +88,7 @@ pub(super) fn on_list(intent: &BoardIntent) -> For {
         | I::File
         | I::OpenAssigneePicker
         | I::OpenBasePicker
+        | I::OpenCheckoutPicker
         | I::OpenEnvPicker
         | I::OpenAfterPicker
         | I::OpenOnPicker

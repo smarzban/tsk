@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::merge::TaskBase;
 use crate::device::Role;
-use crate::domain::{CheckState, EnvId, HumanStatus, SignedManifest};
+use crate::domain::{CheckState, CheckoutMode, EnvId, HumanStatus, SignedManifest};
 use crate::transport::RpcError;
 
 /// The most changes that are made at once, while the store waits for them.
@@ -114,6 +114,9 @@ pub(crate) struct NewTask {
     pub(crate) base: Option<String>,
     /// The machine it is for, by its name or its id.
     pub(crate) machine: Option<String>,
+    /// Where its agent works.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) checkout: Option<CheckoutMode>,
     pub(crate) due: Option<String>,
     pub(crate) after: Vec<u64>,
     /// The tasks it runs after that the device knows no number of, by their ids.
@@ -174,6 +177,12 @@ pub(crate) struct EditTask {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) machine: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "given",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) checkout: Option<Option<CheckoutMode>>,
     #[serde(
         default,
         deserialize_with = "given",

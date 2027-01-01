@@ -164,6 +164,11 @@ fn prompt_preview_names_the_checkout_and_what_decided_it() {
     };
     for (checkout, source, line) in [
         (
+            Branch,
+            CheckoutSource::Task,
+            "checkout: branch (from the task)\n",
+        ),
+        (
             Worktree,
             CheckoutSource::Default,
             "checkout: worktree (default)\n",

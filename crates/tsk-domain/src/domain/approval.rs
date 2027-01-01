@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    Artifact, Dispatch, DomainError, DomainState, EnvId, HumanStatus, ProvenanceOrigin, Step,
-    TargetEnv, Task, TaskEventKind, TaskScope,
+    Artifact, CheckoutMode, Dispatch, DomainError, DomainState, EnvId, HumanStatus,
+    ProvenanceOrigin, Step, TargetEnv, Task, TaskEventKind, TaskScope,
 };
 
 /// Raised for a manifest that an older runner would misread.
@@ -198,6 +198,10 @@ pub struct SignedManifest {
     pub signature: String,
 }
 
+/// Why no other machine launches a task that asks for a branch in the project folder.
+pub const BRANCH_ELSEWHERE: &str = "the task asks for a branch in the project folder, and on another machine an agent always gets a \
+     worktree; clear that with tsk edit --clear-checkout";
+
 /// The project of `task` as a manifest names it. The desk has none, and nothing launches there.
 fn project_id(task: &Task) -> Option<&str> {
     match &task.scope {
@@ -254,6 +258,10 @@ impl DomainState {
         let board_generation = self
             .board_generation()
             .ok_or("no machine was ever paired with this board")?;
+        // It is no part of a manifest: another machine has nothing else to offer.
+        if action.brief().is_some() && task.checkout == Some(CheckoutMode::Branch) {
+            return Err(BRANCH_ELSEWHERE);
+        }
         if action.brief().is_some() && !task.after_ids.is_empty() {
             return Err("the task runs after one that is not on the board yet");
         }
@@ -505,7 +513,7 @@ mod tests {
     #[test]
     fn a_change_to_what_is_launched_ends_the_approval_also_once_it_is_undone() {
         type Change = fn(&mut DomainState, Uuid);
-        let changes: [(&str, Change); 14] = [
+        let changes: [(&str, Change); 16] = [
             ("add a step", |state, id| {
                 let added = state.with_steps_undo(id, |state| state.add_step(id, "more"));
                 added.expect("step");
@@ -543,6 +551,19 @@ mod tests {
             }),
             ("a base", |state, id| {
                 state.set_base(id, Some("release".into())).expect("base");
+            }),
+            ("a checkout", |state, id| {
+                let worktree = Some(CheckoutMode::Worktree);
+                state.set_checkout_batch(&[id], worktree).expect("checkout");
+            }),
+            ("a checkout of an edit", |state, id| {
+                for checkout in [Some(CheckoutMode::Worktree), None] {
+                    let edit = TaskEdit {
+                        checkout: Some(checkout),
+                        ..Default::default()
+                    };
+                    state.edit_task(id, &edit).expect("edit");
+                }
             }),
             ("no machine of its own", |state, id| {
                 state.set_task_env(id, None).expect("env");
@@ -634,6 +655,22 @@ mod tests {
         rig.state.undo().expect("undo");
         assert_eq!(rig.task().after, [1]);
         assert_eq!(rig.state.approval_of(rig.id), None);
+    }
+
+    /// Another machine makes a worktree whatever it is asked for, so nobody signs for a branch.
+    #[test]
+    fn a_task_that_asks_for_the_project_folder_is_not_approved_for_another_machine() {
+        let mut rig = rig();
+        let branch = Some(CheckoutMode::Branch);
+        rig.state
+            .set_checkout_batch(&[rig.id], branch)
+            .expect("checkout");
+        let refused = rig.state.manifest_for(rig.id, rig.launch());
+        assert_eq!(refused, Err(BRANCH_ELSEWHERE));
+        rig.state
+            .set_checkout_batch(&[rig.id], None)
+            .expect("checkout");
+        assert!(rig.state.manifest_for(rig.id, rig.launch()).is_ok());
     }
 
     #[test]

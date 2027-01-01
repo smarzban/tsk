@@ -348,6 +348,10 @@ fn append_row(
             content.push_str(&terminal_text(env));
             content.push_str(approval_note(row));
         }
+        if let Some(checkout) = row.checkout {
+            content.push_str(" checkout ");
+            content.push_str(checkout.name());
+        }
     }
     if include_thread || include_assignee {
         if let Some(due) = row.due.as_deref() {
@@ -483,6 +487,20 @@ fn append_direct_details(
         }
         let env = format!("env {}{}", terminal_text(env), approval_note(row));
         append_wrapped(output, &detail_prefix, &detail_prefix, &env, output_width);
+        has_prior = true;
+    }
+    if let Some(checkout) = row.checkout {
+        if has_prior {
+            output.push('\n');
+        }
+        let checkout = format!("checkout {}", checkout.name());
+        append_wrapped(
+            output,
+            &detail_prefix,
+            &detail_prefix,
+            &checkout,
+            output_width,
+        );
         has_prior = true;
     }
     if let Some(due) = row.due.as_deref() {

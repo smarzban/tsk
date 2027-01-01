@@ -261,6 +261,7 @@ impl BoardModel {
                 base_target: None,
                 after_target: None,
                 env_target: None,
+                checkout_target: None,
                 active,
                 tabs: None,
             },

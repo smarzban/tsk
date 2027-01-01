@@ -275,7 +275,7 @@ Home puts changes to different fields of a task together. When you and someone e
    | Drop your change, and print its text once more | `tsk sync resolve 5 --keep-home` | `h` |
    | Decide later | Do nothing | `c` or `Esc` |
 
-- Assignee, base, project, and environment count as one field, so an agent never starts with half of each.
+- Assignee, base, checkout, project, and environment count as one field, so an agent never starts with half of each.
 - A task that was deleted at Home stays deleted. Copy what you need, then drop the change with `--drop`.
 - Changes from before a machine was paired again are never sent. `tsk sync status` still shows them.
 

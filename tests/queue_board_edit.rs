@@ -7,7 +7,7 @@ use ratatui_core::backend::TestBackend;
 use ratatui_core::layout::Rect;
 use ratatui_core::style::Modifier;
 use ratatui_core::terminal::Terminal;
-use tsk_tui::domain::{DomainState, HumanStatus, ProvenanceOrigin, TaskScope};
+use tsk_tui::domain::{CheckoutMode, DomainState, HumanStatus, ProvenanceOrigin, TaskScope};
 use tsk_tui::ui::board::{
     apply_intent, board_hit_map, draw_board, BoardInputMode, BoardModel, IntentOutcome,
     SHIFT_ENTER_AS_CTRL_J_HINT,
@@ -463,6 +463,9 @@ fn task_form_unifies_palette_field_routes_scope_dropdown_and_atomic_save() {
     assert_eq!(model.form_focus(), Some(CaptureField::Assignee));
     apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None).expect("focus Base");
     assert_eq!(model.form_focus(), Some(CaptureField::Base));
+    apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None)
+        .expect("focus Checkout");
+    assert_eq!(model.form_focus(), Some(CaptureField::Checkout));
     apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None).expect("focus Due");
     assert_eq!(model.form_focus(), Some(CaptureField::Due));
     apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None).expect("focus After");
@@ -779,6 +782,9 @@ fn task_page_form_tab_cycle_wraps_through_title() {
     apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None)
         .expect("Assignee to Base");
     assert_eq!(model.input_mode(), BoardInputMode::SelectBase);
+    apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None)
+        .expect("focus Checkout");
+    assert_eq!(model.input_mode(), BoardInputMode::SelectCheckout);
     apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None).expect("Base to Due");
     assert_eq!(model.input_mode(), BoardInputMode::SelectDue);
     apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None).expect("Due to After");
@@ -805,6 +811,9 @@ fn task_page_form_tab_cycle_wraps_through_title() {
     apply_intent(&mut domain, &mut model, BoardIntent::FormFocusPrev, None)
         .expect("After reverses to Due");
     assert_eq!(model.input_mode(), BoardInputMode::SelectDue);
+    apply_intent(&mut domain, &mut model, BoardIntent::FormFocusPrev, None)
+        .expect("back to Checkout");
+    assert_eq!(model.input_mode(), BoardInputMode::SelectCheckout);
     apply_intent(&mut domain, &mut model, BoardIntent::FormFocusPrev, None)
         .expect("Due reverses to Base");
     assert_eq!(model.input_mode(), BoardInputMode::SelectBase);
@@ -847,6 +856,9 @@ fn scope_and_thread_are_selected_controls_with_enter_activation() {
     assert_eq!(model.input_mode(), BoardInputMode::EditAssignee);
     apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None).expect("Base");
     assert_eq!(model.input_mode(), BoardInputMode::SelectBase);
+    apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None)
+        .expect("focus Checkout");
+    assert_eq!(model.input_mode(), BoardInputMode::SelectCheckout);
     apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None).expect("Due");
     assert_eq!(model.input_mode(), BoardInputMode::SelectDue);
     apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None).expect("After");
@@ -1069,7 +1081,7 @@ fn page_edit_sets_thread_and_clearing_unthreads() {
         .expect("create");
     let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(THIS_REPO)));
     apply_intent(&mut domain, &mut model, BoardIntent::BeginEditTitle, None).expect("open form");
-    for _ in 0..7 {
+    for _ in 0..8 {
         apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None)
             .expect("focus next");
     }
@@ -1100,7 +1112,7 @@ fn page_edit_sets_thread_and_clearing_unthreads() {
     );
 
     apply_intent(&mut domain, &mut model, BoardIntent::BeginEditTitle, None).expect("reopen form");
-    for _ in 0..7 {
+    for _ in 0..8 {
         apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None)
             .expect("focus thread");
     }
@@ -1133,7 +1145,7 @@ fn page_thread_field_refuses_invalid_name_without_persisting() {
         .expect("create");
     let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(THIS_REPO)));
     apply_intent(&mut domain, &mut model, BoardIntent::BeginEditTitle, None).expect("open");
-    for _ in 0..7 {
+    for _ in 0..8 {
         apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None).expect("focus");
     }
     apply_intent(
@@ -1174,7 +1186,7 @@ fn page_thread_field_accepts_version_dots() {
         .expect("create");
     let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(THIS_REPO)));
     apply_intent(&mut domain, &mut model, BoardIntent::BeginEditTitle, None).expect("open");
-    for _ in 0..7 {
+    for _ in 0..8 {
         apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None).expect("focus");
     }
     apply_intent(
@@ -1308,7 +1320,7 @@ fn editing_an_unthreaded_task_paints_a_labeled_thread_footer_slot() {
         .map(|cell| cell.symbol())
         .collect();
     assert!(
-        painted.contains("assignee · ⎇ default · due · after · thread · app "),
+        painted.contains("assignee · ⎇ default · checkout · due · after · thread · app "),
         "the unthreaded edit footer must label the leading Thread target: {painted}"
     );
     assert!(
@@ -1384,7 +1396,7 @@ fn thread_refusal_paints_inline_and_clears_without_status_leak() {
         .expect("create");
     let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(THIS_REPO)));
     apply_intent(&mut domain, &mut model, BoardIntent::BeginEditTitle, None).expect("open");
-    for _ in 0..7 {
+    for _ in 0..8 {
         apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None).expect("focus");
     }
     apply_intent(
@@ -1608,7 +1620,7 @@ fn page_footer_thread_edit_operable_at_40x10() {
         .expect("create");
     let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(THIS_REPO)));
     apply_intent(&mut domain, &mut model, BoardIntent::BeginEditTitle, None).expect("open");
-    for _ in 0..7 {
+    for _ in 0..8 {
         apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None).expect("focus");
     }
     apply_intent(
@@ -1664,6 +1676,9 @@ fn thread_paste_flattens_line_breaks_like_title() {
         .expect("select Assignee");
     apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None).expect("select Base");
     assert_eq!(model.input_mode(), BoardInputMode::SelectBase);
+    apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None)
+        .expect("focus Checkout");
+    assert_eq!(model.input_mode(), BoardInputMode::SelectCheckout);
     apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None).expect("select Due");
     assert_eq!(model.input_mode(), BoardInputMode::SelectDue);
     apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None).expect("select After");
@@ -2315,6 +2330,8 @@ fn open_due_editor(domain: &mut DomainState, model: &mut BoardModel) {
         apply_intent(domain, model, BoardIntent::FormFocusNext, None).expect("tab");
     }
     assert_eq!(model.input_mode(), BoardInputMode::SelectBase);
+    apply_intent(domain, model, BoardIntent::FormFocusNext, None).expect("focus Checkout");
+    assert_eq!(model.input_mode(), BoardInputMode::SelectCheckout);
     apply_intent(domain, model, BoardIntent::FormFocusNext, None).expect("Base to Due");
     assert_eq!(model.input_mode(), BoardInputMode::SelectDue);
     let enter = map_key(
@@ -2624,4 +2641,76 @@ fn an_overlapping_click_measures_from_the_region_it_hit() {
         map_board_mouse(&model, &hits, left_click(10, 8)),
         Some(BoardIntent::FocusFormCursor(CaptureField::Title, 1, 4))
     );
+}
+
+/// The page's checkout field: a draft until the page is saved, like the base, and nobody else's
+/// change is written over.
+#[test]
+fn the_checkout_field_is_chosen_saved_cancelled_and_never_written_over() {
+    use CheckoutMode::{Branch, Worktree};
+    let mut domain = DomainState::new();
+    let id = domain
+        .create(
+            "Task",
+            None,
+            project(THIS_REPO),
+            ProvenanceOrigin::Manual,
+            None,
+        )
+        .expect("create");
+    let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(THIS_REPO)));
+    let act = |domain: &mut DomainState, model: &mut BoardModel, intent| {
+        apply_intent(domain, model, intent, None).expect("apply")
+    };
+    let choose = |domain: &mut DomainState, model: &mut BoardModel, row: usize| {
+        act(domain, model, BoardIntent::BeginEditTitle);
+        act(domain, model, BoardIntent::OpenCheckoutPicker);
+        let picker = rendered_board(model, 80, 24);
+        for option in [
+            "default (config.toml)",
+            "worktree",
+            "branch in the project folder",
+        ] {
+            assert!(picker.contains(option), "{picker}");
+        }
+        assert_eq!(
+            act(domain, model, BoardIntent::SelectListOption(row)),
+            IntentOutcome::None
+        );
+        assert_eq!(model.form_focus(), Some(CaptureField::Checkout));
+    };
+    let saved = |domain: &DomainState| domain.get(id).expect("task").checkout;
+
+    choose(&mut domain, &mut model, 2);
+    assert!(rendered_board(&model, 80, 24).contains("⎇ default · checkout branch · due"));
+    assert_eq!(saved(&domain), None, "a draft until it is saved");
+    act(&mut domain, &mut model, BoardIntent::CancelEdit);
+    assert!(!rendered_board(&model, 80, 24).contains("checkout branch"));
+
+    choose(&mut domain, &mut model, 2);
+    let outcome = act(&mut domain, &mut model, BoardIntent::ConfirmEdit);
+    assert_eq!(
+        (outcome, saved(&domain)),
+        (IntentOutcome::Persist, Some(Branch))
+    );
+    model.sync_from_domain(&domain);
+
+    // Someone else says another thing while the page is open.
+    choose(&mut domain, &mut model, 0);
+    domain
+        .set_checkout_batch(&[id], Some(Worktree))
+        .expect("elsewhere");
+    model.sync_from_domain(&domain);
+    let outcome = act(&mut domain, &mut model, BoardIntent::ConfirmEdit);
+    assert_eq!(
+        (outcome, saved(&domain)),
+        (IntentOutcome::None, Some(Worktree))
+    );
+    let message = model.message().unwrap_or_default().to_string();
+    assert!(
+        message.starts_with("checkout changed elsewhere"),
+        "{message}"
+    );
+    let outcome = act(&mut domain, &mut model, BoardIntent::ConfirmEdit);
+    assert_eq!((outcome, saved(&domain)), (IntentOutcome::Persist, None));
 }

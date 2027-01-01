@@ -60,8 +60,8 @@ pub use self::complete::{Completion, Suggestion};
 pub(crate) use self::envs::{LaunchAnswer, RUNS_ON};
 pub use self::filter_pickers::{AfterKey, ListPickerKind, ListPickerOption, ListPickerValue};
 pub(super) use self::filter_pickers::{
-    AfterPickerTarget, AssigneePickerTarget, BasePickerTarget, EnvPickerTarget, ListPickerState,
-    OnPickerTarget, TYPE_A_NAME,
+    AfterPickerTarget, AssigneePickerTarget, BasePickerTarget, CheckoutPickerTarget,
+    EnvPickerTarget, ListPickerState, OnPickerTarget, TYPE_A_NAME,
 };
 use self::form::PreviewForm;
 pub(super) use self::form::{BoardForm, TaskEditSave};
@@ -105,6 +105,8 @@ pub enum BoardInputMode {
     SelectThread,
     /// The task page footer's dispatch base is selected. Enter opens the branch picker.
     SelectBase,
+    /// The task page footer's checkout is selected. Enter opens its picker.
+    SelectCheckout,
     /// The task page footer's `runs on` is selected. Enter opens the environment picker.
     SelectEnv,
     /// The task page footer's `after` list is selected. Enter opens the task picker.

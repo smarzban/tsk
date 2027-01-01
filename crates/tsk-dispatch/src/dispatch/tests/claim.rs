@@ -745,7 +745,12 @@ fn a_task_that_changed_while_its_launch_waited_is_not_launched() {
     let blocked: Change = |state, id| state.set_status(id, HumanStatus::Blocked).expect("block");
     let edited: Change = |state, id| state.add_step(id, "a step").map(drop).expect("step");
     // Whether a launch a person asked for, and one a done released, still run.
-    let cases: [(&str, Change, bool, bool); 8] = [
+    let elsewhere: Change = |state, id| {
+        let worktree = Some(crate::domain::CheckoutMode::Worktree);
+        let set = state.set_checkout_batch(&[id], worktree);
+        assert_eq!(set, Ok(true));
+    };
+    let cases: [(&str, Change, bool, bool); 9] = [
         (
             "done",
             |state, id| state.complete(id).expect("done"),
@@ -769,6 +774,7 @@ fn a_task_that_changed_while_its_launch_waited_is_not_launched() {
         ("reassign", reassigned, false, false),
         ("block", blocked, true, false),
         ("edit", edited, true, false),
+        ("checkout", elsewhere, true, false),
     ];
     for (label, change, asked, by_itself) in cases {
         for (released, launches) in [(false, asked), (true, by_itself)] {

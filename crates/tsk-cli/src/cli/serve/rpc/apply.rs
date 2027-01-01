@@ -218,6 +218,7 @@ impl Maker<'_> {
             assignee,
             base,
             machine: on,
+            checkout,
             due,
             after,
             after_ids,
@@ -250,6 +251,7 @@ impl Maker<'_> {
                 assignee.as_ref(),
                 base.as_deref(),
                 on.as_ref(),
+                *checkout,
                 due.as_deref(),
             );
             if let Some(task) = there {
@@ -276,6 +278,9 @@ impl Maker<'_> {
             }
         };
         state.set_env_on_create(id, on).map_err(why_not)?;
+        state
+            .set_checkout_on_create(id, *checkout)
+            .map_err(why_not)?;
         state.set_due_on_create(id, due).map_err(why_not)?;
         // The number is the board's from here on: the store is locked.
         state.assign_numbers_for_persistence();
@@ -303,6 +308,7 @@ impl Maker<'_> {
             assignee,
             base,
             machine: on,
+            checkout,
             due,
             after,
             after_ids,
@@ -354,6 +360,10 @@ impl Maker<'_> {
         if let Some(base) = base {
             let base = base.as_deref().map(branch).transpose()?;
             changed |= state.set_base(id, base).map_err(why_not)?;
+        }
+        if let Some(checkout) = checkout {
+            let set = state.set_checkout_batch(&[id], *checkout);
+            changed |= set.map_err(why_not)?;
         }
         if let Some(word) = on {
             let on = word.as_deref().map(|word| machine(state, word));

@@ -20,17 +20,18 @@ The task page shows one task in full: notes, steps, metadata, any open block or 
 
 ## What the page shows
 
-From the top: the title and status, a BLOCKED or REVIEW section while the task has one, its [artifacts](#artifacts), the notes, the [steps](/docs/steps/), and the [paper trail](#paper-trail). After a [dispatch](/docs/dispatch/#dispatch), the page also shows the worktree, branch, `from <ref> @ <short sha>`, when it was dispatched, and whether the worktree was cleaned up.
+From the top: the title and status, a BLOCKED or REVIEW section while the task has one, its [artifacts](#artifacts), the notes, the [steps](/docs/steps/), and the [paper trail](#paper-trail). After a [dispatch](/docs/dispatch/#dispatch), the page also shows the worktree or project folder, branch, `from <ref> @ <short sha>`, when it was dispatched, and whether the worktree was cleaned up.
 
 Click the task's `T` number to copy it.
 
-The footer reads `@assignee · ⎇ <base> · due 2026-03-15 · after T202 · before T205 · #thread · project`. When other machines have joined, it adds `runs on devbox` before the base:
+The footer reads `@assignee · ⎇ <base> · checkout branch · due 2026-03-15 · after T202 · before T205 · #thread · project`. When other machines have joined, it adds `runs on devbox` before the base:
 
 | Slot | Shows |
 | --- | --- |
 | `@assignee` | The [assignee](/docs/dispatch/#assign): an agent profile, you, or a person. An unassigned task shows `+ assign` when at least one [agent profile](/docs/storage/#configuration) exists. Click to pick |
 | `runs on devbox` | Where the task runs, when [other machines have joined](/docs/environments/). `(default)` means the project says so, not the task. `needs approval` or `approved` follows when its agent is to [launch there](/docs/dispatch/#approve-a-launch). Click to pick |
 | `⎇ <base>` | The base branch. Unset, it shows the repository default, such as `⎇ main (default)`, or `⎇ default` on the desk. Click to pick |
+| `checkout branch` | Where the task's agent [works](/docs/dispatch/#worktree-or-branch). Shown only when the task says so itself, or during an edit. Click to pick |
 | `due 2026-03-15` | The day the task is due. Shown only when set, or during an edit. During an edit, click to select it |
 | `after T202` | The tasks this one [runs after](/docs/board/#after). Shown only when set, or during an edit. Click to pick |
 | `before T205` | The tasks that run after this one. Read-only: it changes when you edit theirs. Click a number to open that task |
@@ -42,7 +43,7 @@ Below it, the action bar lists the page's keys. In view mode it reads `ctrl+e ed
 
 The page opens in view mode. `ctrl+e` starts an edit at the title, or at the selected step. `Tab` then moves through the fields in this order, and `shift+Tab` goes back:
 
-Title → Notes → steps → **+ step** → Assignee → Base → Due → After → Thread → Scope → Title
+Title → Notes → steps → **+ step** → Assignee → Base → Checkout → Due → After → Thread → Scope → Title
 
 When other machines have joined, **runs on** comes between Assignee and Base.
 
@@ -56,12 +57,13 @@ The footer shows the same fields in the same order. Clicking a field during an e
 | Assignee | An agent profile, you, or none. The task's current person stays on the list |
 | Runs on | The machine the task runs on. A choice saves at once, also during an edit: `ctrl+u` takes it back, `Esc` does not |
 | Base | An existing local or remote branch that dispatch starts from, not a tag or commit. Unset uses the repository default. [Base branch](/docs/dispatch/#base-branch) |
+| Checkout | `worktree`, or `branch` in the project folder. **default** leaves it to [`config.toml`](/docs/storage/#checkout). [Worktree or branch](/docs/dispatch/#worktree-or-branch) |
 | Due | A day written `YYYY-MM-DD`, or `2026-8-8` with a one-digit month or day, optional. Empty clears it |
 | After | The tasks this one waits for |
 | Thread | A [thread name](/docs/capture/#thread-names), optional |
 | Scope | The project, or desk. Archived projects are not offered |
 
-- `Enter` on Assignee, Base, After, or Scope opens its picker. `Space` or `←` / `→` cycles Assignee and Scope in place.
+- `Enter` on Assignee, Base, Checkout, After, or Scope opens its picker. `Space` or `←` / `→` cycles Assignee and Scope in place.
 - To assign a new person, use `@` outside an edit and type their name.
 - `Enter` or a second click on Thread or Due opens its editor. `Enter` again closes it and keeps the draft.
 - The Base picker lists the repository default first, such as **default (main)**, then local and `origin/*` branches. It refreshes after a background fetch. **default** clears the base.
@@ -74,6 +76,7 @@ In view mode, these fields save at once:
 - `@`, or a click on the footer's `@name` or `+ assign`, opens the assignee picker. During a task edit with no text or footer field focused (or on a step), `@` opens the Assignee field's list instead.
 - A click on the footer's **runs on**, or **set environment** in the palette, opens the environment picker.
 - A click on the footer's `⎇` slot, or **set base** in the palette, opens the base picker.
+- **Set checkout** in the palette, or a click on the footer's `checkout` slot, opens the checkout picker.
 - A click on the footer's `after` slot, or **set after (wait for)…** in the palette, opens the task picker.
 
 ## Save and cancel
@@ -278,12 +281,12 @@ Below the steps, the paper trail lists who did what to the task, newest first. I
 | --- | --- |
 | Created | `created · you 3d` |
 | Status change | `open → started · @claude 2m`, `started · after T202` (its last prerequisite was done) |
-| Assignee, base | `assigned @claude`, `unassigned`, `base ⎇ origin/dev`, `base cleared` |
+| Assignee, base, checkout | `assigned @claude`, `unassigned`, `base ⎇ origin/dev`, `base cleared`, `checkout branch`, `checkout cleared` |
 | Environment | `environment device-664a1c4a…`, the id of that machine, `environment cleared` |
 | Due | `due edited` |
 | Waiting on | `on: you → @pi` |
 | Dispatch | `dispatched tsk/t12-fix from origin/main @ 3333b79`, or `relaunched …` |
-| Cleanup | `cleaned · worktree removed, branch kept` |
+| Cleanup | `cleaned · worktree removed, branch kept`, `cleaned · project folder and branch kept` |
 | Edits | `title edited`, `notes edited`, `after edited`: which fields, never the text |
 | Steps | `step added`, `step checked` |
 | Artifacts | `artifact added · PR #42 · https://example.com/pull/42`, `artifact labeled …`, `artifact removed …` |

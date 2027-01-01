@@ -15,8 +15,8 @@ use super::apply;
 use super::change::{Change, Changes, EditTask, NewTask, SetStatus, StepChange, TaskRef};
 use super::view::{Seen, TaskView, Viewer};
 use crate::domain::{
-    AssigneeKind, Block, BlockKind, BlockOn, DomainState, EnvId, HumanStatus, Reply, Step, Task,
-    TaskScope,
+    AssigneeKind, Block, BlockKind, BlockOn, CheckoutMode, DomainState, EnvId, HumanStatus, Reply,
+    Step, Task, TaskScope,
 };
 use crate::transport::RpcError;
 
@@ -36,6 +36,8 @@ pub(crate) enum Field {
     Assignee,
     Base,
     Env,
+    /// Where its agent works.
+    Checkout,
     Project,
     Thread,
     Due,
@@ -44,7 +46,7 @@ pub(crate) enum Field {
 
 impl Field {
     /// Every part of a task, but not the task itself.
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 14] = [
         Self::Title,
         Self::Status,
         Self::Block,
@@ -54,6 +56,7 @@ impl Field {
         Self::Assignee,
         Self::Base,
         Self::Env,
+        Self::Checkout,
         Self::Project,
         Self::Thread,
         Self::Due,
@@ -63,13 +66,20 @@ impl Field {
 
 /// What decides where and with which agent a task is launched. Two sides that each changed one of
 /// these would together launch what neither of them chose, so they are one thing.
-const SETTINGS: [Field; 4] = [Field::Assignee, Field::Base, Field::Env, Field::Project];
-
-/// What an agent that starts by itself would work by: all of it is one thing then.
-const LAUNCH: [Field; 9] = [
+const SETTINGS: [Field; 5] = [
     Field::Assignee,
     Field::Base,
     Field::Env,
+    Field::Checkout,
+    Field::Project,
+];
+
+/// What an agent that starts by itself would work by: all of it is one thing then.
+const LAUNCH: [Field; 10] = [
+    Field::Assignee,
+    Field::Base,
+    Field::Env,
+    Field::Checkout,
     Field::Project,
     Field::Title,
     Field::Notes,
@@ -92,6 +102,7 @@ pub(crate) struct TaskBase {
     pub(crate) assignee_kind: AssigneeKind,
     pub(crate) base: Option<String>,
     pub(crate) machine: Option<EnvId>,
+    pub(crate) checkout: Option<CheckoutMode>,
     pub(crate) due: Option<String>,
     pub(crate) after: Vec<u64>,
     pub(crate) after_ids: Vec<Uuid>,
@@ -116,6 +127,7 @@ impl TaskBase {
             assignee_kind: task.assignee_kind,
             base: task.base.clone(),
             machine: task.machine.clone(),
+            checkout: task.checkout,
             due: task.due.clone(),
             after: task.after.clone(),
             after_ids: task.after_ids.clone(),
@@ -145,6 +157,7 @@ impl TaskBase {
             }
             Field::Base => self.base.clone_from(&other.base),
             Field::Env => self.machine.clone_from(&other.machine),
+            Field::Checkout => self.checkout = other.checkout,
             Field::Project => self.project.clone_from(&other.project),
             Field::Thread => self.thread.clone_from(&other.thread),
             Field::Due => self.due.clone_from(&other.due),
@@ -171,6 +184,7 @@ impl TaskBase {
             }
             Field::Base => task.base.clone_from(&self.base),
             Field::Env => task.machine.clone_from(&self.machine),
+            Field::Checkout => task.checkout = self.checkout,
             Field::Project => {
                 task.scope = match &self.project {
                     Some(path) => TaskScope::Project { path: path.clone() },
@@ -223,6 +237,7 @@ impl TaskBase {
             }
             Field::Base => self.base == other.base,
             Field::Env => self.machine == other.machine,
+            Field::Checkout => self.checkout == other.checkout,
             Field::Project => self.project == other.project,
             Field::Thread => self.thread == other.thread,
             Field::Due => self.due == other.due,
@@ -247,6 +262,7 @@ impl TaskBase {
             Field::Assignee => json!(self.assignee),
             Field::Base => json!(self.base),
             Field::Env => json!(self.machine),
+            Field::Checkout => json!(self.checkout),
             Field::Project => json!(self.project),
             Field::Thread => json!(self.thread),
             Field::Due => json!(self.due),
@@ -428,6 +444,7 @@ fn edited(edit: &EditTask) -> impl Iterator<Item = Field> {
         assignee,
         base,
         machine,
+        checkout,
         due,
         after,
         after_ids,
@@ -441,6 +458,7 @@ fn edited(edit: &EditTask) -> impl Iterator<Item = Field> {
         (assignee.is_some(), Field::Assignee),
         (base.is_some(), Field::Base),
         (machine.is_some(), Field::Env),
+        (checkout.is_some(), Field::Checkout),
         (due.is_some(), Field::Due),
         (after.is_some() || after_ids.is_some(), Field::After),
         (on.is_some(), Field::Block),
@@ -512,6 +530,7 @@ fn done_already(change: &Change, now: &TaskBase) -> BTreeSet<Field> {
                 ),
                 (edit.base.as_ref() == Some(&now.base), Field::Base),
                 (edit.machine.as_ref().is_some_and(env), Field::Env),
+                (edit.checkout == Some(now.checkout), Field::Checkout),
                 (edit.due.as_ref() == Some(&now.due), Field::Due),
             ]
             .into_iter()
@@ -640,6 +659,7 @@ impl Field {
             Self::Assignee => "assignee",
             Self::Base => "base",
             Self::Env => "env",
+            Self::Checkout => "checkout",
             Self::Project => "project",
             Self::Thread => "thread",
             Self::Due => "due",
@@ -836,6 +856,7 @@ fn differs_from(add: &NewTask, home: &TaskBase) -> Vec<Field> {
         (add.thread == home.thread, Field::Thread),
         (add.assignee == home.assignee, Field::Assignee),
         (add.base == home.base, Field::Base),
+        (add.checkout == home.checkout, Field::Checkout),
         (add.due == home.due, Field::Due),
         (add.steps.iter().eq(steps), Field::Steps),
     ]
@@ -876,6 +897,9 @@ pub(crate) fn told(task: &TaskBase, field: Field, name: impl Fn(Uuid) -> String)
         Field::Assignee => or(&task.assignee, "nobody"),
         Field::Base => or(&task.base, "none"),
         Field::Env => task.machine.as_ref().map_or("any".into(), EnvId::to_string),
+        Field::Checkout => task
+            .checkout
+            .map_or("default".into(), |checkout| checkout.name().into()),
         Field::Project => or(&task.project, "desk"),
         Field::Thread => or(&task.thread, "none"),
         Field::Due => or(&task.due, "none"),

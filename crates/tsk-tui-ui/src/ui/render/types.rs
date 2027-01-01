@@ -630,6 +630,8 @@ pub enum QueueHitTarget {
     FormScope,
     /// Shared-form assignee portion of the task-page footer.
     FormAssignee,
+    /// Shared-form checkout portion of the task-page footer.
+    FormCheckout,
     /// Shared-form `runs on` portion of the task-page footer.
     FormEnv,
     /// Shared-form dispatch base portion of the task-page footer.

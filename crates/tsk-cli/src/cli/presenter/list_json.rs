@@ -2,7 +2,7 @@
 
 use crate::cli::list::{ListOutput, ListResult};
 use crate::cli::steps::StepLine;
-use crate::domain::{HumanStatus, TaskName};
+use crate::domain::{CheckoutMode, HumanStatus, TaskName};
 
 /// The keys a filtered `--json` row can carry, for `--fields`.
 pub(super) const ROW_FIELDS: &[&str] = &[
@@ -14,6 +14,7 @@ pub(super) const ROW_FIELDS: &[&str] = &[
     "base",
     "before",
     "block",
+    "checkout",
     "due",
     "env",
     "group",
@@ -42,6 +43,7 @@ pub(super) const DIRECT_FIELDS: &[&str] = &[
     "base",
     "before",
     "block",
+    "checkout",
     "dispatch",
     "due",
     "env",
@@ -486,6 +488,8 @@ struct DirectRow<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     env: &'a Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    checkout: Option<CheckoutMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     approval: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     due: &'a Option<String>,
@@ -532,6 +536,7 @@ fn direct_row(result: &ListResult) -> DirectRow<'_> {
         assignee_kind: row.assignee_kind,
         base: &row.base,
         env: &row.env,
+        checkout: row.checkout,
         approval: row.approval,
         due: &row.due,
         thread: &row.thread,

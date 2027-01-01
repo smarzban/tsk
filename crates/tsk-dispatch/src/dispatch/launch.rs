@@ -563,7 +563,10 @@ fn launch_here_with_settings(
     }
     // A runner's launch is approved for a worktree at one commit, whatever its settings say.
     let in_folder = eligible.asked.is_none()
-        && dispatch_settings.checkout_for(profile, settings.as_ref()).0 == CheckoutMode::Branch;
+        && dispatch_settings
+            .checkout_for(task.checkout, profile, settings.as_ref())
+            .0
+            == CheckoutMode::Branch;
     // What a note says of this launch: complete but for what the step it names still makes.
     let creating = |root: Option<PathBuf>, branch: &str, base: LaunchBase| LaunchNote {
         stage: LaunchStage::Creating,

@@ -285,10 +285,11 @@ checkout = "worktree"
 
 The first one that is set decides:
 
-1. `checkout` in the assignee's [`[agent.<name>]`](#agent-profiles)
-2. `checkout` in [`[project."<path>"]`](#project-settings)
-3. `checkout` in `[dispatch]`
-4. `worktree`
+1. The task's own [checkout](/docs/dispatch/#worktree-or-branch)
+2. `checkout` in the assignee's [`[agent.<name>]`](#agent-profiles)
+3. `checkout` in [`[project."<path>"]`](#project-settings)
+4. `checkout` in `[dispatch]`
+5. `worktree`
 
 A change counts for the next dispatch. A task that is dispatched keeps its place until you clean it up.
 

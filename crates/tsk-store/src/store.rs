@@ -248,6 +248,7 @@ fn migrate_v9_to_v10(mut document: serde_json::Value) -> Result<serde_json::Valu
 /// v10 -> v11: where an agent works. All of it is absent when unused, so a v10 document, or a v10
 /// line of `trash.jsonl`, which no migration touches, reads as v11 as it is. v11 adds:
 ///
+/// - A task's `checkout`, the `checkout_set` event with its detail, and the `set_checkout` undo entry.
 /// - The `project_folder` outcome of a cleanup.
 fn migrate_v10_to_v11(document: serde_json::Value) -> Result<serde_json::Value, StoreError> {
     Ok(document)

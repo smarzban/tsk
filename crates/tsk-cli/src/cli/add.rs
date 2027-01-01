@@ -11,8 +11,8 @@ use crate::cli::home::words::split_home;
 use crate::cli::parser::{parse_after, FlagAdd, TaskAddress};
 use crate::dispatch::exec::BaseChecks;
 use crate::domain::{
-    normalize_thread, thread_refusal_message, Assignee, DomainState, HumanStatus, ProvenanceOrigin,
-    TaskName, TaskScope,
+    normalize_thread, thread_refusal_message, Assignee, CheckoutMode, DomainState, HumanStatus,
+    ProvenanceOrigin, TaskName, TaskScope,
 };
 use crate::homes::HomeName;
 
@@ -119,6 +119,8 @@ struct PlanItem {
     assignee: Option<String>,
     /// Missing and JSON null both use dispatch's default base resolution.
     base: Option<String>,
+    /// Missing and JSON null both leave it to the settings.
+    checkout: Option<CheckoutMode>,
     /// Missing and JSON null both leave the item undated.
     due: Option<String>,
     /// What the new task runs after: task numbers and `@ref`s to other items of the plan.
@@ -146,6 +148,7 @@ struct ResolvedPlanItem {
     thread: Option<String>,
     assignee: Option<Assignee>,
     base: Option<String>,
+    checkout: Option<CheckoutMode>,
     due: Option<String>,
     after: Vec<AfterRef>,
     plan_ref: Option<String>,
@@ -253,6 +256,7 @@ pub fn run(input: FlagAdd, context: &InvocationContext) -> Result<FlagAddResult,
     let notes = input.notes.filter(|notes| !notes.trim().is_empty());
     let thread = input.thread;
     let base = input.base;
+    let checkout = input.checkout;
     let env = input.env;
     // Before the lock; the transaction below refuses in its own order, from what this finds.
     if let Some(base) = base.as_deref() {
@@ -306,6 +310,7 @@ pub fn run(input: FlagAdd, context: &InvocationContext) -> Result<FlagAddResult,
                 assignee.as_ref(),
                 base.as_deref(),
                 env.as_ref(),
+                checkout,
                 due.as_deref(),
             ) {
                 Ok(FlagAddResult::Existing {
@@ -341,6 +346,9 @@ pub fn run(input: FlagAdd, context: &InvocationContext) -> Result<FlagAddResult,
                     }
                 };
                 if let Err(error) = domain.set_env_on_create(id, env) {
+                    return Ok((Err(AddError::Store(error.to_string())), false));
+                }
+                if let Err(error) = domain.set_checkout_on_create(id, checkout) {
                     return Ok((Err(AddError::Store(error.to_string())), false));
                 }
                 if let Err(error) = domain.set_due_on_create(id, due) {
@@ -668,6 +676,7 @@ fn create_plan_item(
         item.assignee.as_ref(),
         item.base.as_deref(),
         None,
+        item.checkout,
         item.due.as_deref(),
     ) {
         return Ok(PlanOutcome::Existing(Existing {
@@ -696,6 +705,9 @@ fn create_plan_item(
             item.base,
         )
         .expect("plan item titles and threads are validated before domain creation");
+    domain
+        .set_checkout_on_create(id, item.checkout)
+        .expect("the plan item was just created");
     domain
         .set_due_on_create(id, item.due)
         .expect("plan item due dates are validated before domain creation");
@@ -819,6 +831,7 @@ fn resolve_plan_items(
             thread: item.thread,
             assignee,
             base: item.base,
+            checkout: item.checkout,
             due: item.due,
             after: item.after,
             plan_ref: item.plan_ref,
@@ -852,6 +865,7 @@ pub(super) fn existing_task<'a>(
     assignee: Option<&Assignee>,
     base: Option<&str>,
     env: Option<&crate::domain::EnvId>,
+    checkout: Option<CheckoutMode>,
     due: Option<&str>,
 ) -> Option<&'a crate::domain::Task> {
     // Notice rows are board-only (no CLI address reaches them, not even their UUID) and
@@ -869,6 +883,7 @@ pub(super) fn existing_task<'a>(
                 && task.assigned().as_ref() == assignee
                 && task.base.as_deref() == base
                 && task.env.as_ref() == env
+                && task.checkout == checkout
                 && task.due.as_deref() == due
         })
         .map(|task| &**task)
@@ -914,9 +929,9 @@ fn valid_ref(name: &str) -> bool {
 }
 
 /// Every key a plan item may hold.
-const PLAN_FIELDS: [&str; 11] = [
-    "title", "notes", "project", "thread", "assignee", "base", "due", "steps", "status", "after",
-    "ref",
+const PLAN_FIELDS: [&str; 12] = [
+    "title", "notes", "project", "thread", "assignee", "base", "checkout", "due", "steps",
+    "status", "after", "ref",
 ];
 
 fn parse_plan_fields(i: usize, value: &Value) -> Result<PlanItem, Failed> {
@@ -1040,6 +1055,20 @@ fn parse_plan_fields(i: usize, value: &Value) -> Result<PlanItem, Failed> {
                 "base must be a string or null",
             ));
         }
+    };
+    let checkout = match object.get("checkout") {
+        None | Some(Value::Null) => None,
+        Some(value) => match value.as_str().and_then(CheckoutMode::parse) {
+            Some(checkout) => Some(checkout),
+            None => {
+                return Err(fail_item(
+                    i,
+                    Some(trimmed_title),
+                    "invalid-item",
+                    "checkout must be worktree, branch, or null",
+                ));
+            }
+        },
     };
     let due = match object.get("due") {
         None | Some(Value::Null) => None,
@@ -1166,6 +1195,7 @@ fn parse_plan_fields(i: usize, value: &Value) -> Result<PlanItem, Failed> {
         thread,
         assignee,
         base,
+        checkout,
         due,
         after,
         plan_ref: None,
@@ -1209,6 +1239,8 @@ mod tests {
             unassign: false,
             base: None,
             clear_base: false,
+            checkout: None,
+            clear_checkout: false,
             env: None,
             clear_env: false,
             due: None,

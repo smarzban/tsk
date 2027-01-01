@@ -11,8 +11,8 @@ use crate::cli::home::HomeBoard;
 use crate::cli::serve::rpc::change::Changes;
 use crate::domain::{
     normalize_thread, ArtifactDraft, Assignee, BlockDraft, BlockKind, BlockOn, BlockPatch,
-    CheckState, DomainState, HumanStatus, ProvenanceOrigin, ReviewDraft, ReviewPatch, Task,
-    TaskEdit, TaskScope, OWNER,
+    CheckState, CheckoutMode, DomainState, HumanStatus, ProvenanceOrigin, ReviewDraft, ReviewPatch,
+    Task, TaskEdit, TaskScope, OWNER,
 };
 
 /// A task without what Home gives it by itself: when, by which device, and how it is told.
@@ -135,6 +135,8 @@ fn a_change_on_a_copy_comes_to_the_same_at_home() {
         let sam = Assignee::person("sam");
         state.assign(one, Some(sam)).expect("assign");
         state.set_base(one, text("main")).expect("base");
+        let branch = Some(CheckoutMode::Branch);
+        state.set_checkout_batch(&[one], branch).expect("checkout");
         state.set_task_env(one, Some(machine.clone())).expect("env");
         state.set_after(one, &[2, 3]).expect("after");
     });
@@ -149,6 +151,7 @@ fn a_change_on_a_copy_comes_to_the_same_at_home() {
         state.edit_task(one, &edit).expect("edit");
         state.assign(one, None).expect("assign");
         state.set_base(one, None).expect("base");
+        state.set_checkout_batch(&[one], None).expect("checkout");
         state.set_task_env(one, None).expect("env");
         state.set_after(one, &[3]).expect("after");
     });

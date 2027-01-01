@@ -12,6 +12,7 @@ use crate::agents::{
 };
 use crate::domain::{
     AgentHost, CheckoutMode, Dispatch, DomainState, EnvId, HumanStatus, TargetEnv, Task, TaskScope,
+    BRANCH_ELSEWHERE,
 };
 
 use super::{
@@ -305,6 +306,9 @@ fn check_inner(
     };
     // The other machine has the repository, the profiles and the host to check.
     if let Some(env) = env {
+        if task.checkout == Some(CheckoutMode::Branch) {
+            return Err(DispatchError::OtherEnvironment(BRANCH_ELSEWHERE.into()));
+        }
         let project =
             project_there(state, &task.scope, &env).map_err(DispatchError::OtherEnvironment)?;
         let checkouts_here = checkouts_here(state, &task.scope);
@@ -446,7 +450,8 @@ pub fn preview_prompt(
     let mut worktree_source = WorktreeSource::Default;
     let mut cleaned = false;
     let live = task.dispatch.as_ref().filter(|record| !record.cleaned);
-    let (mut checkout, checkout_source) = dispatch_settings.checkout_for(profile, settings);
+    let (mut checkout, checkout_source) =
+        dispatch_settings.checkout_for(task.checkout, profile, settings);
     if let (Some(project), Some(record)) = (&project, live) {
         checkout = match is_project_folder(project, Path::new(&record.worktree)) {
             true => CheckoutMode::Branch,

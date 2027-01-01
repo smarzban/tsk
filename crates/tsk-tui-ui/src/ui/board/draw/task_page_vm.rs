@@ -4,7 +4,7 @@ use std::path::Path;
 
 use uuid::Uuid;
 
-use crate::domain::{HumanStatus, TaskScope};
+use crate::domain::{CheckoutMode, HumanStatus, TaskScope};
 use crate::ui::capture::CaptureField;
 use crate::ui::edit::{
     escaped_line_window, wrap_text_line_count, wrap_text_lines, wrapped_draft_rows,
@@ -348,7 +348,18 @@ pub(super) fn build_task_page_overlay<'a>(
             .and_then(|task| task.due.as_deref())
             .map(|due| format!("due {}", terminal_text(due)))
     };
-    for segment in [due_segment, after_segment, before_segment]
+    // `checkout branch` after the base, only where the task itself says it; an edit session keeps a
+    // bare `checkout` in reach.
+    let shown_checkout = match bound_task {
+        _ if editing_links => form.checkout,
+        Some(task) => task.checkout,
+        None => None,
+    };
+    let checkout_segment = match shown_checkout {
+        Some(checkout) => Some(format!("checkout {}", checkout.name())),
+        None => editing_links.then(|| "checkout".to_string()),
+    };
+    for segment in [checkout_segment, due_segment, after_segment, before_segment]
         .into_iter()
         .flatten()
     {
@@ -577,6 +588,15 @@ pub(super) fn build_task_page_overlay<'a>(
                 });
             }
             dispatch_lines.push(format!("when {when} ago"));
+            // The agent stays where it was launched, whatever the task says by now.
+            let asked = bound_task.and_then(|task| task.checkout);
+            let there = match in_folder {
+                true => CheckoutMode::Branch,
+                false => CheckoutMode::Worktree,
+            };
+            if let Some(asked) = asked.filter(|asked| !dispatch.cleaned && *asked != there) {
+                dispatch_lines.push(format!("checkout {} counts after a cleanup", asked.name()));
+            }
             for line in dispatch_lines {
                 notes_rows.extend(
                     wrap_text_lines(&line, notes_width)
@@ -643,6 +663,7 @@ pub(super) fn build_task_page_overlay<'a>(
         BoardInputMode::SelectThread | BoardInputMode::EditThread => Some(CaptureField::Thread),
         BoardInputMode::SelectDue | BoardInputMode::EditDue => Some(CaptureField::Due),
         BoardInputMode::SelectBase => Some(CaptureField::Base),
+        BoardInputMode::SelectCheckout => Some(CaptureField::Checkout),
         BoardInputMode::SelectEnv => Some(CaptureField::Env),
         BoardInputMode::SelectAfter => Some(CaptureField::After),
         BoardInputMode::EditScope => Some(CaptureField::Scope),

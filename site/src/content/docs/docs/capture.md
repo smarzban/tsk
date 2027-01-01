@@ -24,7 +24,7 @@ Add a task without leaving your work: quick-add on the board, the Herdr or Rex p
 
 ## Details
 
-Press `Tab` on the line to open the full draft in Notes. It holds the task page's fields in the same [order](/docs/task-page/#edit): notes, steps, assignee, environment when other machines have joined, base, due, after, thread, and scope.
+Press `Tab` on the line to open the full draft in Notes. It holds the task page's fields in the same [order](/docs/task-page/#edit): notes, steps, assignee, environment when other machines have joined, base, checkout, due, after, thread, and scope.
 
 - `shift+Enter` saves.
 - `Esc` returns to the line. `Tab` brings your details back while the line is unchanged.
@@ -44,7 +44,7 @@ Title tokens or the draft's Scope field change the destination. Archived project
 
 ## Title tokens
 
-Set a project, thread, assignee, environment, base branch, due day, or the tasks to run after while you type the title:
+Set a project, thread, assignee, environment, base branch, checkout, due day, or the tasks to run after while you type the title:
 
 ```text
 Fix login timeout !p atlas !t auth !a reviewer !b main
@@ -64,15 +64,18 @@ Buy coffee !p !a
 | `!e` | Wherever the project runs |
 | `!e devbox` | That [other machine](/docs/environments/), by name or id |
 | `!b branch` | The dispatch base: an existing local or remote branch in the task's repository |
+| `!c` | Checkout as [`config.toml`](/docs/storage/#checkout) says |
+| `!c worktree`, `!c branch` | Where the agent [works](/docs/dispatch/#worktree-or-branch): in a worktree, or on a new branch in the project folder |
 | `!d 2026-11-30` | The due day, written `YYYY-MM-DD`, or `2026-8-8` with a one-digit month or day |
 | `!w T202` | Run after T202 ("wait for"). Repeat for several. `!w 202` works too |
 
-- Each token takes one word. Put a bare `!p`, `!t`, `!a`, `!e`, or `!b` at the end, or before another token or a `#word`, to clear that field.
+- Each token takes one word. Put a bare `!p`, `!t`, `!a`, `!e`, `!b`, or `!c` at the end, or before another token or a `#word`, to clear that field.
 - Tokens leave the saved title, and the remaining words join with single spaces. A title is required.
 - `!p name` must match one project the board knows: one with tasks, or the launch repository. Otherwise the draft stays open and says so, such as `project atlss is not on the board`. An archived project refuses with `project atlas is archived`.
 - `!p` creates a project only from an existing absolute directory, `/…` or `~/…`. A relative path or a file keeps the draft open.
 - `!e` must name a machine that has joined the board. Otherwise the draft stays open and says so: `the board knows no environment nas`.
 - `!b` is checked against the branches on disk, without fetching. An unknown branch refuses on save and keeps the draft open. For a task on another machine, tsk asks that machine's [runner](/docs/dispatch/#on-another-machine): the first save may say `asking devbox for its branches`, then press `Enter` again. [Base branch](/docs/dispatch/#base-branch).
+- `!c` takes `worktree` or `branch` only. The name of a branch goes after `!b`.
 - `!d` needs a real calendar day. A missing value, wrong format, or nonexistent date keeps the draft open (`due 2026-02-30: that day does not exist in the calendar`).
 - `!w` takes any task number on the board, in any project. A missing or done task refuses and keeps the draft open. [After](/docs/board/#after).
 

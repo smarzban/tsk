@@ -572,7 +572,7 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   side changed is taken, what both changed is a `Conflict` and changes nothing. A new field of a task that
   can be changed from elsewhere needs a `Field` there. It runs before `make_all` and the judge, which look
   at the merged result like at any change.
-- Assignee, base, env and project are one thing in a merge, and with title, notes, steps, `after` and
+- Assignee, base, checkout, env and project are one thing in a merge, and with title, notes, steps, `after` and
   status they are one for a task whose agent starts by itself (`SETTINGS`, `LAUNCH`): two halves would
   launch what neither side chose.
 - A task that is not on the board, or not for this device, is a conflict in the same words
@@ -896,6 +896,14 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   (registered with git, matching the herdr entry's path, never the project root). It runs
   off the event loop after the completion is saved; quit waits for it. A missing worktree
   converges to `cleaned`. CLI `status done` never prompts.
+- A dispatch whose recorded `worktree` is the project's own folder works there, on a branch
+  (`system/in_place.rs`). That path is the only sign of it. Cleanup and undo look for it before any code
+  that removes a checkout (`CleanupPreview::in_folder`, `undo_without_agent`).
+- A switch of that folder refuses uncommitted work, never stashes, and never replaces an ignored file. It
+  also refuses beside another task in the same checkout (`refuse_held`). The launch notes are read before
+  the board, and each launch has its note before it looks: two at once both see the other.
+- A runner makes a worktree whatever `checkout` says, since its approval names one commit. A task that
+  asks for `branch` is never approved or launched there (`BRANCH_ELSEWHERE`), so the manifest has no field for it.
 - Every `git worktree remove` is marked in `cleanups/`, may take minutes, and outlives tsk, on
   every platform. The mark names git's process id. While that process runs, within the
   removal's deadline, a look keeps the mark. Once it has ended, a look that finds every tracked

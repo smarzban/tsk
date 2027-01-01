@@ -6,7 +6,9 @@ use std::path::Path;
 use uuid::Uuid;
 
 use crate::domain::EnvId;
-use crate::domain::{Assignee, BlockKey, BlockKind, BlockOn, HumanStatus, Task, TaskScope};
+use crate::domain::{
+    Assignee, BlockKey, BlockKind, BlockOn, CheckoutMode, HumanStatus, Task, TaskScope,
+};
 use crate::scope::PathIdentityCache;
 use crate::ui::queue::{
     AssigneeFilter, EnvFilter, GroupBy, ProjectFilter, ProjectSort, SortBy, ThreadFilter,
@@ -29,6 +31,8 @@ pub enum ListPickerKind {
     WaitingOn,
     /// Explicit dispatch base, including the leading remote-default choice.
     Base,
+    /// Where a task's agent works: a worktree, or a branch in the project folder.
+    Checkout,
     /// The machine a task runs on, on a board linked to others.
     Env,
     /// The tasks a task runs after: a search box over the tasks, the chosen ones pinned on top.
@@ -79,6 +83,8 @@ pub enum ListPickerValue {
     TypedName,
     /// Set this exact branch name, or clear the explicit base with `None`.
     Base(Option<String>),
+    /// Work there, or where the settings say with `None`.
+    Checkout(Option<CheckoutMode>),
     /// Run on this machine, or wherever the project does with `None`.
     Env(Option<EnvId>),
     /// A task-picker match the target may run after.
@@ -230,6 +236,14 @@ pub(in crate::ui::board) struct BasePickerTarget {
     pub(super) selection_pending: bool,
 }
 
+/// What the checkout picker applies to, captured when it opened. An edit-ring picker updates only
+/// its form's draft; every other target is one atomic, undoable domain batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::ui::board) struct CheckoutPickerTarget {
+    pub ids: Vec<Uuid>,
+    pub edit_draft: bool,
+}
+
 /// What the environment picker applies to, captured when it opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::ui::board) enum EnvPickerTarget {
@@ -304,6 +318,7 @@ pub(in crate::ui::board) struct ListPickerState {
     pub base_target: Option<BasePickerTarget>,
     pub after_target: Option<AfterPickerTarget>,
     pub env_target: Option<EnvPickerTarget>,
+    pub checkout_target: Option<CheckoutPickerTarget>,
     /// Source index of the option the board currently applies (painted `✓`).
     pub active: Option<usize>,
     /// The tabbed filter pickers keep the inactive tab here; `None` for single lists.
@@ -468,6 +483,7 @@ impl BoardModel {
                 base_target: None,
                 after_target: None,
                 env_target: None,
+                checkout_target: None,
                 active: thread_active,
                 tabs: Some(tabs),
             },
@@ -599,6 +615,7 @@ impl BoardModel {
                 base_target: None,
                 after_target: None,
                 env_target: None,
+                checkout_target: None,
                 active,
                 tabs: Some(ListPickerTabs {
                     active_tab: tab,
@@ -764,6 +781,7 @@ impl BoardModel {
                 base_target: None,
                 after_target: None,
                 env_target: None,
+                checkout_target: None,
                 active: Some(selected),
                 tabs: None,
             },
@@ -884,6 +902,48 @@ impl BoardModel {
         self.open_desk_filter_picker(next);
     }
 
+    /// Open the checkout picker with `current` under the cursor: what clears the choice first.
+    pub(in crate::ui::board) fn open_checkout_picker(
+        &mut self,
+        target: CheckoutPickerTarget,
+        current: Option<CheckoutMode>,
+    ) {
+        let option = |checkout: Option<CheckoutMode>| ListPickerOption {
+            label: match checkout {
+                None => "default (config.toml)",
+                Some(CheckoutMode::Worktree) => "worktree",
+                Some(CheckoutMode::Branch) => "branch in the project folder",
+            }
+            .to_string(),
+            count: None,
+            value: ListPickerValue::Checkout(checkout),
+        };
+        let choices = CheckoutMode::ALL.map(Some);
+        let options: Vec<_> = [None].into_iter().chain(choices).map(option).collect();
+        let selected = options
+            .iter()
+            .position(|option| option.value == ListPickerValue::Checkout(current))
+            .unwrap_or(0);
+        self.ui.open_picker(
+            ListPickerState {
+                kind: ListPickerKind::Checkout,
+                tab: FilterTab::Threads,
+                options,
+                selected,
+                query: String::new(),
+                assignee_target: None,
+                on_target: None,
+                base_target: None,
+                after_target: None,
+                env_target: None,
+                checkout_target: Some(target),
+                active: None,
+                tabs: None,
+            },
+            PickerReturn::Beneath,
+        );
+    }
+
     /// Open the group-by picker (bare `g`) on any task board.
     pub(in crate::ui::board) fn open_group_picker(&mut self) {
         if self.projects_overview() {
@@ -915,6 +975,7 @@ impl BoardModel {
                 base_target: None,
                 after_target: None,
                 env_target: None,
+                checkout_target: None,
                 active: Some(selected),
                 tabs: None,
             },
@@ -964,6 +1025,7 @@ impl BoardModel {
                 base_target: None,
                 after_target: None,
                 env_target: None,
+                checkout_target: None,
                 active: Some(selected),
                 tabs: None,
             },

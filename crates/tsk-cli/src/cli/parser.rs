@@ -9,7 +9,9 @@ use super::artifacts::ArtifactsAction;
 use super::checks::ChecksAction;
 use super::home::words::HomeWords;
 use super::steps::{StepPlacement, StepsAction};
-use crate::domain::{normalize_thread, thread_refusal_message, CheckState, Handle, HumanStatus};
+use crate::domain::{
+    normalize_thread, thread_refusal_message, CheckState, CheckoutMode, Handle, HumanStatus,
+};
 
 /// A direct task operand: the internal UUID, its human task number, or the handle of one that
 /// Home has yet to number.
@@ -773,6 +775,9 @@ pub struct FlagEdit {
     pub clear_thread: bool,
     pub base: Option<String>,
     pub clear_base: bool,
+    /// `--checkout`: where the task's agent works.
+    pub checkout: Option<CheckoutMode>,
+    pub clear_checkout: bool,
     /// `--env`: a linked environment as typed, looked up when the edit runs.
     pub env: Option<String>,
     pub clear_env: bool,
@@ -800,6 +805,12 @@ pub struct FlagEdit {
 pub fn parse_assignee(value: &str) -> Result<String, String> {
     normalize_thread(value.strip_prefix('@').unwrap_or(value))
         .map_err(|error| format!("invalid assignee name · {}", thread_refusal_message(error)))
+}
+
+/// Parse one `--checkout` value.
+fn parse_checkout(value: &str) -> Result<CheckoutMode, String> {
+    CheckoutMode::parse(value)
+        .ok_or_else(|| format!("invalid --checkout value {value} · use worktree or branch"))
 }
 
 /// Parse one `--thread` value by the thread rules.
@@ -834,6 +845,8 @@ pub fn parse_flag_edit(args: &[String]) -> Result<FlagEdit, String> {
         clear_thread: false,
         base: None,
         clear_base: false,
+        checkout: None,
+        clear_checkout: false,
         env: None,
         clear_env: false,
         due: None,
@@ -872,6 +885,10 @@ pub fn parse_flag_edit(args: &[String]) -> Result<FlagEdit, String> {
             parsed.base = Some(base);
             continue;
         }
+        if let Some(checkout) = cursor.take_value_flag("--checkout")? {
+            parsed.checkout = Some(parse_checkout(&checkout)?);
+            continue;
+        }
         if let Some(env) = cursor.take_value_flag("--env")? {
             parsed.env = Some(env);
             continue;
@@ -900,6 +917,7 @@ pub fn parse_flag_edit(args: &[String]) -> Result<FlagEdit, String> {
             "--unassign" => parsed.unassign = true,
             "--clear-thread" => parsed.clear_thread = true,
             "--clear-base" => parsed.clear_base = true,
+            "--clear-checkout" => parsed.clear_checkout = true,
             "--clear-env" => parsed.clear_env = true,
             "--clear-due" => parsed.clear_due = true,
             "--clear-after" => parsed.clear_after = true,
@@ -926,6 +944,9 @@ pub fn parse_flag_edit(args: &[String]) -> Result<FlagEdit, String> {
     }
     if parsed.clear_base && parsed.base.is_some() {
         return Err("--clear-base cannot be used with --base".into());
+    }
+    if parsed.clear_checkout && parsed.checkout.is_some() {
+        return Err("--clear-checkout cannot be used with --checkout".into());
     }
     if parsed.clear_env && parsed.env.is_some() {
         return Err("--clear-env cannot be used with --env".into());
@@ -961,7 +982,7 @@ pub fn parse_flag_edit(args: &[String]) -> Result<FlagEdit, String> {
         .collect();
         if let Some(flag) = single.first() {
             return Err(format!(
-                "{flag} takes one task; several tasks take --assignee, --unassign, --base, --clear-base, --env, --clear-env, --after, --clear-after, and --on"
+                "{flag} takes one task; several tasks take --assignee, --unassign, --base, --clear-base, --checkout, --clear-checkout, --env, --clear-env, --after, --clear-after, and --on"
             ));
         }
     }
@@ -1264,6 +1285,8 @@ mod tests {
                 clear_thread: false,
                 base: None,
                 clear_base: false,
+                checkout: None,
+                clear_checkout: false,
                 env: None,
                 clear_env: false,
                 due: None,
@@ -1770,6 +1793,10 @@ pub struct FlagAdd {
     pub base: Option<String>,
     /// Explicitly keep the new task on default base resolution.
     pub clear_base: bool,
+    /// Where the new task's agent works.
+    pub checkout: Option<CheckoutMode>,
+    /// Explicitly leave that to the settings.
+    pub clear_checkout: bool,
     /// The linked environment the task runs on, as typed.
     pub env: Option<String>,
     /// Explicitly leave the environment to the project.
@@ -1838,6 +1865,8 @@ pub fn parse_flag_add(args: &[String]) -> Result<FlagAdd, String> {
         unassign: false,
         base: None,
         clear_base: false,
+        checkout: None,
+        clear_checkout: false,
         env: None,
         clear_env: false,
         due: None,
@@ -1884,6 +1913,11 @@ pub fn parse_flag_add(args: &[String]) -> Result<FlagAdd, String> {
             parsed.has_item_flags = true;
             continue;
         }
+        if let Some(checkout) = cursor.take_value_flag("--checkout")? {
+            parsed.checkout = Some(parse_checkout(&checkout)?);
+            parsed.has_item_flags = true;
+            continue;
+        }
         if let Some(env) = cursor.take_value_flag("--env")? {
             parsed.env = Some(env);
             parsed.has_item_flags = true;
@@ -1925,6 +1959,10 @@ pub fn parse_flag_add(args: &[String]) -> Result<FlagAdd, String> {
                 parsed.clear_base = true;
                 parsed.has_item_flags = true;
             }
+            "--clear-checkout" => {
+                parsed.clear_checkout = true;
+                parsed.has_item_flags = true;
+            }
             "--clear-env" => {
                 parsed.clear_env = true;
                 parsed.has_item_flags = true;
@@ -1956,6 +1994,9 @@ pub fn parse_flag_add(args: &[String]) -> Result<FlagAdd, String> {
     }
     if parsed.clear_base && parsed.base.is_some() {
         return Err("--clear-base cannot be used with --base".into());
+    }
+    if parsed.clear_checkout && parsed.checkout.is_some() {
+        return Err("--clear-checkout cannot be used with --checkout".into());
     }
     if parsed.clear_env && parsed.env.is_some() {
         return Err("--clear-env cannot be used with --env".into());

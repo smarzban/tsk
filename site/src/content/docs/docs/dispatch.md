@@ -114,7 +114,16 @@ When the host cannot say whether the agent still runs, the start is plain and la
 
 By default each agent works in a worktree of its own, so several work in one project at once. An agent can also work on a new branch in the project folder itself. That suits a project with a slow build, or one that only exists on your machine.
 
-[`checkout`](/docs/storage/#checkout) in `config.toml` chooses, for all projects, one project, or one agent.
+A task can choose for itself:
+
+| Where | How |
+| --- | --- |
+| Palette | **set checkout**, for a marked set too |
+| Task page | The **Checkout** field |
+| [Quick-add](/docs/capture/#title-tokens) | `!c branch` or `!c worktree` |
+| CLI | `tsk add --checkout`, `tsk edit --checkout`, and `--clear-checkout` |
+
+For any other task, [`checkout`](/docs/storage/#checkout) in `config.toml` chooses, for all projects, one project, or one agent. `tsk dispatch T12 --show-prompt` says what decided. A change never moves an agent that was launched: it counts after a cleanup.
 
 With `branch`, a launch refuses and changes nothing when:
 
@@ -129,7 +138,7 @@ With `branch`, a launch refuses and changes nothing when:
 - Projects in one repository share its folder, so they share this limit.
 - Cleanup closes the agent's workspace or tab, and nothing else. Your files stay, and the task's branch stays checked out, merged or not.
 - A [reviewer](/docs/task-page/#launch-a-reviewer) needs the task's branch to be checked out.
-- A task [on another machine](#on-another-machine) always gets a worktree.
+- [On another machine](#on-another-machine) an agent always gets a worktree, whatever the settings say. A task that asks for `branch` itself refuses to launch there: clear its checkout first.
 
 ### Names
 
@@ -263,7 +272,7 @@ The task page's footer says `needs approval` or `approved` after the machine's n
 
 With a pinned commit, a base that moved on refuses the launch with `base-moved`. Approve it again.
 
-- An approval is for the task as it is. Changing what the agent goes by, such as the notes or the base, ends it. So does undoing that change.
+- An approval is for the task as it is. Changing what the agent goes by, such as the notes, the base, or the checkout, ends it. So does undoing that change.
 - A failed launch uses the approval up. The task then needs another one.
 - A ready task whose last [prerequisite](/docs/board/#after) is done starts only when it is approved. Otherwise it waits: `T205 left ready: it runs on devbox and needs your approval, tsk approve T205`. It starts as soon as you approve it.
 - `tsk approve T12 --withdraw` takes an approval back, and needs no key.
@@ -378,7 +387,7 @@ worktree  ~/.tsk/worktrees/app/tsk-t12-fix-login-timeout
 
 A relaunch keeps the recorded base and names, even if the task's base changed since. In Herdr, it opens a new workspace on the kept worktree when the old one is closed. After a cleanup, it recreates the worktree from the kept branch, or from the original starting commit when the branch was deleted.
 
-After a cleanup, [`checkout`](/docs/storage/#checkout) decides again between a worktree and the project folder. Git takes a branch in one place only. So while the task's branch is still checked out in the project folder, a relaunch into a worktree refuses: switch that folder to another branch first.
+After a cleanup, the task and the [`checkout`](/docs/storage/#checkout) setting decide again between a worktree and the project folder. Git takes a branch in one place only. So while the task's branch is still checked out in the project folder, a relaunch into a worktree refuses: switch that folder to another branch first.
 
 In Rex, a relaunch picks where the agent runs from what is left in its tab. Panes in your other tabs never count:
 

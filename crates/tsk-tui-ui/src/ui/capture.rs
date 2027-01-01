@@ -41,6 +41,8 @@ pub enum CaptureField {
     Env,
     /// Task-page-only dispatch base chooser. Standalone capture never focuses this field.
     Base,
+    /// Task-page-only chooser of where the agent works. Standalone capture never focuses this field.
+    Checkout,
     /// Task-page-only one-line due day (`YYYY-MM-DD`). Standalone capture never focuses this
     /// field.
     Due,
@@ -309,6 +311,7 @@ impl CaptureModel {
             | CaptureField::Assignee
             | CaptureField::Env
             | CaptureField::Base
+            | CaptureField::Checkout
             | CaptureField::Due
             | CaptureField::After => None,
         }
@@ -324,6 +327,7 @@ impl CaptureModel {
             CaptureField::Assignee
             | CaptureField::Env
             | CaptureField::Base
+            | CaptureField::Checkout
             | CaptureField::Due
             | CaptureField::After => CaptureField::Title,
         };
@@ -339,6 +343,7 @@ impl CaptureModel {
             CaptureField::Assignee
             | CaptureField::Env
             | CaptureField::Base
+            | CaptureField::Checkout
             | CaptureField::Due
             | CaptureField::After => CaptureField::Scope,
         };
@@ -516,6 +521,7 @@ pub fn apply_capture_intent(
                 CaptureField::Assignee
                 | CaptureField::Env
                 | CaptureField::Base
+                | CaptureField::Checkout
                 | CaptureField::Due
                 | CaptureField::After => {}
                 CaptureField::Title | CaptureField::Notes | CaptureField::Thread => {
@@ -535,6 +541,7 @@ pub fn apply_capture_intent(
                 CaptureField::Assignee
                 | CaptureField::Env
                 | CaptureField::Base
+                | CaptureField::Checkout
                 | CaptureField::Due
                 | CaptureField::After => {}
                 CaptureField::Title | CaptureField::Notes | CaptureField::Thread => {
@@ -558,6 +565,7 @@ pub fn apply_capture_intent(
                 CaptureField::Assignee
                 | CaptureField::Env
                 | CaptureField::Base
+                | CaptureField::Checkout
                 | CaptureField::Due
                 | CaptureField::After => {}
                 CaptureField::Title | CaptureField::Thread => {

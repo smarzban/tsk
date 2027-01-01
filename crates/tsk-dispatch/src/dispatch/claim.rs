@@ -557,7 +557,8 @@ pub(super) fn check_stored(
 
 /// Whether `a` and `b` carry identical prompt-facing words and records for a released launch.
 fn same_launch_words(a: &Task, b: &Task) -> bool {
-    (&a.title, &a.notes, &a.steps, &a.base) == (&b.title, &b.notes, &b.steps, &b.base)
+    (&a.title, &a.notes, &a.steps, &a.base, a.checkout)
+        == (&b.title, &b.notes, &b.steps, &b.base, b.checkout)
         && (&a.artifacts, &a.block, &a.past_blocks) == (&b.artifacts, &b.block, &b.past_blocks)
 }
 

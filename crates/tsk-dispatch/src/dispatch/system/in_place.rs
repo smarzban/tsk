@@ -69,7 +69,7 @@ impl SystemDispatchHost {
         if head == Head::Branch(branch.into()) {
             return Ok(None);
         }
-        refuse_changes(project, "then dispatch again")?;
+        refuse_changes(project, "or set the task's checkout to worktree")?;
         let previous = match head {
             Head::Branch(name) => name,
             Head::Commit(commit) => {
@@ -159,7 +159,8 @@ impl SystemDispatchHost {
             };
             if !other.soft_deleted && other.status != HumanStatus::Done {
                 return Err(format!(
-                    "{} works in {}, and only one task can work there; finish it first",
+                    "{} works in {}, and only one task can work there; finish it first, or set \
+                     this task's checkout to worktree",
                     name(other.id),
                     project.display()
                 ));

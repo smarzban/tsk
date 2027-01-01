@@ -210,6 +210,7 @@ fn apply_to_line(
             form.assignee = lifted.assignee;
             form.env = lifted.env;
             form.base = lifted.base;
+            form.checkout = lifted.checkout;
             form.due_from_board = from_board && lifted.due.is_some();
             form.due = crate::ui::edit::seeded_draft(lifted.due.as_deref().unwrap_or_default());
             form.after = lifted.after;
@@ -274,6 +275,7 @@ pub(super) fn quick_add_save(
         lifted.assignee,
         lifted.env,
         lifted.base,
+        lifted.checkout,
         lifted.due,
         &model.linked_branches,
     ) {

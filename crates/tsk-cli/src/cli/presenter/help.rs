@@ -92,7 +92,7 @@ pub(super) fn group(heading: &str, options: &[(&str, &str)]) -> HelpGroup {
 
 /// Usage lines shared by a command's `--help` and its usage errors, so the two never disagree.
 pub(super) const ADD_USAGE: &[&str] = &[
-    "tsk add -t <title> [-n <notes>] [-p <project> | --desk] [--thread <name>] [--assignee <name> | --unassign] [--base <branch> | --clear-base] [--env <name> | --clear-env] [--due <date>] [--step <text>]... [--after <task>]... [--status open|ready] [--json] [--compact] [--home <name>] [--state-dir <dir>]",
+    "tsk add -t <title> [-n <notes>] [-p <project> | --desk] [--thread <name>] [--assignee <name> | --unassign] [--base <branch> | --clear-base] [--checkout worktree|branch | --clear-checkout] [--env <name> | --clear-env] [--due <date>] [--step <text>]... [--after <task>]... [--status open|ready] [--json] [--compact] [--home <name>] [--state-dir <dir>]",
     "tsk add [--file <path|->] [--home <name>] [--state-dir <dir>]",
 ];
 pub(super) const LIST_USAGE: &[&str] = &[
@@ -108,7 +108,7 @@ pub(super) const STATUS_USAGE: &[&str] = &[
     "tsk status <task> review [--done <text>] [--check <text>]... [--next <text>] [--artifact <url|path>]... [--on <who>]",
 ];
 pub(super) const EDIT_USAGE: &[&str] = &[
-    "tsk edit <task>... [--title <title>] [--notes <notes> | --append-notes <text>] [--assignee <name> | --unassign] [--thread <name> | --clear-thread] [--base <branch> | --clear-base] [--env <name> | --clear-env] [--due <date> | --clear-due] [--after <task>]... [--clear-after] [--on <who>] [--json] [--compact] [--home <name>] [--state-dir <dir>]",
+    "tsk edit <task>... [--title <title>] [--notes <notes> | --append-notes <text>] [--assignee <name> | --unassign] [--thread <name> | --clear-thread] [--base <branch> | --clear-base] [--checkout worktree|branch | --clear-checkout] [--env <name> | --clear-env] [--due <date> | --clear-due] [--after <task>]... [--clear-after] [--on <who>] [--json] [--compact] [--home <name>] [--state-dir <dir>]",
 ];
 pub(super) const STEPS_USAGE: &[&str] = &[
     "tsk steps <task> add <text> [<place>] [--json] [--compact] [--home <name>] [--state-dir <dir>]",
@@ -309,6 +309,11 @@ pub fn add_help() -> CliOutput {
                         "dispatch from this existing branch of the project",
                     ),
                     ("--clear-base", "dispatch from the project's default branch"),
+                    (
+                        "--checkout worktree|branch",
+                        "where its agent works: a worktree of its own, or a branch in the project folder",
+                    ),
+                    ("--clear-checkout", "leave that to config.toml"),
                     ("--env <name>", "run on this joined machine, by its name on the board"),
                     ("--clear-env", "run where the project does"),
                     (
@@ -338,6 +343,7 @@ pub fn add_help() -> CliOutput {
                         "notes, thread, assignee, base, due",
                         "strings, as for the flags",
                     ),
+                    ("checkout", "worktree or branch"),
                     (
                         "project",
                         "a name or path; null is the desk",

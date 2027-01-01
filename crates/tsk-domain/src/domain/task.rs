@@ -16,9 +16,10 @@ use super::env::{Admission, AppliedChange, OperationId};
 use super::project::ProjectIntent;
 use super::{
     block_text, current_actor, Artifact, ArtifactError, Block, BlockDraft, BlockField, BlockKey,
-    BlockKind, BlockOn, BlockPatch, CheckState, CleanupOutcome, EditedField, EnvId, EnvRecord,
-    EventDetail, Handle, ProjectOrigin, ProjectRecord, ProvenanceOrigin, Reply, RepositoryOrigin,
-    Resolution, ReviewDraft, ReviewPatch, TaskEvent, TaskEventKind, TaskName, UndoEntry, UNDO_CAP,
+    BlockKind, BlockOn, BlockPatch, CheckState, CheckoutMode, CleanupOutcome, EditedField, EnvId,
+    EnvRecord, EventDetail, Handle, ProjectOrigin, ProjectRecord, ProvenanceOrigin, Reply,
+    RepositoryOrigin, Resolution, ReviewDraft, ReviewPatch, TaskEvent, TaskEventKind, TaskName,
+    UndoEntry, UNDO_CAP,
 };
 use crate::scope::{
     is_local_project_path, is_neutral_project_key, neutral_project_key, parse_remote_project_key,
@@ -270,6 +271,9 @@ pub struct Task {
     /// The environment this task is meant to run on. `None` leaves the choice to its project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<EnvId>,
+    /// Where its agent works. `None` leaves the choice to `config.toml`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<CheckoutMode>,
     /// Optional due date: a calendar day written `YYYY-MM-DD`, checked by [`parse_due`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<String>,
@@ -808,6 +812,7 @@ fn changes_launch(event: &TaskEvent) -> bool {
         | TaskEventKind::ArtifactRemoved
         | TaskEventKind::Assigned
         | TaskEventKind::BaseSet
+        | TaskEventKind::CheckoutSet
         | TaskEventKind::EnvSet => true,
         TaskEventKind::Created
         | TaskEventKind::StatusSet
@@ -855,6 +860,7 @@ pub struct TaskEdit {
     pub thread: Option<Option<String>>,
     pub assignee: Option<Option<Assignee>>,
     pub base: Option<Option<String>>,
+    pub checkout: Option<Option<CheckoutMode>>,
     pub due: Option<Option<String>>,
     pub after: Option<Vec<u64>>,
     /// The prerequisites without a number that go with `after`. `None` leaves those there are,
@@ -933,6 +939,14 @@ fn on_detail(from: &BlockOn, to: &BlockOn) -> Option<EventDetail> {
 fn base_detail(base: &Option<String>) -> Option<EventDetail> {
     Some(EventDetail {
         base: base.clone(),
+        ..EventDetail::default()
+    })
+}
+
+/// Detail of a `checkout_set` event.
+fn checkout_detail(checkout: Option<CheckoutMode>) -> Option<EventDetail> {
+    Some(EventDetail {
+        checkout,
         ..EventDetail::default()
     })
 }
@@ -2322,6 +2336,7 @@ impl DomainState {
             assignee_kind: AssigneeKind::Agent,
             base: None,
             env: None,
+            checkout: None,
             due: None,
             dispatch: None,
             after: Vec::new(),
@@ -3369,6 +3384,60 @@ impl DomainState {
         Ok(())
     }
 
+    /// Say where the agent of each task of an ordered set works, or leave it to `config.toml`, as one
+    /// atomic, undoable action. `Ok(false)` when all of them say so already. An agent that was
+    /// launched stays where it is.
+    pub fn set_checkout_batch(
+        &mut self,
+        ids: &[Uuid],
+        checkout: Option<CheckoutMode>,
+    ) -> Result<bool, DomainError> {
+        let mut entries = Vec::new();
+        for id in self.prevalidate_batch_ids(ids)? {
+            let previous = self.get(id).ok_or(DomainError::UnknownId(id))?.checkout;
+            if previous == checkout {
+                continue;
+            }
+            self.restore_checkout(id, checkout)?;
+            entries.push(UndoEntry::SetCheckout {
+                id,
+                previous,
+                expected_revision: self.task_mut(id)?.revision,
+            });
+        }
+        let entry = match entries.len() {
+            0 => return Ok(false),
+            1 => entries.pop().expect("one checkout undo"),
+            _ => UndoEntry::Batch { entries },
+        };
+        self.undo_stack.push(entry);
+        Ok(true)
+    }
+
+    /// Put `checkout` on a task without recording undo.
+    pub(crate) fn restore_checkout(
+        &mut self,
+        id: Uuid,
+        checkout: Option<CheckoutMode>,
+    ) -> Result<(), DomainError> {
+        let task = self.task_mut(id)?;
+        task.checkout = checkout;
+        let detail = checkout_detail(checkout);
+        let at = SystemTime::now();
+        record_event(task, TaskEventKind::CheckoutSet, at, None, detail);
+        Ok(())
+    }
+
+    /// Say where the agent of a task that was just created works, in the same creation mutation.
+    pub fn set_checkout_on_create(
+        &mut self,
+        id: Uuid,
+        checkout: Option<CheckoutMode>,
+    ) -> Result<(), DomainError> {
+        self.task_mut(id)?.checkout = checkout;
+        Ok(())
+    }
+
     /// Set the environment a task runs on, or clear it, and make the change undoable.
     /// `Ok(false)` when it already holds. A task whose dispatch is not cleaned up refuses.
     pub fn set_task_env(&mut self, id: Uuid, env: Option<EnvId>) -> Result<bool, DomainError> {
@@ -3856,6 +3925,9 @@ impl DomainState {
         if let Some(base) = &edit.base {
             task.base.clone_from(base);
         }
+        if let Some(checkout) = edit.checkout {
+            task.checkout = checkout;
+        }
         if let Some(due) = due {
             task.due = due;
         }
@@ -3905,6 +3977,10 @@ impl DomainState {
         if task.base != before.base {
             let detail = base_detail(&task.base);
             journal(task, [event(TaskEventKind::BaseSet, at, None, detail)]);
+        }
+        if task.checkout != before.checkout {
+            let detail = checkout_detail(task.checkout);
+            journal(task, [event(TaskEventKind::CheckoutSet, at, None, detail)]);
         }
         let steps = [
             (TaskEventKind::StepRenamed, actual_renames.len()),
@@ -4456,6 +4532,9 @@ impl DomainState {
                             UndoEntry::Assign { .. } => task.last_event_at(TaskEventKind::Assigned),
                             UndoEntry::SetBase { .. } => task.last_event_at(TaskEventKind::BaseSet),
                             UndoEntry::SetEnv { .. } => task.last_event_at(TaskEventKind::EnvSet),
+                            UndoEntry::SetCheckout { .. } => {
+                                task.last_event_at(TaskEventKind::CheckoutSet)
+                            }
                             UndoEntry::Block { .. } => task.block.as_ref().map(|block| block.at),
                             // A start that launched records `Dispatched`; a plain or
                             // released start records `StatusSet`. The newer one is the start.

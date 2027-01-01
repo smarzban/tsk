@@ -789,6 +789,7 @@ fn run_edit(args: Vec<String>, context: &InvocationContext) -> CliOutput {
         ("assignee", input.assignee.is_some() || input.unassign),
         ("thread", input.thread.is_some() || input.clear_thread),
         ("base", input.base.is_some() || input.clear_base),
+        ("checkout", input.checkout.is_some() || input.clear_checkout),
         ("env", input.env.is_some() || input.clear_env),
         ("due", input.due.is_some() || input.clear_due),
         ("after", !input.after.is_empty() || input.clear_after),
@@ -807,6 +808,8 @@ fn run_edit(args: Vec<String>, context: &InvocationContext) -> CliOutput {
         && !input.clear_thread
         && input.base.is_none()
         && !input.clear_base
+        && input.checkout.is_none()
+        && !input.clear_checkout
         && input.env.is_none()
         && !input.clear_env
         && input.due.is_none()
@@ -816,7 +819,7 @@ fn run_edit(args: Vec<String>, context: &InvocationContext) -> CliOutput {
         && input.on.is_none()
     {
         return presenter::edit_usage(
-            "title, notes, append-notes, assignee, thread, base, env, due, after, on, --unassign, --clear-thread, --clear-base, --clear-env, --clear-due, or --clear-after is required",
+            "title, notes, append-notes, assignee, thread, base, checkout, env, due, after, on, --unassign, --clear-thread, --clear-base, --clear-checkout, --clear-env, --clear-due, or --clear-after is required",
         );
     }
     let assignee = if input.unassign {
@@ -833,6 +836,11 @@ fn run_edit(args: Vec<String>, context: &InvocationContext) -> CliOutput {
         Some(None)
     } else {
         input.base.map(Some)
+    };
+    let checkout = if input.clear_checkout {
+        Some(None)
+    } else {
+        input.checkout.map(Some)
     };
     let env = if input.clear_env {
         Some(None)
@@ -856,6 +864,7 @@ fn run_edit(args: Vec<String>, context: &InvocationContext) -> CliOutput {
             assignee,
             thread: None,
             base,
+            checkout,
             env,
             due: None,
             after: if input.clear_after {
@@ -880,6 +889,7 @@ fn run_edit(args: Vec<String>, context: &InvocationContext) -> CliOutput {
             assignee,
             thread,
             base,
+            checkout,
             env,
             due,
             after: if input.clear_after {
