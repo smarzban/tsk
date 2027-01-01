@@ -60,10 +60,13 @@ Preconditions:
 - **Manage a project via `tsk project`.** Using `<project_dir>` from `.verify/<run-id>/run.json`, run:
   - `.agents/skills/verify-tsk/scripts/control-tsk cli --run <run-id> --name mgmt-proj-add -- add -t "Project mgmt task" -p "<project_dir>" --json`
   - `.agents/skills/verify-tsk/scripts/control-tsk cli --run <run-id> --name mgmt-proj-title -- project title "<project_dir>" "Alpha Board"`
+  - `.agents/skills/verify-tsk/scripts/control-tsk store --run <run-id> --name mgmt-store-titled` (confirms `"projects"` holds `"title":"Alpha Board"` for `<project_dir>`)
   - `.agents/skills/verify-tsk/scripts/control-tsk cli --run <run-id> --name mgmt-proj-archive -- project archive "<project_dir>"`
+  - `.agents/skills/verify-tsk/scripts/control-tsk store --run <run-id> --name mgmt-store-archived` (confirms `"projects"` holds `"archived":true` for `<project_dir>`)
   - `.agents/skills/verify-tsk/scripts/control-tsk cli --run <run-id> --name mgmt-proj-unarchive -- project unarchive "<project_dir>"`
   - `.agents/skills/verify-tsk/scripts/control-tsk cli --run <run-id> --name mgmt-proj-clear -- project title "<project_dir>" --clear`
-  Every command exits `0`, and `control-tsk store --run <run-id> --name mgmt-store` confirms persisted state.
+  - `.agents/skills/verify-tsk/scripts/control-tsk store --run <run-id> --name mgmt-store` (confirms `<project_dir>` is no longer archived or custom-titled under `"projects"`)
+  Every command exits `0`, and the three store snapshots confirm each persisted transition.
 - **Run `watch`, `guide`, and `help`.** Run:
   - `.agents/skills/verify-tsk/scripts/control-tsk cli --run <run-id> --name mgmt-watch -- watch --once --immediate --desk --json`
   - `.agents/skills/verify-tsk/scripts/control-tsk cli --run <run-id> --name mgmt-guide -- guide`

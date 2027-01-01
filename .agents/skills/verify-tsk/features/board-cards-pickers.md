@@ -1,6 +1,6 @@
 # Board cards and pickers
 
-A user can block a task with `ctrl+b` and unblock it by replying on the task page, send a task to review with `ctrl+r` and cycle its review check, assign a task with `@`, link a prerequisite with the `after` picker, and view due dates and artifact counts on the board and task page.
+A user can block a task with `ctrl+b` and unblock it by replying on the task page, send a task to review with `ctrl+r` and cycle its review check, assign a task with `@`, link a prerequisite with the `after` picker, and view artifact badges on board rows alongside due dates and the `ARTIFACTS` section on the task page.
 
 ## Sub-features
 
@@ -8,7 +8,7 @@ A user can block a task with `ctrl+b` and unblock it by replying on the task pag
 - `board-review-checks` opens the review card (`ctrl+r`), records a summary and check item (`Tab` into `check`), and cycles the check (`open` → `passed`) on the task page with `Enter`.
 - `board-assign-picker` opens the assignee picker with `@` and assigns a person from the board.
 - `board-after-picker` opens the `after` picker (`:` then `set after`), searches for a prerequisite, pins it with `Enter`, and saves with `shift+enter`.
-- `board-due-artifacts` renders due dates and artifact badges on board rows and the `ARTIFACTS` section on the task page.
+- `board-due-artifacts` renders artifact badges (`◆1`) on board rows and due dates plus the `ARTIFACTS` section on the task page.
 
 ## How to get to it (user POV)
 
@@ -16,7 +16,7 @@ A user can block a task with `ctrl+b` and unblock it by replying on the task pag
 - Select a task and press `ctrl+r` to send it to review; press `Tab` to move between `done`, `check`, `next`, and `on`, then press `Enter` to save. Open the review task page and press `Enter` on a check to cycle its state.
 - Select a task and press `@` to pick or type an assignee (`Enter` saves, `Esc` cancels).
 - Select a task and open the command palette (`:`) → `set after` to pin prerequisite tasks (`Enter` toggles a pin, `shift+enter` saves, `Esc` cancels).
-- Add a due date (`tsk edit <id> --due YYYY-MM-DD`) or artifact (`tsk artifacts <id> add <target> --label <label>`) and view the badge on the board and task page.
+- Add a due date (`tsk edit <id> --due YYYY-MM-DD`) or artifact (`tsk artifacts <id> add <target> --label <label>`) and view the artifact badge on the board row and the due date plus `ARTIFACTS` section on the task page.
 
 ## Driving it with control-tsk
 
