@@ -25,6 +25,7 @@ struct Folder {
     profiles: AgentProfiles,
     state: DomainState,
     host: SystemDispatchHost,
+    agent_host: AgentHost,
 }
 
 impl Folder {
@@ -42,6 +43,7 @@ impl Folder {
             profiles: AgentProfiles::default(),
             state: DomainState::new(),
             host,
+            agent_host: AgentHost::Rex,
         };
         folder.checkouts(Some("branch"), None, None);
         folder
@@ -151,7 +153,7 @@ impl Folder {
                 base_ref: None,
                 base_commit: None,
                 base_remote: None,
-                host: AgentHost::Rex,
+                host: self.agent_host,
                 session: String::new(),
                 at: SystemTime::now(),
                 cleaned: false,
@@ -364,6 +366,31 @@ fn one_task_works_in_the_folder_until_it_is_done() {
     folder.close_tab();
     folder.dispatch(second, false).expect("free");
     assert_eq!(folder.head(), "tsk/t2-second");
+}
+
+/// Cleanup leaves the branch before checked out, with work that nobody merged: the next branch
+/// starts from its own base all the same.
+#[test]
+fn the_next_task_starts_from_its_base_and_not_from_the_branch_before() {
+    let mut folder = Folder::new("in-place-next");
+    let ids = [folder.task("First"), folder.task("Second")];
+    let base = folder.git(&["rev-parse", "main"]);
+    folder.dispatch(ids[0], false).expect("first");
+    fs::write(folder.project.join("first.txt"), "first").expect("write");
+    folder.git(&["add", "first.txt"]);
+    folder.git(&["commit", "-q", "-m", "first"]);
+    folder.clean(ids[0]);
+    assert_eq!(folder.head(), "tsk/t1-first");
+    let record = folder.dispatch(ids[1], false).expect("second").record;
+    assert_eq!(folder.head(), "tsk/t2-second");
+    assert_eq!(folder.git(&["rev-parse", "HEAD"]), base);
+    assert_eq!(record.base.as_deref(), Some("main"));
+    assert_eq!(record.base_commit, Some(base));
+    assert!(!folder.project.join("first.txt").exists());
+    assert_eq!(
+        folder.git(&["log", "-1", "--format=%s", "tsk/t1-first"]),
+        "first"
+    );
 }
 
 /// Two launches at once, or one whose record is not saved yet: each has its note before it
@@ -671,6 +698,47 @@ fn herdr_gets_a_plain_workspace_on_the_folder_and_cleanup_closes_only_a_known_on
         };
         assert_eq!(cleaned.workspace, said, "{label}");
     }
+}
+
+/// A plain workspace is new each time, so one that was opened for an interrupted launch is used
+/// again when that launch is refused and comes back.
+#[test]
+fn an_interrupted_launch_that_is_refused_opens_one_herdr_workspace() {
+    let mut folder = Folder::new("in-place-herdr-again");
+    let herdr = folder.root.join("herdr");
+    let script = format!(
+        "#!/bin/sh\necho \"$*\" >> \"{0}/herdr.log\"\ncase \"$1 $2\" in\n\
+         'workspace create') echo '{{\"result\":{{\"workspace\":{{\"workspace_id\":\"w7\"}},\
+         \"root_pane\":{{\"pane_id\":\"w7:p1\"}}}}}}' ;;\n\
+         'pane list') echo '{{\"result\":{{\"panes\":[{{\"pane_id\":\"w7:p1\"}}]}}}}' ;;\n\
+         *) echo '{{\"result\":{{}}}}' ;;\nesac\n",
+        folder.root.display()
+    );
+    crate::test_stub::write_stub(&herdr, script, 0o755);
+    folder.host = SystemDispatchHost::in_state_dir(folder.root.join("state")).with_herdr(herdr);
+    folder.agent_host = AgentHost::Herdr;
+    let id = folder.task("First");
+    folder.git(&["branch", "tsk/t1-first"]);
+    drop(folder.launching(id, LaunchStage::Created, "tsk/t1-first"));
+    fs::write(folder.project.join("mine.txt"), "mine").expect("write");
+    for _ in 0..2 {
+        let refused = run_with_host_base(
+            &mut folder.state,
+            id,
+            &folder.profiles,
+            false,
+            HostKind::Herdr,
+            Some("main"),
+            &mut folder.host,
+        )
+        .expect_err("uncommitted");
+        assert!(
+            refused.to_string().contains("uncommitted changes"),
+            "{refused}"
+        );
+    }
+    let log = fs::read_to_string(folder.root.join("herdr.log")).expect("log");
+    assert_eq!(log.matches("workspace create").count(), 1, "{log}");
 }
 
 /// A switch changes the whole checkout, whichever folder of it a project is.

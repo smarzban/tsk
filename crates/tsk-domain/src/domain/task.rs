@@ -5471,8 +5471,6 @@ mod tests {
         );
     }
 
-    /// A neutral project is where its record says: never on the board's own machine by default,
-    /// which would run its tasks in a directory named like its key.
     /// The record's path says so, for a project that is a path and for one that is not.
     #[test]
     fn a_dispatch_in_the_project_folder_is_told_by_its_path() {
@@ -5503,6 +5501,8 @@ mod tests {
         }
     }
 
+    /// A neutral project is where its record says: never on the board's own machine by default,
+    /// which would run its tasks in a directory named like its key.
     #[test]
     fn a_neutral_project_runs_only_where_it_is_checked_out() {
         let mut state = DomainState::new();

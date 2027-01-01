@@ -695,6 +695,10 @@ pub(super) fn leftover(
                 .map_err(DispatchError::Host)?;
             record.worktree = opened.path.to_string_lossy().into_owned();
             record.session = opened.workspace_id;
+            if in_folder && !record.session.is_empty() {
+                // The launch may still be refused: the next one goes on in this workspace.
+                let _ = claim.note_session(&record.session);
+            }
             Ok(Leftover::Worktree(record))
         }
         // Its launcher deletes itself as the agent starts: while it is there, none has, and no

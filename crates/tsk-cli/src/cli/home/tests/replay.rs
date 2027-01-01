@@ -943,6 +943,19 @@ impl World {
     }
 }
 
+/// A Home with an older tsk refuses a field that it does not know, and with it every change that waited.
+#[test]
+fn a_base_names_a_checkout_only_when_the_task_has_one() {
+    let world = World::new(&["one"]);
+    let id = world.id(0);
+    let sent = || serde_json::to_value(world.base(id)).expect("json");
+    assert_eq!(sent().get("checkout"), None);
+    at(&world, |state| {
+        state.set_checkout_batch(&[id], Some(CheckoutMode::Branch))
+    });
+    assert_eq!(sent()["checkout"], "branch");
+}
+
 fn many(changes: impl IntoIterator<Item = Change>) -> Changes {
     Changes {
         agent: None,

@@ -102,6 +102,8 @@ pub(crate) struct TaskBase {
     pub(crate) assignee_kind: AssigneeKind,
     pub(crate) base: Option<String>,
     pub(crate) machine: Option<EnvId>,
+    /// Left out when it is not set, so a Home that does not know it yet takes the change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) checkout: Option<CheckoutMode>,
     pub(crate) due: Option<String>,
     pub(crate) after: Vec<u64>,
