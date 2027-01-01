@@ -123,6 +123,7 @@ An agent in a pane shares its Rex tab or Herdr workspace with you:
 
 - Only that pane is the agent's. Your other panes there are left alone.
 - Cleanup closes that pane and the panes of the task's reviewers. The tab or workspace stays.
+- Herdr closes a workspace with its last pane. When it refuses to, cleanup stops and says so: open another pane there, then clean up again.
 - In Herdr, keep the pane in its workspace and keep its name. tsk finds the agent by them. While it cannot tell whether a renamed or moved pane is the agent's, relaunch and cleanup refuse. Restore the name or the place, or close the pane.
 - Going to the agent with [`ctrl+g`](/docs/task-page/#go-to-the-agent) brings a minimized pane back.
 - If Rex cannot minimize the pane, the agent runs in the open floating pane and the status row says so.

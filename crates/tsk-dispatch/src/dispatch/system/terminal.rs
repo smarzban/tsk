@@ -184,8 +184,20 @@ impl SystemDispatchHost {
         if herdr_pane::names_pane(&record.session) {
             return Ok(true);
         }
-        let shared = self.shared(&record.session, number, Path::new(&record.worktree))?;
-        herdr_pane::has_neighbours(&self.herdr, &record.session, &shared)
+        self.has_other_tasks_impl(record, number)
+    }
+
+    pub(super) fn has_other_tasks_impl(
+        &self,
+        record: &Dispatch,
+        number: u64,
+    ) -> Result<bool, String> {
+        if self.rex() || record.host != AgentHost::Herdr {
+            return Ok(false);
+        }
+        let workspace = herdr_pane::workspace_of(&record.session);
+        let shared = self.shared(workspace, number, Path::new(&record.worktree))?;
+        herdr_pane::has_neighbours(&self.herdr, workspace, &shared)
     }
 
     /// Task `number` on `worktree` in `workspace`, and the agents of other tasks that the board has on
@@ -303,11 +315,13 @@ impl SystemDispatchHost {
         // The launch learned its workspace. It may have been closed since, its agent with it.
         let session = &note.record.session;
         if session.is_empty() || session.starts_with(HERDR_PENDING_PREFIX) {
-            let Some(workspace) = self.herdr_here.workspace.as_deref() else {
-                return Ok(None);
-            };
             let worktree = Path::new(&note.record.worktree);
-            return herdr_pane::find_unrecorded(&self.herdr, workspace, &note.agent, worktree);
+            return herdr_pane::find_unrecorded(
+                &self.herdr,
+                &self.herdr_here,
+                &note.agent,
+                worktree,
+            );
         }
         if herdr_pane::names_pane(session) {
             let wanted = Wanted {
@@ -433,7 +447,8 @@ impl SystemDispatchHost {
         command: &[String],
     ) -> Result<String, String> {
         if !self.rex() {
-            return herdr_pane::open_beside(&self.herdr, anchor, label, worktree);
+            return herdr_pane::open_beside(&self.herdr, anchor, label, worktree)
+                .map(|(_, pane)| pane);
         }
         rex::add_block(&self.rex, anchor, label, worktree, command)
     }
@@ -485,9 +500,23 @@ impl SystemDispatchHost {
             return Ok(FoundAgent { pane, label, agent });
         }
         // The pane list that finds the pane carries its label: no `pane get` for it later.
-        let list = herdr_pane_list(&self.herdr, workspace_id)?;
-        let Some((pane, label)) = herdr_agent_pane_labelled(&list, agent) else {
-            if herdr_only_side_panes(&list, agent) {
+        let mut list = herdr_pane_list(&self.herdr, workspace_id)?;
+        let mut found = herdr_agent_pane_labelled(&list, agent);
+        let mut neighbour = None;
+        // A pane by its place alone may be another task's that lost its name. The store tells.
+        let is_named = |label: &Option<String>| label.as_deref().is_some_and(rex::is_agent_label);
+        let number = agent
+            .and_then(rex::agent_task)
+            .and_then(|task| task.parse().ok());
+        if let (Some(number), Some(_)) =
+            (number, found.as_ref().filter(|(_, label)| !is_named(label)))
+        {
+            let shared = self.shared(workspace_id, number, Path::new(&record.worktree))?;
+            neighbour = herdr_pane::drop_neighbours(&mut list, &shared);
+            found = herdr_agent_pane_labelled(&list, agent);
+        }
+        let Some((pane, label)) = found else {
+            if neighbour.is_some() || herdr_only_side_panes(&list, agent) {
                 return Ok(FoundAgent {
                     pane: String::new(),
                     label: None,
@@ -590,7 +619,7 @@ impl SystemDispatchHost {
                 ))
             })?
         };
-        Ok(herdr_pane::open_beside(&self.herdr, &anchor, label, cwd)?)
+        Ok(herdr_pane::open_beside(&self.herdr, &anchor, label, cwd)?.1)
     }
 
     pub(super) fn close_review_pane_impl(&mut self, pane_id: &str) -> Result<(), String> {

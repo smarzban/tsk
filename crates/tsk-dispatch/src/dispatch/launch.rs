@@ -586,6 +586,8 @@ fn launch_here_with_settings(
         undo: None,
     };
     let mut pane_use = PaneUse::Type;
+    // The pane to open beside, in a workspace that the launch did not make.
+    let mut beside = None;
     let (worktree, branch, base, base_ref, base_commit, base_remote, workspace_id, pane_id, made) =
         if let Some(existing) = resumed.as_ref().or(relaunched) {
             if existing.cleaned {
@@ -617,6 +619,15 @@ fn launch_here_with_settings(
                         theirs.path.display()
                     )));
                 }
+                // Another task's pane may have kept the workspace open. Herdr then opens the checkout in
+                // it again, and its root pane is that one's by now. Asked before anything is made: the
+                // id alone does not tell, as Herdr may give it to a new workspace.
+                let held = match !splits && agent_host == AgentHost::Herdr {
+                    true => host
+                        .has_other_tasks(existing, number)
+                        .map_err(DispatchError::Host)?,
+                    false => false,
+                };
                 claim.note(&note).map_err(DispatchError::Host)?;
                 // Herdr's create command deliberately handles both cases: it creates a missing
                 // branch from the recorded base, or checks out an existing retained branch.
@@ -624,6 +635,9 @@ fn launch_here_with_settings(
                 let place = (existing.branch.as_str(), from);
                 let recreated = make_checkout(host, project, splits, place, &label)
                     .map_err(|reason| create_failed(host, &claim, &note, reason))?;
+                if held && recreated.workspace_id == herdr_pane::workspace_of(&existing.session) {
+                    beside = Some(recreated.root_pane_id.clone());
+                }
                 (
                     recreated.path.to_string_lossy().into_owned(),
                     recreated.branch,
@@ -797,6 +811,10 @@ fn launch_here_with_settings(
         // Only an interrupted launch needs the answer: without one this launch goes on.
         _ => host.tabs_named(&agent).ok(),
     };
+    let session = match beside {
+        Some(_) => herdr_pane::pending_id(Path::new(&worktree)),
+        None => workspace_id,
+    };
     let mut record = Dispatch {
         argv: rendered.argv.clone(),
         worktree,
@@ -806,7 +824,7 @@ fn launch_here_with_settings(
         base_commit,
         base_remote,
         host: agent_host,
-        session: workspace_id,
+        session,
         at: SystemTime::now(),
         cleaned: false,
         env,
@@ -821,7 +839,9 @@ fn launch_here_with_settings(
     let folder = Path::new(&record.worktree);
     // A host that launches as a command opens such a pane with the launch.
     let adds = pane_use == PaneUse::Add && !host.launches_as_command();
-    let opened = if splits && undo.created != Created::Nothing {
+    let opened = if let Some(anchor) = &beside {
+        Some(host.open_agent_beside(anchor, &agent, folder))
+    } else if splits && undo.created != Created::Nothing {
         Some(host.open_agent_split(&agent, folder))
     } else if adds && undo.created == Created::Nothing {
         let added = host.add_agent_pane(&pane_id, &agent, folder, &[]);

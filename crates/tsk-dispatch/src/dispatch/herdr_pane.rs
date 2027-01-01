@@ -186,14 +186,23 @@ pub(super) fn find(
     Ok((pane.id.clone(), pane.label.clone()))
 }
 
-/// The recorded id of the pane that a launch stopped halfway left in the `workspace` tsk runs in: it
+/// The recorded id of the pane that a launch stopped halfway left in the workspace tsk runs in: it
 /// has the name of `agent` and waits in `worktree`.
 pub(super) fn find_unrecorded(
     program: &Path,
-    workspace: &str,
+    here: &HerdrHere,
     agent: &str,
     worktree: &Path,
 ) -> Result<Option<String>, String> {
+    let Some((workspace, own)) = here.place() else {
+        return Ok(None);
+    };
+    // The pane that tsk runs in may have moved since.
+    let own = herdr_pane_get(program, own)?;
+    let workspace = own
+        .as_ref()
+        .and_then(|pane| pane.get("workspace_id")?.as_str())
+        .unwrap_or(workspace);
     let wanted = Wanted {
         agent: Some(agent),
         worktree: Some(worktree),
@@ -206,8 +215,8 @@ pub(super) fn find_unrecorded(
 
 /// Herdr may give the id of a closed pane to another one, so the recorded id alone proves nothing: the
 /// pane has a name of the task's agent, or the agent in it does. Two boards may both have a task of
-/// that number, so under another id it has to work in the worktree too. Fails while the recorded pane
-/// may be the agent's all the same.
+/// that number, so under another id it has to work in the worktree too, and under the recorded one it
+/// must not work elsewhere. Fails while the recorded pane may be the agent's all the same.
 fn agent_pane<'a>(
     program: &Path,
     panes: &'a [Pane],
@@ -216,7 +225,12 @@ fn agent_pane<'a>(
 ) -> Result<Option<&'a Pane>, String> {
     let labelled = panes
         .iter()
-        .filter(|pane| wanted.labels(pane) && pane.id == recorded || wanted.labels_here(pane))
+        .filter(|pane| {
+            let elsewhere = wanted
+                .worktree
+                .is_some_and(|worktree| pane.runs_outside(worktree));
+            wanted.labels(pane) && pane.id == recorded && !elsewhere || wanted.labels_here(pane)
+        })
         .max_by_key(|pane| (pane.label.as_deref() == wanted.agent, pane.id == recorded));
     match panes.iter().find(|pane| pane.id == recorded) {
         Some(pane) if wanted.labels(pane) => Ok(labelled),
@@ -273,31 +287,34 @@ pub(super) fn open(
     agent: &str,
     worktree: &Path,
 ) -> Result<(String, String), String> {
-    let (workspace, own) = here
+    let (_, own) = here
         .place()
         .ok_or("tsk does not know which Herdr pane it runs in")?;
-    let beside = last.filter(|last| {
-        let panes = listed(program, workspace);
-        panes.is_ok_and(|panes| panes.iter().any(|pane| pane.id == *last))
-    });
-    let pane = open_beside(program, beside.unwrap_or(own), agent, worktree)?;
-    Ok((format!("{workspace}/{pane}"), pane))
+    let beside = last.filter(|last| matches!(herdr_pane_get(program, last), Ok(Some(_))));
+    let opened = open_beside(program, beside.unwrap_or(own), agent, worktree)?;
+    Ok(recorded_as(opened))
 }
 
-/// Open a pane named `label` in `worktree`, a shell, to the right of the pane `anchor`.
+/// The recorded id of the pane that [`open_beside`] gave, and the pane.
+pub(super) fn recorded_as((workspace, pane): (String, String)) -> (String, String) {
+    (format!("{workspace}/{pane}"), pane)
+}
+
+/// Open a pane named `label` in `worktree`, a shell, to the right of the pane `anchor`: its workspace and
+/// its id.
 pub(super) fn open_beside(
     program: &Path,
     anchor: &str,
     label: &str,
     worktree: &Path,
-) -> Result<String, String> {
-    let pane = herdr_split_right(program, anchor, worktree, false)?;
+) -> Result<(String, String), String> {
+    let (workspace, pane) = herdr_split_right(program, anchor, worktree, false)?;
     // Before anything runs there: the name is what finds the pane again.
     if let Err(error) = herdr_label_pane_with(program, &pane, label, HERDR_LABEL_TIMEOUT) {
         let _ = herdr_close_pane(program, &pane);
         return Err(error);
     }
-    Ok(pane)
+    Ok((workspace, pane))
 }
 
 /// Whether the agent of task `number` recorded as `session`, or one of its reviewers, still has a pane.
@@ -383,9 +400,14 @@ fn close_pane(program: &Path, workspace: &str, pane: &str) -> Result<bool, Strin
         return Ok(true);
     };
     let panes = listed(program, workspace)?;
-    match panes.iter().any(|open| open.id == pane) {
-        true => Err(error),
-        false => Ok(false),
+    match panes.as_slice() {
+        // Herdr closes a workspace with its last pane, and refuses while others are grouped under it.
+        [last] if last.id == pane => Err(format!(
+            "{error}; it is the last pane of herdr workspace {workspace}: open another one there, and \
+             try again"
+        )),
+        panes if panes.iter().any(|open| open.id == pane) => Err(error),
+        _ => Ok(false),
     }
 }
 
@@ -411,7 +433,9 @@ impl Shared<'_> {
     /// the board does. It may be an agent, a reviewer, or a board there.
     fn other(&self, pane: &Pane) -> Option<String> {
         if let Some(task) = pane.task() {
-            return (task != self.number.to_string()).then(|| pane.label.clone())?;
+            // Another board may have a task of the same number.
+            let is_other = task != self.number.to_string() || pane.runs_outside(self.worktree);
+            return is_other.then(|| pane.label.clone())?;
         }
         let is_there = |neighbour: &&Neighbour| {
             neighbour.pane == pane.id

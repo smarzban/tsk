@@ -47,14 +47,14 @@ case "$1 $2" in
   read_pane "$root/panes/$3"
   next
   pane "w1:p$n" "$space" "" "$7" ""
-  printf '{"result":{"pane":{"pane_id":"w1:p%s"}}}' "$n" ;;
+  printf '{"result":{"pane":{"pane_id":"w1:p%s","workspace_id":"%s"}}}' "$n" "$space" ;;
 "pane rename")
   read_pane "$root/panes/$3"
   pane "$3" "$space" "$4" "$cwd" "$agent" ;;
 "pane get")
   [ -e "$root/panes/$3" ] || fail pane_not_found
   read_pane "$root/panes/$3"
-  printf '{"result":{"pane":{"label":"%s","cwd":"%s"}}}' "$label" "$cwd" ;;
+  printf '{"result":{"pane":{"label":"%s","cwd":"%s","workspace_id":"%s"}}}' "$label" "$cwd" "$space" ;;
 "pane close") rm "$root/panes/$3" 2>/dev/null || fail pane_not_found ;;
 "agent get")
   read_pane "$root/panes/$3"
@@ -64,6 +64,16 @@ case "$1 $2" in
 "worktree create")
   project=$4 branch=$6 path=$8 base=${10}
   git -C "$project" worktree add -q -b "$branch" "$path" "$base" || fail git
+  # A workspace that is open on that path already is used again, with whoever is in it.
+  for file in "$root"/spaces/*; do
+    [ "$(cat "$file")" = "$path" ] || continue
+    for first in "$root"/panes/*; do
+      read_pane "$first"
+      [ "$space" = "$(basename "$file")" ] || continue
+      opened "$space" "$(basename "$first")" "$path" "$branch"
+      exit
+    done
+  done
   next
   echo "$path" > "$root/spaces/w$n"
   pane "w$n:p1" "w$n" "" "$path" ""
@@ -772,6 +782,132 @@ fn a_cleanup_finds_the_pane_that_an_interrupted_launch_did_not_note() {
     board.clean(id);
     assert_eq!(board.panes(), ["w1:p1"]);
     assert!(!worktree.exists());
+}
+
+/// Its own workspace stayed open for another task, and Herdr opens the new checkout in that one.
+#[test]
+fn a_cleaned_task_never_launches_into_the_pane_that_kept_its_workspace() {
+    let (mut board, id, record) = Board::dispatched("reused", "tab");
+    board.pane("w2:p1", "w2", AGENT, Path::new(&record.worktree), AGENT);
+    let other = "t9-implementer";
+    board.pane("w2:p2", "w2", other, Path::new("/elsewhere"), other);
+    board.clean(id);
+    assert_eq!(board.panes(), ["w1:p1", "w2:p2"]);
+    let record = board.dispatch(id, true).expect("relaunch");
+    let changes = board.changes();
+    assert!(
+        !changes.iter().any(|call| call.contains("pane run w2:p2")),
+        "{changes:?}"
+    );
+    let pane = record.session.strip_prefix("w2/").expect("a pane there");
+    board.pane(pane, "w2", AGENT, Path::new(&record.worktree), AGENT);
+    board.clean(id);
+    assert_eq!(board.panes(), ["w1:p1", "w2:p2"]);
+
+    // One that fails on the way takes nothing of the other task along.
+    board.fails("pane-run", true);
+    board.dispatch(id, true).expect_err("no launch");
+    assert_eq!(board.panes(), ["w1:p1", "w2:p2"]);
+    assert!(board.root.join("spaces/w2").exists());
+}
+
+/// Herdr may open the checkout in a workspace that another task's agent is in, so an unknown stops it.
+#[test]
+fn a_cleaned_task_launches_nothing_while_herdr_does_not_say_who_is_in_its_workspace() {
+    let (mut board, id, record) = Board::dispatched("reused-unknown", "split");
+    board.clean(id);
+    board.profiles = placing("tab");
+    board.fails("pane-list", true);
+    board.dispatch(id, true).expect_err("no launch");
+    assert_eq!(board.changes(), Vec::<String>::new());
+    assert!(!Path::new(&record.worktree).exists());
+    board.fails("pane-list", false);
+    board.dispatch(id, true).expect("relaunch");
+}
+
+#[test]
+fn an_interrupted_split_is_found_in_the_workspace_that_the_pane_of_tsk_moved_to() {
+    let (mut board, _, mut record) = Board::dispatched("moved-unnoted", "split");
+    let worktree = PathBuf::from(&record.worktree);
+    fs::write(board.root.join("spaces/w5"), "").expect("workspace");
+    board.pane("w1:p1", "w5", "tsk", &board.project, "");
+    board.pane("w1:p2", "w5", AGENT, &worktree, "");
+    record.session = String::new();
+    let id = board.forget_dispatch();
+    board.interrupted(id, LaunchStage::Creating, &record);
+    let store = TaskStore::new(board.root.join("state"));
+    let (state, host) = (&mut board.state, &mut board.host);
+    record_interrupted(&store, state, id, HostKind::Herdr, host).expect("recorded");
+    board.clean(id);
+    assert_eq!(board.panes(), ["w1:p1"]);
+}
+
+#[test]
+fn a_split_from_a_pane_that_moved_is_recorded_where_it_opened() {
+    let mut board = Board::new("moved-board", "split");
+    fs::write(board.root.join("spaces/w5"), "").expect("workspace");
+    board.pane("w1:p1", "w5", "tsk", &board.project, "");
+    let id = board.task("one");
+    let record = board.dispatch(id, false).expect("dispatch");
+    assert_eq!(record.session, "w5/w1:p2");
+    board.pane("w1:p2", "w5", AGENT, Path::new(&record.worktree), AGENT);
+    assert!(matches!(board.check(id), AgentCheck::Running { .. }));
+    board.clean(id);
+    assert_eq!(board.panes(), ["w1:p1"]);
+}
+
+#[test]
+fn another_boards_task_of_the_same_number_keeps_its_pane() {
+    // In the workspace of this one.
+    let (mut board, id, record) = Board::dispatched("same-number", "tab");
+    board.pane("w2:p1", "w2", AGENT, Path::new(&record.worktree), AGENT);
+    board.pane("w2:p2", "w2", AGENT, Path::new("/elsewhere"), "");
+    board.clean(id);
+    assert_eq!(board.panes(), ["w1:p1", "w2:p2"]);
+    assert!(board.root.join("spaces/w2").exists());
+
+    // Under the id that this one's pane had.
+    let (mut board, id, _) = Board::dispatched("same-number-id", "split");
+    board.pane("w1:p2", "w1", AGENT, Path::new("/elsewhere"), AGENT);
+    assert!(board.is_gone(id));
+    board.clean(id);
+    assert_eq!(board.panes(), ["w1:p1", "w1:p2"]);
+}
+
+#[test]
+fn a_last_pane_that_herdr_will_not_close_says_what_to_do() {
+    let (mut board, id, record) = Board::dispatched("last", "split");
+    fs::remove_file(board.root.join("panes/w1:p1")).expect("pane");
+    board.fails("pane-close", true);
+    let (state, host) = (&mut board.state, &mut board.host);
+    let error = clean_with_host(state, id, HostKind::Herdr, host).expect_err("refused");
+    let error = error.to_string();
+    assert!(
+        error.contains("it is the last pane of herdr workspace w1"),
+        "{error}"
+    );
+    assert!(Path::new(&record.worktree).exists());
+}
+
+/// The label that said whose it is went, and the board still knows.
+#[test]
+fn a_renamed_pane_of_another_task_does_not_hide_that_the_agent_left() {
+    let (mut board, id, _) = Board::dispatched("hidden", "tab");
+    let (_, second) = board.split_in_w2();
+    let pane = second
+        .session
+        .strip_prefix("w2/")
+        .expect("in w2")
+        .to_string();
+    board.pane(
+        &pane,
+        "w2",
+        "notes",
+        Path::new(&second.worktree),
+        "t2-implementer",
+    );
+    fs::remove_file(board.root.join("panes/w2:p1")).expect("pane");
+    assert!(board.is_gone(id));
 }
 
 #[test]

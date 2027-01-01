@@ -25,7 +25,7 @@ use super::{
     },
     exec::ExecutionRouter,
     focus::{FocusError, FocusJob, FocusRequest, PaneFocus},
-    herdr_pane::HerdrHere,
+    herdr_pane::{self, HerdrHere},
     launcher::{launcher_file_name, launcher_stem},
     pr,
     reply::ReplyJob,
@@ -422,6 +422,15 @@ impl DispatchHost for SystemDispatchHost {
         self.create_checkout_impl(project, branch, base)
     }
 
+    fn open_agent_beside(
+        &mut self,
+        anchor: &str,
+        agent: &str,
+        worktree: &Path,
+    ) -> Result<(String, String), String> {
+        herdr_pane::open_beside(&self.herdr, anchor, agent, worktree).map(herdr_pane::recorded_as)
+    }
+
     fn open_agent_split(
         &mut self,
         agent: &str,
@@ -700,6 +709,10 @@ impl DispatchHost for SystemDispatchHost {
 
     fn shares_workspace(&mut self, record: &Dispatch, number: u64) -> Result<bool, String> {
         self.shares_workspace_impl(record, number)
+    }
+
+    fn has_other_tasks(&mut self, record: &Dispatch, number: u64) -> Result<bool, String> {
+        self.has_other_tasks_impl(record, number)
     }
 
     fn close_task_workspace(

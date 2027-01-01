@@ -255,7 +255,7 @@ prompt_append = "Skip opening a pull request until tests pass."
 | `prompt` | Prompt replacing the default for every dispatch |
 | `prompt_append` | Text added after the prompt for every dispatch, before project and profile `prompt_append`. A table sets `prompt` or `prompt_append`, not both |
 | `pull_request` | `auto` (default) or `off`: whether agents are asked for a [pull request](#pull-requests) |
-| `placement` | `tab` (default), `split`, or `minimized`: where agents [open in Rex](#placement) |
+| `placement` | `tab` (default), `split`, or `minimized`: where agents [open](#placement) |
 
 - tsk picks the worktree root from `[project."<path>"]` `worktrees`, then `[dispatch]` `worktrees`, then `worktrees` in the state directory.
 - Each worktree goes under `<worktrees>/<repo>/`, such as `~/code/worktrees/app/tsk-t12-fix-login-timeout`.
