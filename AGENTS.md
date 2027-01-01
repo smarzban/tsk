@@ -869,6 +869,8 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   is closed only when it runs in the record's worktree (`rex::runs_where`). On macOS Rex shows only
   `login` of an agent, so its resume record tells. An agent whose place stays unknown refuses. A
   reviewer blocks nothing: it stays open, and the result names its pane.
+  In a tab of the agent's own, its only pane with the number is the agent. Of several, those that run
+  outside the worktree are another board's (`rex::theirs`).
 - A recorded pane is closed with `block.close`, after the task's reviewer panes, and never with the
   tab. Reviewers are looked for in every session, since they outlive a pane that was closed by hand:
   a cleanup and a relaunch into a new tab close them first (`rex::close_reviewers`). One that has

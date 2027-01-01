@@ -933,6 +933,85 @@ fn cleaning_from_the_agents_own_tab_never_closes_the_pane_tsk_runs_in() {
     assert!(rex_log(&shared.root).contains("session.close_window"));
 }
 
+impl Shared {
+    /// The tab has only these panes, and no board and no other task's agent.
+    fn only(&self, panes: &[(&str, &str)]) {
+        let panes: Vec<_> = panes
+            .iter()
+            .map(|(id, label)| (*id, *label, "window:w"))
+            .collect();
+        rex_layout(&self.root, &["window:w"], &panes);
+    }
+}
+
+/// Two boards may have a task of the same number and an agent of the same name, and one opened its
+/// agent beside the other's.
+#[test]
+fn an_own_tab_keeps_the_agent_of_another_boards_task_with_the_same_number() {
+    for seen in [true, false] {
+        let mut shared = own_tab("tab-same-number");
+        let (worktree, elsewhere) = (shared.worktree(), shared.root.clone());
+        let works = |shared: &Shared, block: &str, place: &Path| match seen {
+            true => shared.works_in(block, place),
+            false => shared.works_unseen(block, Some(place)),
+        };
+        shared.only(&[("block:theirs", AGENT), ("block:b", AGENT)]);
+        works(&shared, "block:theirs", &elsewhere);
+        works(&shared, "block:b", &worktree);
+        let (_, check) = shared.route();
+        assert!(
+            matches!(&check, AgentCheck::Running { pane, .. } if pane == PANE),
+            "{check:?}"
+        );
+        let result = shared.clean().expect("clean");
+        assert_eq!(shared.closed(), ["block:b"]);
+        assert!(result.workspace_warning.expect("said").contains(AGENT));
+    }
+
+    // Nobody can say whose they are.
+    let mut shared = own_tab("tab-same-number-unsure");
+    shared.only(&[("block:theirs", AGENT), ("block:b", AGENT)]);
+    for block in ["block:theirs", "block:b"] {
+        shared.works_unseen(block, None);
+    }
+    let error = shared.clean().expect_err("unsure").to_string();
+    assert!(error.contains("cannot tell whether"), "{error}");
+    assert!(shared.closed().is_empty());
+}
+
+#[test]
+fn an_exited_reviewer_of_another_board_does_not_hide_the_one_that_runs() {
+    for session in [PANE, TAB] {
+        let shared = Shared::new("review-hidden");
+        let label = "review-t1-strict";
+        shared.holds(&[
+            ("block:b", AGENT),
+            ("block:dead", label),
+            ("block:r1", label),
+        ]);
+        shared.runs("block:dead", "");
+        shared.works_in("block:r1", &shared.worktree());
+        let found = rex::review_block(&shared.root.join("rex"), session, label, &shared.worktree());
+        let found = found.expect("read").expect("one");
+        assert_eq!(found.pane_id, "session:stub/block:r1", "{session}");
+        assert_eq!(found.state, ReviewPaneState::Busy);
+    }
+}
+
+/// Rex gives up on its server before tsk gives up on Rex.
+#[test]
+fn a_pane_that_rex_gave_up_waiting_for_may_still_open() {
+    let marked = |root: &Path| fs::write(root.join("split-times-out"), "").expect("flag");
+    let Err((error, root)) = placed("place-times-out", "split", true, marked) else {
+        panic!("it launched");
+    };
+    let error = error.to_string();
+    assert!(error.contains("may still open"), "{error}");
+    let worktrees = root.join("state/worktrees/repo");
+    assert_eq!(fs::read_dir(worktrees).expect("kept").count(), 1);
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
 #[test]
 fn a_tab_that_holds_no_other_task_closes_whole() {
     let mut shared = own_tab("tab-whole");

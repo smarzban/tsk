@@ -60,6 +60,7 @@ case "$1 $2" in
             printf '{"results":[{"query":"%s","status":"not_found"}]}' "${query%%\"*}"
         fi ;;
     session.new_split)
+        if [ -e "$dir/split-times-out" ]; then echo 'Error: timed out after 10s' >&2; exit 4; fi
         if [ -e "$dir/split-hangs" ]; then exec sleep 30; fi
         if [ -e "$dir/split-fails" ]; then echo 'Error: server busy' >&2; exit 1; fi
         for turn in 1 2 3 4; do

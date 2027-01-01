@@ -52,6 +52,10 @@ use super::{
 /// Rex's exit status for a target that does not exist (`session target … not found`).
 const REX_NOT_FOUND: i32 = 3;
 
+/// Rex's exit status when its server did not answer within its own `--timeout`, which is shorter than
+/// [`REX_CALL_TIMEOUT`].
+const REX_TIMED_OUT: i32 = 4;
+
 /// Prefix of the provisional workspace id a Rex worktree carries until its tab exists.
 pub(super) const PENDING_PREFIX: &str = "rex-pending:";
 
@@ -392,7 +396,8 @@ fn app_client(program: &Path, session: &str) -> Option<String> {
 /// Look up a reviewer block labelled exactly `label` in the recorded workspace `workspace_id`,
 /// reporting whether it is busy, at a bare shell (with its cwd if known), or exited.
 ///
-/// Beside a recorded pane, one of that name that runs outside `worktree` is another board's.
+/// One of that name that runs outside `worktree` is another board's: looked at beside a recorded pane,
+/// and wherever several have the name.
 pub fn review_block(
     program: &Path,
     workspace_id: &str,
@@ -420,19 +425,14 @@ fn review_block_once(
     let (session, blocks) = workspace_blocks(program, at)
         .map_err(RootPaneError::Failed)?
         .ok_or_else(|| RootPaneError::WorkspaceGone(format!("rex {} not found", described(at))))?;
-    let mut entry = None;
-    for block in blocks.iter().filter(|block| label_of(block) == Some(label)) {
-        let pane = pane_id(&session, id_of(block).unwrap_or_default());
-        if matches!(at.place, Place::Pane(_))
-            && runs_where(program, &pane, worktree).map_err(RootPaneError::Failed)?
-                == RunsWhere::Elsewhere
-        {
-            continue;
-        }
-        entry = Some(block);
-        break;
+    let mut named: Vec<_> = blocks
+        .iter()
+        .filter(|block| label_of(block) == Some(label))
+        .collect();
+    if matches!(at.place, Place::Pane(_)) || named.len() > 1 {
+        named = likeliest(program, &session, named, worktree).map_err(RootPaneError::Failed)?;
     }
-    let Some(entry) = entry else {
+    let Some(entry) = named.first() else {
         return Ok(None);
     };
     let Some(block_id) = entry.get("block_id").and_then(Value::as_str) else {
@@ -633,13 +633,19 @@ fn open_place(
     let args = ["api", "call", method, &request];
     let output = crate::process::output(Command::new(program).args(args), "rex", timeout);
     // Rex has the request, and may carry it out after tsk stopped waiting for it.
-    let output = output.map_err(|error| match super::launch::timed_out(&error) {
-        true => OpenSessionError::Uncertain(format!(
+    let may_open = |error: String| {
+        OpenSessionError::Uncertain(format!(
             "{error}; a {label} {noun} may still open in {session}, so check the session before \
              dispatching again"
-        )),
+        ))
+    };
+    let output = output.map_err(|error| match super::launch::timed_out(&error) {
+        true => may_open(error),
         false => OpenSessionError::Failed(error),
     })?;
+    if output.status.code() == Some(REX_TIMED_OUT) {
+        return Err(may_open(rex_failure(&output)));
+    }
     if !output.status.success() {
         return Err(rex_failure(&output).into());
     }
@@ -1591,12 +1597,17 @@ fn agent_among<'a>(
     let of_task =
         |label: &str| agent_task(label).is_some_and(|found| task.is_none_or(|task| task == found));
     let Place::Pane(recorded) = at.place else {
-        let labelled = |wanted: &dyn Fn(&str) -> bool| {
-            blocks
-                .iter()
-                .find(|block| label_of(block).is_some_and(wanted))
-        };
-        return Ok(labelled(&|label| Some(label) == agent).or_else(|| labelled(&of_task)));
+        let mut found: Vec<_> = blocks
+            .iter()
+            .filter(|block| label_of(block).is_some_and(of_task))
+            .collect();
+        found.sort_by_key(|block| label_of(block) != agent);
+        // The only one is the agent, wherever it works by now. Of several, another board may have
+        // opened one for its own task of the same number.
+        if let (Some(_), Some(worktree), 2..) = (task, worktree, found.len()) {
+            found = likeliest(program, session, found, worktree).map_err(RootPaneError::Failed)?;
+        }
+        return Ok(found.into_iter().next());
     };
     let own = block_by_id(blocks, recorded).filter(|block| label_of(block).is_some_and(of_task));
     let (None, Some(_), Some(worktree)) = (own, task, worktree) else {
@@ -1615,6 +1626,30 @@ fn agent_among<'a>(
         }
     }
     Ok(None)
+}
+
+/// Those of `panes` in `session` that may be of the task with this `worktree`, the likeliest first:
+/// one that runs in it, one that Rex cannot place, one that runs nothing. Another board may have a
+/// task of the same number, and its panes run elsewhere.
+fn likeliest<'a>(
+    program: &Path,
+    session: &str,
+    panes: Vec<&'a Value>,
+    worktree: &Path,
+) -> Result<Vec<&'a Value>, String> {
+    let mut found = Vec::new();
+    for block in panes {
+        let pane = pane_id(session, id_of(block).unwrap_or_default());
+        let rank = match runs_where(program, &pane, worktree)? {
+            RunsWhere::Inside => 0,
+            RunsWhere::Unknown => 1,
+            RunsWhere::Nothing => 2,
+            RunsWhere::Elsewhere => continue,
+        };
+        found.push((rank, block));
+    }
+    found.sort_by_key(|(rank, _)| *rank);
+    Ok(found.into_iter().map(|(_, block)| block).collect())
 }
 
 /// Where the program of a pane runs, seen from a dispatch's worktree.
@@ -2368,7 +2403,8 @@ fn close_agent_tab(
         let Some((session, blocks)) = workspace_blocks(program, at)? else {
             return Ok(WorkspaceClosed::whole());
         };
-        let others = neighbours(&blocks, &ours, here);
+        let theirs = theirs(program, (&session, &blocks), number, worktree)?;
+        let others = neighbours(&blocks, &ours, &theirs, here);
         if others.is_empty() {
             close_tab(program, &session, window)?;
             return Ok(WorkspaceClosed::whole());
@@ -2381,7 +2417,7 @@ fn close_agent_tab(
             done.left = reviewers.left;
             done.closed |= close_exited_reviewers(program, found, None, number, worktree)?;
         }
-        let own = own_agent_panes(program, found, &ours, here, worktree)?;
+        let own = own_agent_panes(program, found, (&ours, &theirs), here, worktree)?;
         if own.is_empty() && closing == Closing::Launch {
             return Err(format!(
                 "rex tab {tab} holds {}, and tsk cannot tell which pane this launch opened; close \
@@ -2407,11 +2443,48 @@ fn close_agent_tab(
     ))
 }
 
+/// The agents among the `blocks` of a tab that are another board's, for its own task `number`: of
+/// several with that number, those that run outside the `worktree`. Refuses while Rex cannot say where
+/// one runs.
+fn theirs<'a>(
+    program: &Path,
+    (session, blocks): (&str, &'a [Value]),
+    number: u64,
+    worktree: &Path,
+) -> Result<Vec<&'a str>, String> {
+    let ours = number.to_string();
+    let agents: Vec<(&str, &str)> = blocks
+        .iter()
+        .filter_map(|block| Some((id_of(block)?, label_of(block)?)))
+        .filter(|(_, label)| agent_task(label) == Some(&ours))
+        .collect();
+    let mut theirs = Vec::new();
+    if agents.len() < 2 {
+        return Ok(theirs);
+    }
+    for (block, label) in agents {
+        let pane = pane_id(session, block);
+        match runs_where(program, &pane, worktree)? {
+            RunsWhere::Elsewhere => theirs.push(block),
+            RunsWhere::Unknown => return Err(may_run_here(&pane, label, worktree)),
+            RunsWhere::Inside | RunsWhere::Nothing => {}
+        }
+    }
+    Ok(theirs)
+}
+
 /// What the `blocks` of the tab of the task `ours` hold that is not the task's, by name: panes
-/// labelled for another task, and the one tsk runs in unless that is labelled for this one.
-fn neighbours<'a>(blocks: &'a [Value], ours: &str, here: &RexHere) -> Vec<&'a str> {
+/// labelled for another task, those that are `theirs` ([`theirs`]), and the one tsk runs in unless
+/// that is labelled for this one.
+fn neighbours<'a>(
+    blocks: &'a [Value],
+    ours: &str,
+    theirs: &[&str],
+    here: &RexHere,
+) -> Vec<&'a str> {
+    let is_theirs = |block: &Value| id_of(block).is_some_and(|id| theirs.contains(&id));
     let other = |block: &'a Value| match label_of(block).and_then(labelled_task) {
-        Some(task) => label_of(block).filter(|_| task != ours),
+        Some(task) => label_of(block).filter(|_| task != ours || is_theirs(block)),
         None => is_here(block, here).then_some("the pane tsk runs in"),
     };
     blocks.iter().filter_map(other).collect()
@@ -2423,20 +2496,20 @@ fn is_here(block: &Value, here: &RexHere) -> bool {
 }
 
 /// The panes of the agent of the task `ours` among the `blocks` of its own tab, which it shares by
-/// now. The only one labelled for the task is its agent's. Of several, the ones that run in its
+/// now. The only one labelled for the task, without `theirs` ([`theirs`]), is its agent's. Of several, the ones that run in its
 /// `worktree` are. With none, a program there that is no task's may be the agent under another label,
 /// and refuses.
 fn own_agent_panes<'a>(
     program: &Path,
     (session, blocks): (&str, &'a [Value]),
-    ours: &str,
+    (ours, theirs): (&str, &[&str]),
     here: &RexHere,
     worktree: &Path,
 ) -> Result<Vec<&'a str>, String> {
     let labelled: Vec<(&str, &str)> = blocks
         .iter()
         .filter_map(|block| Some((id_of(block)?, label_of(block)?)))
-        .filter(|(_, label)| agent_task(label) == Some(ours))
+        .filter(|(block, label)| agent_task(label) == Some(ours) && !theirs.contains(block))
         .collect();
     if let [(only, _)] = labelled.as_slice() {
         return Ok(vec![only]);
