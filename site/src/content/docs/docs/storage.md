@@ -179,6 +179,31 @@ Then tsk adds each non-empty `prompt_append`, with a blank line between parts:
 
 [`tsk dispatch T12 --show-prompt`](/docs/cli/#dispatch) prints the result for one task without launching anything.
 
+### Pull requests
+
+`pull_request` says whether the default prompt asks the agent for a pull request. Set it for every project under `[dispatch]`, or for one under [`[project."<path>"]`](#project-settings), which wins:
+
+```toml
+[dispatch]
+pull_request = "off"   # "auto" (the default) or "off"
+```
+
+| Value | The agent is asked to |
+| --- | --- |
+| `auto` | Push and open a pull request when the repository has a Git remote, and only commit when it has none or Git cannot answer |
+| `off` | Only commit, always |
+
+Without a pull request, line 4 of the default prompt reads:
+
+```text
+4. Commit your work on {branch}. Do not push it or open a pull request, unless the lines after this list say otherwise. Never merge it.
+```
+
+- The setting changes the default prompt only. A `prompt` of your own is sent as written.
+- Any configured remote address counts under `auto`, including a local path. Set `pull_request = "off"` for repositories that do not use pull requests.
+- A task dispatched to another machine uses that machine's `config.toml` and repository. Home's setting is not sent, and changing `pull_request` does not end a signed approval.
+- It is an instruction to the agent, not a lock. A task's notes or the repository's agent instructions can still ask for a pull request.
+
 ### Project settings
 
 A `[project."<path>"]` table holds dispatch settings for one repository. It lives only in your `config.toml`, so your workflow never lands in the repository.
@@ -195,12 +220,13 @@ worktrees = "~/code/my-app-worktrees"
 | `review_on` | Who agents hand review to (`{on}`): `you` (default, also written `me`), an agent profile name, or a name matching [thread rules](/docs/capture/#thread-names) (lowercase letters, digits, `-`, `.`, up to 32 characters; does not expand `[board] me`) |
 | `prompt` | Prompt replacing `[dispatch]` `prompt` and the default for this project |
 | `prompt_append` | Text added after the prompt, after `[dispatch]` `prompt_append` and before the profile's own `prompt_append`. A table sets `prompt` or `prompt_append`, not both |
+| `pull_request` | `auto` or `off`, overriding [`[dispatch]` `pull_request`](#pull-requests) |
 | `worktrees` | Worktree root for this repository, overriding [`[dispatch]` `worktrees`](#worktree-location). Must be absolute or start with `~`, outside the project |
 
 - The key is the repository's path. `~` is your home folder, and a trailing slash or a symlinked spelling of the same folder still matches.
 - When two keys name the same repository, the first one in the file wins.
 - Desk tasks have no project, so they get no project settings and `{on}` is `you`.
-- An unknown key, a `review_on` that is not a valid name, or setting both `prompt` and `prompt_append` is an [error](#errors) like a broken profile.
+- An unknown key, a `review_on` that is not a valid name, a `pull_request` other than `auto` or `off`, or setting both `prompt` and `prompt_append` is an [error](#errors) like a broken profile.
 - A bad `worktrees` value inside `[project."<path>"]` keeps profiles usable and only refuses dispatch and `--show-prompt` with `agent-config`.
 
 How tsk launches the command:
@@ -226,6 +252,7 @@ prompt_append = "Skip opening a pull request until tests pass."
 | `worktrees` | Worktree root for all projects, unless [`[project."<path>"]` `worktrees`](#project-settings) overrides it |
 | `prompt` | Prompt replacing the default for every dispatch |
 | `prompt_append` | Text added after the prompt for every dispatch, before project and profile `prompt_append`. A table sets `prompt` or `prompt_append`, not both |
+| `pull_request` | `auto` (default) or `off`: whether agents are asked for a [pull request](#pull-requests) |
 
 - tsk picks the worktree root from `[project."<path>"]` `worktrees`, then `[dispatch]` `worktrees`, then `worktrees` in the state directory.
 - Each worktree goes under `<worktrees>/<repo>/`, such as `~/code/worktrees/app/tsk-t12-fix-login-timeout`.

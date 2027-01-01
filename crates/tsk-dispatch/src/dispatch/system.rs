@@ -110,6 +110,9 @@ pub struct SystemDispatchHost {
     /// Works for a joined machine's board: the tasks are not in this machine's store, and tsk
     /// runs in no terminal.
     serving: bool,
+    /// Pinned `[dispatch]` result for the current launch or preview, avoiding mid-launch
+    /// `config.toml` reloads across worktree resolution, creation, and prompt rendering.
+    pinned_dispatch: Option<Result<DispatchSettings, String>>,
 }
 
 /// [`SystemDispatchHost::merged`].
@@ -132,6 +135,7 @@ impl SystemDispatchHost {
             waker: WorkerWaker::none(),
             router: ExecutionRouter::default(),
             serving: false,
+            pinned_dispatch: None,
         }
     }
 
@@ -275,6 +279,10 @@ impl DispatchHost for SystemDispatchHost {
         self.is_git_repo_impl(project)
     }
 
+    fn has_remote(&mut self, project: &Path) -> bool {
+        self.has_remote_impl(project)
+    }
+
     fn claim_launch(
         &mut self,
         task: Uuid,
@@ -359,7 +367,14 @@ impl DispatchHost for SystemDispatchHost {
     }
 
     fn dispatch_settings(&self) -> Result<DispatchSettings, String> {
-        DispatchSettings::load(&self.state_dir).map_err(|error| error.to_string())
+        match &self.pinned_dispatch {
+            Some(settings) => settings.clone(),
+            None => DispatchSettings::load(&self.state_dir).map_err(|error| error.to_string()),
+        }
+    }
+
+    fn pin_dispatch_settings(&mut self, settings: Option<Result<DispatchSettings, String>>) {
+        self.pinned_dispatch = settings;
     }
 
     fn worktree_root(&self, project: &Path) -> Result<Option<PathBuf>, String> {

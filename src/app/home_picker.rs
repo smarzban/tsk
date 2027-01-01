@@ -1,4 +1,4 @@
-//! Asks which Home a quick capture is for, on a machine with several where nothing else says it. The
+//! Asks which named Home a quick capture is for when the directory cannot decide. The
 //! draft opens after that: nothing typed is lost, and no Home hears anything before.
 
 use std::io;
@@ -15,7 +15,7 @@ use crate::wrap::wrap_text_lines;
 const QUESTION: &str = "Which Home is this for?";
 const KEYS: &str = "↑↓ choose · Enter opens the draft · Esc discards";
 
-/// Said where the directory is new to every Home: saving tells one of them of it.
+/// Saving may tell the chosen Home about a directory it does not know.
 pub(super) const IS_TOLD: &str = "The one you choose hears of this directory once you save.";
 
 /// Said where that name is another Home by the time it is chosen.

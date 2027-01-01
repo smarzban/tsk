@@ -185,14 +185,22 @@ fn board_of(
             flag: home,
             ..HomeWords::default()
         };
-        route(&root, &words, pin.as_deref(), launch.clone(), Needs::Any)
+        let needs = if quick_capture {
+            Needs::Any
+        } else {
+            Needs::Board
+        };
+        route(&root, &words, pin.as_deref(), launch.clone(), needs)
     };
     let routed = match find(home) {
         Err(Unrouted::Unclear {
             homes, code, why, ..
         }) if quick_capture && io::stdin().is_terminal() && io::stdout().is_terminal() => {
             let mut said = vec![why];
-            if code == UNKNOWN {
+            let in_repo = launch
+                .as_ref()
+                .is_some_and(|here| here.in_git || here.is_unclear);
+            if code == UNKNOWN || (code == "home-unreadable" && in_repo) {
                 said.push(home_picker::IS_TOLD.into());
             }
             match home_picker::pick(said, homes)? {

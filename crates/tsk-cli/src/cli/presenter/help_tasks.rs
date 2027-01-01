@@ -241,6 +241,10 @@ pub fn dispatch_help() -> CliOutput {
                         "prompt, prompt_append",
                         "in [dispatch], [project.\"<path>\"], or [agent.<name>]; more specific prompt wins, appends stack",
                     ),
+                    (
+                        "pull_request",
+                        "in [dispatch] or [project.\"<path>\"]; auto (default): the default prompt asks for a pull request when the repository has a remote; off: commits only",
+                    ),
                 ],
             ),
         ],

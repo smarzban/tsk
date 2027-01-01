@@ -35,6 +35,8 @@ pub struct HomeWords {
 pub enum About {
     /// The one of the directory it is given in, or the desk.
     Here,
+    /// An explicit `--desk` or a plan item with `project: null`.
+    Desk,
     /// The one of this directory.
     Path(String),
     /// The one that people call this.
@@ -91,8 +93,12 @@ impl HomeWords {
     }
 
     /// The same, about the project that `-p` or a word names, if any.
-    fn about(self, token: Option<String>) -> Self {
-        let about = token.map(About::of).into_iter().collect();
+    fn about(self, token: Option<String>, desk: bool) -> Self {
+        let about = if desk {
+            vec![About::Desk]
+        } else {
+            token.map(About::of).into_iter().collect()
+        };
         Self { about, ..self }
     }
 
@@ -100,9 +106,10 @@ impl HomeWords {
     /// that is refused by itself is made nowhere, so what it names says nothing.
     pub(super) fn of_plan(mut self, items: &[Value]) -> Self {
         let items = crate::cli::add::sound_items(items);
-        let about = items.iter().map(|item| match item["project"].as_str() {
-            Some(project) => About::of(project.to_string()),
-            None => About::Here,
+        let about = items.iter().map(|item| match item.get("project") {
+            Some(Value::String(project)) => About::of(project.clone()),
+            Some(Value::Null) => About::Desk,
+            _ => About::Here,
         });
         let about: std::collections::BTreeSet<About> = about.collect();
         self.about = about.into_iter().collect();
@@ -130,7 +137,7 @@ pub(super) fn of(args: &[String]) -> Result<HomeWords, String> {
             let add = parser::parse_flag_add(args)?;
             HomeWords {
                 told: Told::New,
-                ..add.homes.about(add.project)
+                ..add.homes.about(add.project, add.global)
             }
         }
         "approve" => approve::parse(args)?.homes,
@@ -150,7 +157,7 @@ pub(super) fn of(args: &[String]) -> Result<HomeWords, String> {
         "edit" => parser::parse_flag_edit(args)?.homes,
         "list" => {
             let list = list::parse(args)?;
-            list.homes.about(list.project)
+            list.homes.about(list.project, list.global)
         }
         "project" => {
             let project = parser::parse_flag_project(args)?;
@@ -169,7 +176,7 @@ pub(super) fn of(args: &[String]) -> Result<HomeWords, String> {
                     parser::ProjectAction::Archive { name }
                     | parser::ProjectAction::Unarchive { name }
                     | parser::ProjectAction::Title { name, .. },
-                ) => project.homes.about(Some(name)),
+                ) => project.homes.about(Some(name), false),
                 None => project.homes,
             }
         }
@@ -184,7 +191,7 @@ pub(super) fn of(args: &[String]) -> Result<HomeWords, String> {
         "steps" => parser::parse_flag_steps(args)?.homes,
         "watch" => {
             let watch = watch::parse(args)?.list;
-            watch.homes.about(watch.project)
+            watch.homes.about(watch.project, watch.global)
         }
         _ => HomeWords::default(),
     })

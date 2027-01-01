@@ -89,6 +89,7 @@ capability_view! {
     /// Git repository, branch, ref, and cleanup-inspection capability view over [`DispatchHost`].
     pub trait GitBackend {
     fn is_git_repo(&mut self, project: &Path) -> Result<bool, String>;
+    fn has_remote(&mut self, _project: &Path) -> bool;
     fn resolve_base(&mut self, _project: &Path) -> Result<String, String>;
     fn resolve_base_choice(
         &mut self,

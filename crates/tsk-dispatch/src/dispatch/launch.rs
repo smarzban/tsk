@@ -369,6 +369,33 @@ pub(super) fn launch_here(
     launch: ClaimedLaunch<'_>,
     host: &mut impl DispatchHost,
 ) -> Result<Launched, DispatchError> {
+    if !matches!(launch.eligible.on, LaunchOn::Here(_)) {
+        return Err(DispatchError::Host(
+            "the task runs on another machine".into(),
+        ));
+    }
+    // Validate and load `[dispatch]` (and per-project `worktrees`) before any side effects,
+    // preferring the coherent snapshot captured alongside `settings` when present. Pin that
+    // snapshot on `host` for the whole launch so worktree resolution and creation stay on the
+    // same `config.toml` revision as prompt rendering.
+    let dispatch_settings = match &launch.eligible.dispatch_settings {
+        Some(Ok(dispatch_settings)) => dispatch_settings.clone(),
+        Some(Err(reason)) => return Err(DispatchError::AgentConfig(reason.clone())),
+        None => host
+            .dispatch_settings()
+            .map_err(DispatchError::AgentConfig)?,
+    };
+    host.pin_dispatch_settings(Some(Ok(dispatch_settings.clone())));
+    let result = launch_here_with_settings(launch, dispatch_settings, host);
+    host.pin_dispatch_settings(None);
+    result
+}
+
+fn launch_here_with_settings(
+    launch: ClaimedLaunch<'_>,
+    dispatch_settings: crate::agents::DispatchSettings,
+    host: &mut impl DispatchHost,
+) -> Result<Launched, DispatchError> {
     let ClaimedLaunch {
         eligible,
         base: base_override,
@@ -399,10 +426,6 @@ pub(super) fn launch_here(
     let number = *number;
     let project = project.as_path();
     let platform = host.platform();
-    // Validate and load `[dispatch]` (and per-project `worktrees`) before any side effects.
-    let dispatch_settings = host
-        .dispatch_settings()
-        .map_err(DispatchError::AgentConfig)?;
     // Checked before anything is created; an unanswered check stays quiet rather than nag.
     let long_paths_off =
         platform == HostPlatform::Windows && host.long_paths_enabled(project) == Ok(false);
@@ -709,6 +732,13 @@ pub(super) fn launch_here(
         .as_deref()
         .map(|base| crate::git_base::short_name_for_remote(base, base_remote.as_deref()))
         .unwrap_or_default();
+    let remote = if profile.needs_remote_probe(settings.as_ref(), Some(&dispatch_settings))
+        && host.has_remote(project)
+    {
+        crate::agents::RepositoryRemote::Present
+    } else {
+        crate::agents::RepositoryRemote::Absent
+    };
     let mut rendered = profile.render(
         &RenderContext {
             number,
@@ -722,6 +752,7 @@ pub(super) fn launch_here(
         },
         settings.as_ref(),
         Some(&dispatch_settings),
+        remote,
     );
     if let (Some(asked), Some(prompt)) = (&eligible.asked, rendered.argv.last_mut()) {
         prompt.push_str("\n\n");

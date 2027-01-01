@@ -27,7 +27,7 @@ impl SystemDispatchHost {
         base: Option<&str>,
         label: &str,
     ) -> Result<CreatedWorktree, String> {
-        let root = host::worktree_root(&self.state_dir, project)?;
+        let root = self.effective_worktree_root(project)?;
         if self.rex() {
             let path = worktree_path(&root, project, branch)
                 .ok_or_else(|| format!("{} has no repository name", project.display()))?;
@@ -86,15 +86,33 @@ impl SystemDispatchHost {
         created_worktree_from_value(herdr_json(output)?)
     }
 
+    pub(super) fn effective_worktree_root(&self, project: &Path) -> Result<PathBuf, String> {
+        self.effective_worktree_root_with_source(project)
+            .map(|(root, _)| root)
+    }
+
+    pub(super) fn effective_worktree_root_with_source(
+        &self,
+        project: &Path,
+    ) -> Result<(PathBuf, crate::agents::WorktreeSource), String> {
+        match &self.pinned_dispatch {
+            Some(Ok(settings)) => {
+                host::worktree_root_with_settings(&self.state_dir, project, settings)
+            }
+            Some(Err(error)) => Err(error.clone()),
+            None => host::worktree_root_with_source(&self.state_dir, project),
+        }
+    }
+
     pub(super) fn worktree_root_impl(&self, project: &Path) -> Result<Option<PathBuf>, String> {
-        host::worktree_root(&self.state_dir, project).map(Some)
+        self.effective_worktree_root(project).map(Some)
     }
 
     pub(super) fn worktree_root_with_source_impl(
         &self,
         project: &Path,
     ) -> Result<Option<(PathBuf, crate::agents::WorktreeSource)>, String> {
-        host::worktree_root_with_source(&self.state_dir, project).map(Some)
+        self.effective_worktree_root_with_source(project).map(Some)
     }
 
     pub(super) fn launches_as_command_impl(&self) -> bool {
