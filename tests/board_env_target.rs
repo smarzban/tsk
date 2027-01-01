@@ -860,6 +860,78 @@ fn quick_add_token_list_completes_joined_machine_and_disambiguates_duplicate_nam
     );
     act(&mut unsaveable, BoardIntent::QuickAddSave);
     assert_eq!(added(&unsaveable).env, Some(env("build-2")));
+
+    // Sync selection preservation (V3-R1): when `build-2` is uniquely named `build` and
+    // highlighted under `!e bu`, a newly joined `build-1` also named `build` switches both rows
+    // to ID insertion; selection must remain on `build-2` (index 1), not reset to `build-1`.
+    let (mut sync_board, _) = linked();
+    sync_board
+        .domain
+        .register_environment(&env("build-2"), "build")
+        .expect("build-2");
+    sync_board.model.sync_from_domain(&sync_board.domain);
+    quick_add(&mut sync_board, "ship it !e bu");
+    let before_sync = sync_board
+        .model
+        .quick_add_completion()
+        .expect("single build row");
+    assert_eq!(before_sync.selected, 0);
+    assert_eq!(before_sync.rows[0].label, "build");
+    sync_board
+        .domain
+        .register_environment(&env("build-1"), "build")
+        .expect("build-1");
+    sync_board.model.sync_from_domain(&sync_board.domain);
+    let after_sync = sync_board
+        .model
+        .quick_add_completion()
+        .expect("both build rows after sync");
+    let pairs: Vec<(&str, &str)> = after_sync
+        .rows
+        .iter()
+        .map(|row| (row.label.as_str(), row.detail.as_str()))
+        .collect();
+    assert_eq!(pairs, [("build", "build-1"), ("build", "build-2")]);
+    assert_eq!(
+        after_sync.selected, 1,
+        "sync must keep selection on build-2 via stable env identity"
+    );
+    sync_board.intent(BoardIntent::ExpandQuickAdd);
+    assert_eq!(
+        sync_board.model.quick_add_title_value(),
+        "ship it !e build-2 "
+    );
+    act(&mut sync_board, BoardIntent::QuickAddSave);
+    assert_eq!(added(&sync_board).env, Some(env("build-2")));
+
+    // Case-sensitive ID validation on auto-close (V3-R2): `!e BUILD-2` is rejected by
+    // `find_environment` (IDs require lowercase ASCII), so the list stays open and `Tab` corrects
+    // it to `build-2`; whereas `!e VPS` resolves the unique display name and still auto-closes.
+    quick_add(&mut sync_board, "ship it !e BUILD-2");
+    let upper = sync_board
+        .model
+        .quick_add_completion()
+        .expect("invalid uppercase env id must keep completion open");
+    assert_eq!(upper.rows.len(), 1);
+    assert_eq!(
+        (upper.rows[0].label.as_str(), upper.rows[0].detail.as_str()),
+        ("build", "build-2")
+    );
+    sync_board.intent(BoardIntent::ExpandQuickAdd);
+    assert_eq!(
+        sync_board.model.quick_add_title_value(),
+        "ship it !e build-2 "
+    );
+    act(&mut sync_board, BoardIntent::QuickAddSave);
+    assert_eq!(added(&sync_board).env, Some(env("build-2")));
+
+    quick_add(&mut sync_board, "ship it !e VPS");
+    assert!(
+        sync_board.model.quick_add_completion().is_none(),
+        "valid case-insensitive unique display name !e VPS must still auto-close"
+    );
+    act(&mut sync_board, BoardIntent::QuickAddSave);
+    assert_eq!(added(&sync_board).env, Some(env("vps-1")));
 }
 
 #[test]

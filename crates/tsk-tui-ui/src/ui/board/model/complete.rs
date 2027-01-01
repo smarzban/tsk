@@ -45,6 +45,15 @@ impl NameKind {
     }
 }
 
+/// Stable identity for rows whose inserted `word` can change across `sync_from_domain`
+/// (a pending `L-…` task receiving its `T` number, or a unique machine name switching to its ID
+/// when a second machine joins with the same display name).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SuggestionKey {
+    Task(Uuid),
+    Env(EnvId),
+}
+
 /// One row of the list.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Suggestion {
@@ -53,8 +62,8 @@ pub struct Suggestion {
     /// Another word that means the same: a titled project's folder, a task's bare number,
     /// or an environment's id.
     also: Option<String>,
-    /// Stable task identity for `!w` suggestions so sync preserves selection across numbering.
-    task_id: Option<Uuid>,
+    /// Stable identity so sync preserves selection even when `word` changes.
+    key: Option<SuggestionKey>,
     pub label: String,
     /// Dim text beside the label.
     pub detail: String,
@@ -74,7 +83,7 @@ impl Suggestion {
             lower: vec![word.to_lowercase(), label.to_lowercase()],
             width: display_width(&label) + gap + display_width(&detail),
             also: None,
-            task_id: None,
+            key: None,
             word,
             label,
             detail,
@@ -92,7 +101,12 @@ impl Suggestion {
     }
 
     fn for_task(mut self, id: Uuid) -> Self {
-        self.task_id = Some(id);
+        self.key = Some(SuggestionKey::Task(id));
+        self
+    }
+
+    fn for_env(mut self, id: EnvId) -> Self {
+        self.key = Some(SuggestionKey::Env(id));
         self
     }
 
@@ -241,7 +255,7 @@ impl BoardModel {
                 Some((
                     open.start,
                     open.from_board,
-                    row.task_id,
+                    row.key.clone(),
                     row.word.clone(),
                     open.selected,
                     open.line_offset.get(),
@@ -304,12 +318,17 @@ impl BoardModel {
         let mut open = self.completion_at_cursor(domain);
         if let (
             Some(open),
-            Some((prev_start, prev_board, prev_task_id, prev_word, prev_selected, prev_offset)),
+            Some((prev_start, prev_board, prev_key, prev_word, prev_selected, prev_offset)),
         ) = (open.as_mut(), previous_open)
         {
             if open.start == prev_start && open.from_board == prev_board {
-                let matched = prev_task_id
-                    .and_then(|id| open.rows.iter().position(|row| row.task_id == Some(id)))
+                let matched = prev_key
+                    .as_ref()
+                    .and_then(|key| {
+                        open.rows
+                            .iter()
+                            .position(|row| row.key.as_ref() == Some(key))
+                    })
                     .or_else(|| open.rows.iter().position(|row| row.word == prev_word));
                 if let Some(at) = matched {
                     open.selected = at;
@@ -364,9 +383,13 @@ impl BoardModel {
         ranked.sort_by_key(|(rank, _)| *rank);
         let rows: Vec<Rc<Suggestion>> = ranked.into_iter().map(|(_, row)| row.clone()).collect();
         // `!p atlas` needs nothing more: `Tab` opens the details again.
-        // Git branch names are case-sensitive, so `!b release` stays open when only `Release` exists.
+        // Git branch names are case-sensitive (`!b release` stays open when only `Release` exists),
+        // and environment IDs require lowercase ASCII (`!e BUILD-2` stays open so `Tab` fixes it).
         let exact = match kind {
             NameKind::Base => rows.iter().any(|row| row.word == word),
+            NameKind::Environment => {
+                rows.iter().any(|row| row.is(&query)) && domain.find_environment(&word).is_ok()
+            }
             _ => rows.first().is_some_and(|row| row.is(&query)),
         };
         if exact {
@@ -425,10 +448,10 @@ impl BoardModel {
                     valid_token_word(id) && domain.find_environment(id).ok().as_ref() == Some(env);
                 if name_resolves {
                     let also = (id != name && id_resolves).then(|| id.to_string());
-                    Some(Suggestion::named(name).also(also))
+                    Some(Suggestion::named(name).also(also).for_env(env.clone()))
                 } else if id_resolves {
                     let detail = if id == name { "" } else { id };
-                    Some(Suggestion::new(id, name, detail))
+                    Some(Suggestion::new(id, name, detail).for_env(env.clone()))
                 } else {
                     None
                 }

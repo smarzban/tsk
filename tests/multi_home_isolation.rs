@@ -1572,12 +1572,34 @@ fn case_17_quick_add_name_list_stays_within_one_home() {
         );
     }
 
+    // Align wire marks to complete newline boundaries so a concurrent write cannot split a line.
+    let wire_mark = |machine: &str| {
+        let content = isles.world().words_to(machine);
+        content
+            .rsplit_once('\n')
+            .map_or(0, |(whole, _)| whole.len() + 1)
+    };
+
     // Every frame appended on an existing Home pipe during completion may only be a background
     // `watch` or `presence` heartbeat — never `branches`, `snapshot`, `add`, `list`, or `run`.
     let assert_only_heartbeats = |machine: &str, before_len: usize, forbid_canaries: bool| {
-        let all = isles.world().words_to(machine);
-        let added = &all[before_len..];
-        for line in added.lines().filter(|line| !line.trim().is_empty()) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let all = loop {
+            let content = isles.world().words_to(machine);
+            if content.len() <= before_len
+                || content.ends_with('\n')
+                || std::time::Instant::now() >= deadline
+            {
+                break content;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let full_tail = all.get(before_len..).unwrap_or("");
+        let complete = match full_tail.rsplit_once('\n') {
+            Some((whole, _)) => whole,
+            None => full_tail,
+        };
+        for line in complete.lines().filter(|line| !line.trim().is_empty()) {
             let frame: Value = serde_json::from_str(line).unwrap_or_else(|err| {
                 panic!("unexpected non-JSON wire line on {machine}: {line:?}: {err}")
             });
@@ -1589,8 +1611,8 @@ fn case_17_quick_add_name_list_stays_within_one_home() {
         }
         if forbid_canaries {
             assert!(
-                !added.contains(PERSONAL.canary) && !added.contains(WORK.canary),
-                "unexpected canary on {machine} wire during completion: {added}"
+                !full_tail.contains(PERSONAL.canary) && !full_tail.contains(WORK.canary),
+                "unexpected canary on {machine} wire during completion: {full_tail}"
             );
         }
     };
@@ -1600,8 +1622,8 @@ fn case_17_quick_add_name_list_stays_within_one_home() {
     let mut board = isles.on_a_terminal(&isles.outside(), &["--home", PERSONAL.name]);
     board.read_until_shown(&["personal \u{25be}", &PERSONAL.says("errand 1")]);
     let dialled = isles.world().0.join("ssh-words");
-    let work_wire_len = isles.world().words_to(WORK.machine).len();
-    let personal_wire_len = isles.world().words_to(PERSONAL.machine).len();
+    let work_wire_len = wire_mark(WORK.machine);
+    let personal_wire_len = wire_mark(PERSONAL.machine);
     let _ = std::fs::remove_file(&dialled);
 
     board.send(b"+!");
@@ -1655,8 +1677,8 @@ fn case_17_quick_add_name_list_stays_within_one_home() {
     all.output_until("personal \u{b7} online");
     all.send(b"\r");
     all.output_until("add to personal");
-    let work_wire_all = isles.world().words_to(WORK.machine).len();
-    let personal_wire_all = isles.world().words_to(PERSONAL.machine).len();
+    let work_wire_all = wire_mark(WORK.machine);
+    let personal_wire_all = wire_mark(PERSONAL.machine);
     let _ = std::fs::remove_file(&dialled);
 
     for token in ["!p ", "!t ", "!a ", "!w "] {

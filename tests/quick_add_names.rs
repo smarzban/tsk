@@ -1234,6 +1234,46 @@ fn tall_row_scroll_offset_clamps_on_resize_and_sync_without_dead_up_presses() {
     );
     line.key(KeyCode::Tab);
     assert_eq!(line.text(), "Follow !w T2 ");
+
+    // 3) Pressing Up immediately after `sync_from_domain` (before any repaint) must still clamp
+    // `line_offset` inside `move_completion` and move straight to row 0 without dead presses.
+    let (mut line, tall_id) = make_board();
+    line.key(KeyCode::Down);
+    assert_eq!(line.model.quick_add_completion().expect("list").selected, 1);
+    line.screen(40, 10);
+    for _ in 0..3 {
+        line.key(KeyCode::Down);
+        line.screen(40, 10);
+    }
+    assert!(
+        line.model
+            .quick_add_completion()
+            .expect("list")
+            .line_offset
+            .get()
+            > 0
+    );
+    line.domain
+        .edit(tall_id, "Now short", None, TaskScope::Global, None)
+        .expect("shorten title");
+    line.model.sync_from_domain(&line.domain);
+    // Do NOT call `line.screen(...)` before pressing Up: exercises `move_completion`'s clamp.
+    line.key(KeyCode::Up);
+    assert_eq!(
+        line.model.quick_add_completion().expect("list").selected,
+        0,
+        "one Up immediately after sync (before repaint) must select T2"
+    );
+    assert_eq!(
+        line.model
+            .quick_add_completion()
+            .expect("list")
+            .line_offset
+            .get(),
+        0
+    );
+    line.key(KeyCode::Tab);
+    assert_eq!(line.text(), "Follow !w T2 ");
 }
 
 #[test]
