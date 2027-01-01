@@ -901,6 +901,14 @@ def cmd_board_wait(args: argparse.Namespace) -> int:
 
 
 def stop_board_pids(run: dict) -> None:
+    if (
+        run.get("board_pid") is not None or run.get("board_proxy_pid") is not None
+    ) and not ps_available():
+        die(
+            f"`ps` is required to verify and stop recorded board processes for run {run['run_id']!r}; "
+            "restore `ps` on PATH before retrying",
+            code=2,
+        )
     board_marker, proxy_marker = board_role_markers(run)
     proxy_owned = pid_matches_recorded(
         run.get("board_proxy_pid"), run.get("board_proxy_pid_identity"), proxy_marker
