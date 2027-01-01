@@ -768,7 +768,8 @@ fn quick_add_token_list_completes_joined_machine_and_disambiguates_duplicate_nam
     assert_eq!(added(&board).title, "ship it");
     assert_eq!(added(&board).env, Some(env("vps-1")));
 
-    // Two machines sharing the display name `build` insert their unique IDs (`build-1`, `build-2`).
+    // Two machines sharing the display name `build` insert their unique IDs (`build-1`, `build-2`),
+    // even when typing the full ambiguous word `!e build`.
     board
         .domain
         .register_environment(&env("build-1"), "build")
@@ -778,11 +779,11 @@ fn quick_add_token_list_completes_joined_machine_and_disambiguates_duplicate_nam
         .register_environment(&env("build-2"), "build")
         .expect("build-2");
     board.model.sync_from_domain(&board.domain);
-    quick_add(&mut board, "ship it !e bui");
+    quick_add(&mut board, "ship it !e build");
     let open = board
         .model
         .quick_add_completion()
-        .expect("duplicate env list");
+        .expect("full ambiguous name must keep list open");
     let pairs: Vec<(&str, &str)> = open
         .rows
         .iter()
@@ -794,6 +795,71 @@ fn quick_add_token_list_completes_joined_machine_and_disambiguates_duplicate_nam
     act(&mut board, BoardIntent::QuickAddSave);
     assert_eq!(added(&board).title, "ship it");
     assert_eq!(added(&board).env, Some(env("build-1")));
+
+    // ID-vs-name collision (F-5): env A has id="build", name="alpha"; env B has id="build-2",
+    // name="build". `find_environment("build")` is Ambiguous, so `!e build` must offer `build-2`
+    // (NOT bare `build`) and save on `build-2`.
+    let (mut collision, _) = linked();
+    collision
+        .domain
+        .register_environment(&env("build"), "alpha")
+        .expect("env A");
+    collision
+        .domain
+        .register_environment(&env("build-2"), "build")
+        .expect("env B");
+    collision.model.sync_from_domain(&collision.domain);
+    quick_add(&mut collision, "ship it !e build");
+    let open = collision
+        .model
+        .quick_add_completion()
+        .expect("id-vs-name collision keeps list open");
+    let pairs: Vec<(&str, &str)> = open
+        .rows
+        .iter()
+        .map(|row| (row.label.as_str(), row.detail.as_str()))
+        .collect();
+    assert_eq!(pairs, [("build", "build-2")]);
+    collision.intent(BoardIntent::ExpandQuickAdd);
+    assert_eq!(
+        collision.model.quick_add_title_value(),
+        "ship it !e build-2 "
+    );
+    act(&mut collision, BoardIntent::QuickAddSave);
+    assert_eq!(added(&collision).title, "ship it");
+    assert_eq!(added(&collision).env, Some(env("build-2")));
+
+    // Unsaveable collision (F-5): env A has id="build", name="build"; env B has id="build-2",
+    // name="build". Neither A's name nor its id resolves uniquely, so A is omitted while B still
+    // completes to `build-2`.
+    let (mut unsaveable, _) = linked();
+    unsaveable
+        .domain
+        .register_environment(&env("build"), "build")
+        .expect("env A");
+    unsaveable
+        .domain
+        .register_environment(&env("build-2"), "build")
+        .expect("env B");
+    unsaveable.model.sync_from_domain(&unsaveable.domain);
+    quick_add(&mut unsaveable, "ship it !e build");
+    let open = unsaveable
+        .model
+        .quick_add_completion()
+        .expect("only saveable build-2 offered");
+    let pairs: Vec<(&str, &str)> = open
+        .rows
+        .iter()
+        .map(|row| (row.label.as_str(), row.detail.as_str()))
+        .collect();
+    assert_eq!(pairs, [("build", "build-2")]);
+    unsaveable.intent(BoardIntent::ExpandQuickAdd);
+    assert_eq!(
+        unsaveable.model.quick_add_title_value(),
+        "ship it !e build-2 "
+    );
+    act(&mut unsaveable, BoardIntent::QuickAddSave);
+    assert_eq!(added(&unsaveable).env, Some(env("build-2")));
 }
 
 #[test]

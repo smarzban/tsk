@@ -1572,12 +1572,36 @@ fn case_17_quick_add_name_list_stays_within_one_home() {
         );
     }
 
+    // Every frame appended on an existing Home pipe during completion may only be a background
+    // `watch` or `presence` heartbeat — never `branches`, `snapshot`, `add`, `list`, or `run`.
+    let assert_only_heartbeats = |machine: &str, before_len: usize, forbid_canaries: bool| {
+        let all = isles.world().words_to(machine);
+        let added = &all[before_len..];
+        for line in added.lines().filter(|line| !line.trim().is_empty()) {
+            let frame: Value = serde_json::from_str(line).unwrap_or_else(|err| {
+                panic!("unexpected non-JSON wire line on {machine}: {line:?}: {err}")
+            });
+            let method = frame.get("method").and_then(Value::as_str);
+            assert!(
+                matches!(method, Some("watch" | "presence")),
+                "unexpected RPC during completion on {machine}: {line}"
+            );
+        }
+        if forbid_canaries {
+            assert!(
+                !added.contains(PERSONAL.canary) && !added.contains(WORK.canary),
+                "unexpected canary on {machine} wire during completion: {added}"
+            );
+        }
+    };
+
     // 1) Directly on Personal: `!` hides `!b`, each token lists only Personal's names, `shift+H`
-    // types into the draft instead of switching Homes, and zero ssh calls run while completing.
+    // types into the draft instead of switching Homes, and zero new ssh dials run while completing.
     let mut board = isles.on_a_terminal(&isles.outside(), &["--home", PERSONAL.name]);
     board.read_until_shown(&["personal \u{25be}", &PERSONAL.says("errand 1")]);
     let dialled = isles.world().0.join("ssh-words");
-    let work_wire_before = isles.world().words_to(WORK.machine);
+    let work_wire_len = isles.world().words_to(WORK.machine).len();
+    let personal_wire_len = isles.world().words_to(PERSONAL.machine).len();
     let _ = std::fs::remove_file(&dialled);
 
     board.send(b"+!");
@@ -1619,11 +1643,8 @@ fn case_17_quick_add_name_list_stays_within_one_home() {
         !dialled.exists(),
         "autocompleting must make zero new ssh dials"
     );
-    assert_eq!(
-        isles.world().words_to(WORK.machine),
-        work_wire_before,
-        "autocompleting on personal must never send anything to work"
-    );
+    assert_only_heartbeats(WORK.machine, work_wire_len, true);
+    assert_only_heartbeats(PERSONAL.machine, personal_wire_len, false);
     board.send(b"\x1b\x1b");
     quit(board);
 
@@ -1634,6 +1655,8 @@ fn case_17_quick_add_name_list_stays_within_one_home() {
     all.output_until("personal \u{b7} online");
     all.send(b"\r");
     all.output_until("add to personal");
+    let work_wire_all = isles.world().words_to(WORK.machine).len();
+    let personal_wire_all = isles.world().words_to(PERSONAL.machine).len();
     let _ = std::fs::remove_file(&dialled);
 
     for token in ["!p ", "!t ", "!a ", "!w "] {
@@ -1657,6 +1680,8 @@ fn case_17_quick_add_name_list_stays_within_one_home() {
         !dialled.exists(),
         "All view autocompleting must make zero new ssh dials"
     );
+    assert_only_heartbeats(WORK.machine, work_wire_all, true);
+    assert_only_heartbeats(PERSONAL.machine, personal_wire_all, false);
     all.send(b"\x1b\x1b");
     quit(all);
     isles.sealed();

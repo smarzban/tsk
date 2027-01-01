@@ -832,14 +832,30 @@ fn long_suggestions_wrap_expand_scroll_and_wrap_details_cleanly() {
         ),
         Some(BoardIntent::QuickAddCompleteAt(0))
     );
+    let offset_before_up = line_tiny
+        .model
+        .quick_add_completion()
+        .expect("list")
+        .line_offset
+        .get();
+    assert!(offset_before_up > 0, "must have scrolled down before Up");
+    let screen_before_up = line_tiny.screen(40, 10).join("\n");
     line_tiny.key(KeyCode::Up);
-    assert!(
-        line_tiny
-            .model
-            .quick_add_completion()
-            .expect("list")
-            .line_offset
-            < 20
+    let offset_after_up = line_tiny
+        .model
+        .quick_add_completion()
+        .expect("list")
+        .line_offset
+        .get();
+    assert_eq!(
+        offset_after_up,
+        offset_before_up - 1,
+        "Up must decrement line_offset by exactly 1"
+    );
+    let screen_after_up = line_tiny.screen(40, 10).join("\n");
+    assert_ne!(
+        screen_after_up, screen_before_up,
+        "Up must visibly scroll the tall row slice upward"
     );
 
     // 3) Wrapped detail continuation line on narrow width is fully visible and clickable (G-14).
@@ -1037,33 +1053,187 @@ fn branches_complete_case_sensitively_refresh_on_sync_and_recover_from_failed_re
         "local branch cache must refresh on sync_from_domain"
     );
 
-    // 3) A transient Git failure (broken `.git` dir) does not poison the cache once Git answers (G-17).
+    // 3) Failed local Git read caches Failure on the same `!b` token (no per-keystroke stall,
+    // V1-R2), and recovers on reopening `!b` or on `sync_from_domain` for BOTH repo roots AND
+    // nested subdirectories inside a Git repo (F-26).
     static FAIL_SEQ: AtomicU64 = AtomicU64::new(0);
-    let broken = std::env::temp_dir().join(format!(
-        "tsk-quick-add-broken-git-{}-{}",
-        std::process::id(),
-        FAIL_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(broken.join(".git")).expect("broken .git dir");
-    let mut line = Line::open().typed(&format!("Fix !p {} !b ", broken.display()));
-    assert!(line.labels().is_empty(), "broken git returns empty");
-    // Now turn it into a valid repo without syncing or closing quick-add, and type `m`.
-    std::fs::remove_dir_all(&broken).expect("remove broken");
-    let valid = TempRepo::new("recover-source");
-    // Copy valid fixture directly into `broken`.
     let copy_fixture = Fixture::build(|root, git| {
         git.run(root, &["init", "-q", "-b", "main"]);
         git.run(root, &["commit", "-q", "--allow-empty", "-m", "first"]);
     });
-    copy_fixture.write_to(&broken);
-    drop(valid);
-    line = line.typed("m");
-    assert_eq!(
-        line.labels(),
-        ["main"],
-        "failed git read must not negative-cache empty branches for the rest of the draft"
+    for nested in [false, true] {
+        let base = std::env::temp_dir().join(format!(
+            "tsk-quick-add-broken-git-{}-{}",
+            std::process::id(),
+            FAIL_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let target = if nested {
+            base.join("packages/subpkg")
+        } else {
+            base.clone()
+        };
+        std::fs::create_dir_all(base.join(".git")).expect("broken .git dir");
+        std::fs::create_dir_all(&target).expect("target dir");
+
+        let mut line = Line::open().typed(&format!("Fix !p {} !b ", target.display()));
+        assert!(line.labels().is_empty(), "broken git returns empty");
+
+        // Repair the repository on disk while staying on the SAME `!b` token: typing `m` must NOT
+        // synchronously re-query Git (V1-R2).
+        std::fs::remove_dir_all(&base).expect("remove broken");
+        copy_fixture.write_to(&base);
+        if nested {
+            std::fs::create_dir_all(&target).expect("recreate nested dir");
+        }
+        line = line.typed("m");
+        assert!(
+            line.labels().is_empty(),
+            "nested={nested}: staying on the same !b token after failure must not re-query Git per keystroke"
+        );
+
+        // Erasing `!b m` back off `!b` and reopening `!b ` DOES retry and recovers (F-26).
+        for _ in 0..4 {
+            line.key(KeyCode::Backspace);
+        }
+        line = line.typed("!b ");
+        assert_eq!(
+            line.labels(),
+            ["main"],
+            "nested={nested}: reopening !b must clear Failed cache and recover"
+        );
+
+        // Also verify `sync_from_domain` recovers directly without reopening `!b` (F-26).
+        std::fs::remove_dir_all(&base).expect("remove repaired");
+        std::fs::create_dir_all(base.join(".git")).expect("broken again");
+        std::fs::create_dir_all(&target).expect("target again");
+        let mut line2 = Line::open().typed(&format!("Fix !p {} !b ", target.display()));
+        assert!(line2.labels().is_empty());
+        std::fs::remove_dir_all(&base).expect("remove broken again");
+        copy_fixture.write_to(&base);
+        if nested {
+            std::fs::create_dir_all(&target).expect("recreate nested again");
+        }
+        line2.model.sync_from_domain(&line2.domain);
+        assert_eq!(
+            line2.labels(),
+            ["main"],
+            "nested={nested}: sync_from_domain must clear Failed cache and recover"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+/// Scrolling down a tall `!w` row in a tight pane (`40x10`) and then resizing taller (`80x30`)
+/// or shortening its title on `sync_from_domain` must clamp `line_offset` immediately so a single
+/// `Up` moves straight to the previous suggestion with zero dead presses (V1-R1).
+#[test]
+fn tall_row_scroll_offset_clamps_on_resize_and_sync_without_dead_up_presses() {
+    let make_board = || {
+        let long_title = format!(
+            "{} LONG_TAIL",
+            "Very long task title that wraps across many screen lines at 40x10".repeat(4)
+        );
+        let mut domain = DomainState::new();
+        let tall_id = domain
+            .create(
+                &long_title,
+                None,
+                TaskScope::Global,
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("tall T1");
+        domain
+            .create(
+                "Short top",
+                None,
+                TaskScope::Global,
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("short T2");
+        domain.assign_numbers_for_persistence();
+        let model = BoardModel::from_domain(&domain, None);
+        let mut line = Line { domain, model };
+        line.apply(BoardIntent::OpenCapture);
+        (line.typed("Follow !w "), tall_id)
+    };
+
+    // 1) Resize from 40x10 (tall row scrolled down) to 80x30 (fits cleanly): one Up selects row 0.
+    let (mut line, _) = make_board();
+    assert_eq!(line.labels()[0], "T2 Short top");
+    line.key(KeyCode::Down);
+    assert_eq!(line.model.quick_add_completion().expect("list").selected, 1);
+    line.screen(40, 10);
+    for _ in 0..3 {
+        line.key(KeyCode::Down);
+        line.screen(40, 10);
+    }
+    assert!(
+        line.model
+            .quick_add_completion()
+            .expect("list")
+            .line_offset
+            .get()
+            > 0
     );
-    let _ = std::fs::remove_dir_all(&broken);
+    // Resize to 80x30: T1 fits without scrolling, clamping line_offset back to 0.
+    line.screen(80, 30);
+    assert_eq!(
+        line.model
+            .quick_add_completion()
+            .expect("list")
+            .line_offset
+            .get(),
+        0
+    );
+    line.key(KeyCode::Up);
+    assert_eq!(
+        line.model.quick_add_completion().expect("list").selected,
+        0,
+        "one Up after resize must immediately select T2"
+    );
+    line.key(KeyCode::Tab);
+    assert_eq!(line.text(), "Follow !w T2 ");
+
+    // 2) Sync shortens T1's title while staying in 40x10 so it fits: one Up selects row 0.
+    let (mut line, tall_id) = make_board();
+    line.key(KeyCode::Down);
+    assert_eq!(line.model.quick_add_completion().expect("list").selected, 1);
+    line.screen(40, 10);
+    for _ in 0..3 {
+        line.key(KeyCode::Down);
+        line.screen(40, 10);
+    }
+    assert!(
+        line.model
+            .quick_add_completion()
+            .expect("list")
+            .line_offset
+            .get()
+            > 0
+    );
+    line.domain
+        .edit(tall_id, "Now short", None, TaskScope::Global, None)
+        .expect("shorten title");
+    line.model.sync_from_domain(&line.domain);
+    line.screen(40, 10);
+    assert_eq!(
+        line.model
+            .quick_add_completion()
+            .expect("list")
+            .line_offset
+            .get(),
+        0
+    );
+    line.key(KeyCode::Up);
+    assert_eq!(
+        line.model.quick_add_completion().expect("list").selected,
+        0,
+        "one Up after sync shortens tall row must immediately select T2"
+    );
+    line.key(KeyCode::Tab);
+    assert_eq!(line.text(), "Follow !w T2 ");
 }
 
 #[test]

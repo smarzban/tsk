@@ -130,13 +130,22 @@ pub struct Completion {
     pub rows: Vec<Rc<Suggestion>>,
     pub selected: usize,
     /// Vertical line scroll inside a selected suggestion taller than the popup's available rows.
-    pub line_offset: usize,
+    pub line_offset: Cell<usize>,
     /// Largest valid `line_offset` recorded by the last paint (`0` when the selected row fits).
     pub max_line_offset: Cell<usize>,
 }
 
 /// Where a base branch is looked up.
 type Place = (TaskScope, Option<EnvId>);
+
+/// Cached local-branch lookup outcome for one `Place`.
+#[derive(Debug, Clone)]
+pub(super) enum BranchCache {
+    Loaded(Suggestions),
+    /// A failed lookup is remembered while staying on the same `!b` token so typing more letters
+    /// never stalls on repeated Git calls, and cleared when leaving/reopening `!b` or syncing.
+    Failed,
+}
 
 /// Where `Esc` dismissed the list, so it stays closed until the word is erased or left.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,9 +160,11 @@ struct ClosedAt {
 pub(in crate::ui::board) struct NameState {
     pub(in crate::ui::board) open: Option<Completion>,
     closed: Option<ClosedAt>,
+    /// Start offset of the active `!b` argument, used to reset `BranchCache::Failed` on reopen.
+    base_token_start: Option<usize>,
     /// Names are read once until the board or active scope changes; local branches once per place.
     pub(super) known: RefCell<BTreeMap<NameKind, Suggestions>>,
-    pub(super) branches: RefCell<Vec<(Place, Suggestions)>>,
+    pub(super) branches: RefCell<Vec<(Place, BranchCache)>>,
 }
 
 /// The word that ends at the cursor: where it starts, itself, and the word before it.
@@ -233,7 +244,7 @@ impl BoardModel {
                     row.task_id,
                     row.word.clone(),
                     open.selected,
-                    open.line_offset,
+                    open.line_offset.get(),
                 ))
             })
             .flatten();
@@ -257,6 +268,7 @@ impl BoardModel {
                 quick_add.names.closed = None;
             }
         }
+        let mut place_changed = false;
         if edited {
             let lifted = crate::capture::lift_quick_add_place(
                 quick_add.title.value(),
@@ -269,10 +281,25 @@ impl BoardModel {
                     let mut known = quick_add.names.known.borrow_mut();
                     known.remove(&NameKind::Thread);
                     known.remove(&NameKind::After);
+                    place_changed = true;
+                }
+                if quick_add.env != env {
+                    place_changed = true;
                 }
                 quick_add.scope = scope;
                 quick_add.env = env;
             }
+        }
+        let current_base_start = at_cursor.as_ref().and_then(|(start, word, before)| {
+            (before.as_deref() == Some("!b") && !word.starts_with(['!', '#'])).then_some(*start)
+        });
+        if quick_add.names.base_token_start != current_base_start || place_changed {
+            quick_add
+                .names
+                .branches
+                .borrow_mut()
+                .retain(|(_, entry)| matches!(entry, BranchCache::Loaded(_)));
+            quick_add.names.base_token_start = current_base_start;
         }
         let mut open = self.completion_at_cursor(domain);
         if let (
@@ -286,10 +313,10 @@ impl BoardModel {
                     .or_else(|| open.rows.iter().position(|row| row.word == prev_word));
                 if let Some(at) = matched {
                     open.selected = at;
-                    open.line_offset = prev_offset;
+                    open.line_offset.set(prev_offset);
                 } else {
                     open.selected = prev_selected.min(open.rows.len().saturating_sub(1));
-                    open.line_offset = 0;
+                    open.line_offset.set(0);
                 }
             }
         }
@@ -316,7 +343,7 @@ impl BoardModel {
                 from_board,
                 rows,
                 selected: 0,
-                line_offset: 0,
+                line_offset: Cell::new(0),
                 max_line_offset: Cell::new(0),
             })
         };
@@ -382,24 +409,24 @@ impl BoardModel {
         Some(rows)
     }
 
-    /// Joined environments; when multiple share a display name, insert the unique id instead.
+    /// Joined environments, verified against `domain.find_environment` so every offered word
+    /// resolves uniquely back to its environment (covering both duplicate display names and
+    /// ID-vs-name collisions).
     fn environment_rows(&self, domain: &DomainState) -> Vec<Suggestion> {
-        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-        for env in domain.environments().keys() {
-            let name = domain.environment_name(env);
-            *counts.entry(name.to_ascii_lowercase()).or_default() += 1;
-        }
         domain
             .environments()
             .keys()
             .filter_map(|env| {
                 let name = domain.environment_name(env);
                 let id = env.as_str();
-                let unique = counts.get(&name.to_ascii_lowercase()) == Some(&1);
-                if unique && valid_token_word(name) {
-                    let also = (id != name && valid_token_word(id)).then(|| id.to_string());
+                let name_resolves = valid_token_word(name)
+                    && domain.find_environment(name).ok().as_ref() == Some(env);
+                let id_resolves =
+                    valid_token_word(id) && domain.find_environment(id).ok().as_ref() == Some(env);
+                if name_resolves {
+                    let also = (id != name && id_resolves).then(|| id.to_string());
                     Some(Suggestion::named(name).also(also))
-                } else if valid_token_word(id) {
+                } else if id_resolves {
                     let detail = if id == name { "" } else { id };
                     Some(Suggestion::new(id, name, detail))
                 } else {
@@ -419,23 +446,21 @@ impl BoardModel {
         match Repository::of(domain, &place.0, place.1.as_ref()) {
             Ok(Repository::Here(project)) => {
                 let mut read = names.branches.borrow_mut();
-                if let Some((_, rows)) = read.iter().find(|(known, _)| *known == place) {
-                    return rows.clone();
+                if let Some((_, cached)) = read.iter().find(|(known, _)| *known == place) {
+                    return match cached {
+                        BranchCache::Loaded(rows) => rows.clone(),
+                        BranchCache::Failed => Rc::default(),
+                    };
                 }
                 match crate::git_base::list_cached_branches(&project) {
                     Ok(branches) => {
                         let rows = branch_suggestions(&branches);
-                        read.push((place, rows.clone()));
+                        read.push((place, BranchCache::Loaded(rows.clone())));
                         rows
                     }
                     Err(_) => {
-                        // Cache empty only for plain non-git folders; a transient Git failure
-                        // must not poison the rest of the quick-add session.
-                        let empty = Rc::default();
-                        if !project.join(".git").exists() {
-                            read.push((place, Rc::clone(&empty)));
-                        }
-                        empty
+                        read.push((place, BranchCache::Failed));
+                        Rc::default()
                     }
                 }
             }
@@ -617,19 +642,21 @@ impl BoardModel {
         };
         if let Some(open) = quick_add.names.open.as_mut() {
             let max_offset = open.max_line_offset.get();
+            let offset = open.line_offset.get().min(max_offset);
+            open.line_offset.set(offset);
             if down {
-                if open.line_offset < max_offset {
-                    open.line_offset += 1;
+                if offset < max_offset {
+                    open.line_offset.set(offset + 1);
                 } else if open.selected + 1 < open.rows.len() {
                     open.selected += 1;
-                    open.line_offset = 0;
+                    open.line_offset.set(0);
                     open.max_line_offset.set(0);
                 }
-            } else if open.line_offset > 0 {
-                open.line_offset -= 1;
+            } else if offset > 0 {
+                open.line_offset.set(offset - 1);
             } else if open.selected > 0 {
                 open.selected -= 1;
-                open.line_offset = 0;
+                open.line_offset.set(0);
                 open.max_line_offset.set(0);
             }
         }

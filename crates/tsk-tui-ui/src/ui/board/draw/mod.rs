@@ -337,7 +337,7 @@ impl OverlayPayloads {
                     .map(|open| crate::ui::render::CompletionPaint {
                         rows: &open.rows,
                         selected: open.selected,
-                        line_offset: open.line_offset,
+                        line_offset: &open.line_offset,
                         max_line_offset: &open.max_line_offset,
                         x: u16::try_from(
                             (cursor_column + 2).saturating_sub(model.completion_word_width()),

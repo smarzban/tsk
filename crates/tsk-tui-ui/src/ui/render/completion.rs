@@ -24,7 +24,7 @@ const MAX_ROWS: usize = 8;
 pub struct CompletionPaint<'a> {
     pub rows: &'a [Rc<Suggestion>],
     pub selected: usize,
-    pub line_offset: usize,
+    pub line_offset: &'a Cell<usize>,
     pub max_line_offset: &'a Cell<usize>,
     /// The cell its word starts at.
     pub x: u16,
@@ -281,6 +281,7 @@ pub(super) fn paint_completion(
     let avail_lines = bottom.saturating_sub(2) as usize;
     let base_lines = MAX_ROWS.min(avail_lines);
     if avail_lines == 0 || width < 8 || list.rows.is_empty() {
+        list.line_offset.set(0);
         list.max_line_offset.set(0);
         return;
     }
@@ -294,7 +295,7 @@ pub(super) fn paint_completion(
     let mut layout = layout_window(
         list.rows,
         selected,
-        list.line_offset,
+        list.line_offset.get(),
         inner - 3,
         base_lines,
         avail_lines,
@@ -304,15 +305,18 @@ pub(super) fn paint_completion(
         layout = layout_window(
             list.rows,
             selected,
-            list.line_offset,
+            list.line_offset.get(),
             inner - 3,
             base_lines,
             avail_lines,
         );
     }
-    let max_offset = layout
+    let (clamped_offset, max_offset) = layout
         .tall_slice
-        .map_or(0, |(_, window, height)| height.saturating_sub(window));
+        .map_or((0, 0), |(offset, window, height)| {
+            (offset, height.saturating_sub(window))
+        });
+    list.line_offset.set(clamped_offset);
     list.max_line_offset.set(max_offset);
 
     let count = if layout.overflow {
