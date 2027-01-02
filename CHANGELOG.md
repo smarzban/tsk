@@ -12,6 +12,8 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 
 ## Unreleased
 
+## v0.16.0
+
 ### Breaking
 
 - This version updates your task file on its first save, and tsk 0.15 or older cannot open it afterwards. To go back, restore the `tsk.json.v8` copy beside it.
