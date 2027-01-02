@@ -1,29 +1,53 @@
 //! Due and overdue badges on board rows: monochrome `due Mar 15` / `overdue Mar 15` formatting
 //! (with year when different), omission on done/archived/notice rows, label ordering, narrow
-//! wrapping, peek footer handoff, wide split rail, and midnight repaint scheduling.
+//! wrapping, peek footer handoff, wide split/rail, local-timezone boundaries, and exact
+//! midnight repaint scheduling.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ratatui_core::backend::TestBackend;
 use ratatui_core::terminal::Terminal;
-use tsk_tui::domain::{CalendarDay, DomainState, HumanStatus, Notice, ProvenanceOrigin, TaskScope};
+use tsk_tui::domain::{
+    local_day_and_secs_to_midnight, CalendarDay, DomainState, HumanStatus, Notice,
+    ProvenanceOrigin, TaskScope,
+};
 use tsk_tui::ui::board::{apply_intent, draw_board, BoardModel};
 use tsk_tui::ui::input::BoardIntent;
 use tsk_tui::ui::render::{row_due_label, take_age_change};
 
-/// Midday UTC on 2026-03-15: every local timezone from UTC-11 to UTC+11 sees 2026-03-15.
-fn midday_2026_03_15() -> SystemTime {
-    // Days from 1970-01-01 to 2026-03-15: 20527 days -> 20527 * 86400 + 43200 = 1_773_576_000.
-    let now = UNIX_EPOCH + Duration::from_secs(1_773_576_000);
-    assert_eq!(
-        CalendarDay::utc_from_unix_secs(1_773_576_000),
-        CalendarDay {
-            year: 2026,
-            month: 3,
-            day: 15,
+const TARGET_DAY: CalendarDay = CalendarDay {
+    year: 2026,
+    month: 3,
+    day: 15,
+};
+
+/// An instant guaranteed to fall near local noon on 2026-03-15 in any host timezone (UTC-12
+/// through UTC+14, including Pacific/Auckland and Pacific/Kiritimati).
+fn local_noon_2026_03_15() -> SystemTime {
+    // Start at 2026-03-15 12:00:00 UTC and shift by local offset so the returned instant sits
+    // near local 12:00:00 on TARGET_DAY regardless of host TZ.
+    let mut probe = UNIX_EPOCH + Duration::from_secs(1_773_576_000);
+    for _ in 0..3 {
+        let (day, secs_left) = local_day_and_secs_to_midnight(probe);
+        if day == TARGET_DAY {
+            // Adjust to ~12:00:00 local (43_200s before midnight).
+            let target_left = 43_200u64;
+            if secs_left > target_left {
+                probe += Duration::from_secs(secs_left - target_left);
+            } else {
+                probe -= Duration::from_secs(target_left - secs_left);
+            }
+            let (check_day, _) = local_day_and_secs_to_midnight(probe);
+            assert_eq!(check_day, TARGET_DAY);
+            return probe;
         }
-    );
-    now
+        if day > TARGET_DAY {
+            probe -= Duration::from_secs(86_400);
+        } else {
+            probe += Duration::from_secs(86_400);
+        }
+    }
+    panic!("could not locate local {TARGET_DAY:?}");
 }
 
 fn render_at(model: &mut BoardModel, width: u16, height: u16, now: SystemTime) -> Vec<String> {
@@ -57,7 +81,7 @@ fn count(rows: &[String], text: &str) -> usize {
 
 #[test]
 fn live_board_rows_show_due_and_overdue_monochrome_and_omit_done() {
-    let now = midday_2026_03_15();
+    let now = local_noon_2026_03_15();
     let mut domain = DomainState::new();
     let add = |domain: &mut DomainState, title: &str, due: Option<&str>| {
         let id = domain
@@ -142,7 +166,7 @@ fn live_board_rows_show_due_and_overdue_monochrome_and_omit_done() {
 
 #[test]
 fn due_badge_orders_between_steps_and_artifacts_moves_into_peek_and_wraps_narrow() {
-    let now = midday_2026_03_15();
+    let now = local_noon_2026_03_15();
     let mut domain = DomainState::new();
     let id = domain
         .create(
@@ -222,7 +246,7 @@ fn due_badge_orders_between_steps_and_artifacts_moves_into_peek_and_wraps_narrow
 
 #[test]
 fn wide_rail_carries_due_badge_page_keeps_iso_and_idle_schedules_midnight_wakeup() {
-    let now = midday_2026_03_15();
+    let now = local_noon_2026_03_15();
     let mut domain = DomainState::new();
     let id = domain
         .create(
@@ -258,13 +282,134 @@ fn wide_rail_carries_due_badge_page_keeps_iso_and_idle_schedules_midnight_wakeup
         );
     }
 
-    // Painting a due badge schedules an idle wakeup for midnight rollover via take_age_change.
+    // Five seconds before local midnight: painting a board frame must schedule its idle wakeup
+    // at ~5s (not a 1-hour fallback), so `due` flips to `overdue` right at midnight.
+    let (_, secs_left) = local_day_and_secs_to_midnight(now);
+    let five_secs_before_midnight = now + Duration::from_secs(secs_left - 5);
+    let mut midnight_model = BoardModel::from_domain(&domain, None);
     let _ = take_age_change();
-    let task = domain.get(id).expect("task");
-    assert_eq!(row_due_label(task, now).as_deref(), Some("overdue Mar 10"));
+    let start = Instant::now();
+    let _ = render_at(&mut midnight_model, 80, 24, five_secs_before_midnight);
+    let wake_near = take_age_change()
+        .expect("dated board frame must schedule midnight wakeup")
+        .saturating_duration_since(start);
     assert!(
-        take_age_change().is_some(),
-        "painting a due badge must schedule an idle wakeup for midnight rollover"
+        wake_near >= Duration::from_secs(3) && wake_near <= Duration::from_secs(7),
+        "expected ~5s wakeup near midnight, got {wake_near:?}"
     );
     assert!(take_age_change().is_none(), "taking clears it");
+
+    // At local noon (12h before midnight), wakeup is capped at 1 hour so DST or timezone shifts
+    // are picked up without waking every second.
+    let start = Instant::now();
+    let _ = render_at(&mut midnight_model, 80, 24, now);
+    let wake_noon = take_age_change()
+        .expect("dated board frame must schedule periodic wakeup")
+        .saturating_duration_since(start);
+    assert!(
+        wake_noon >= Duration::from_secs(3590) && wake_noon <= Duration::from_secs(3605),
+        "expected ~3600s capped wakeup at noon, got {wake_noon:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn local_timezone_governs_due_and_overdue_boundaries() {
+    const CHILD_ENV: &str = "TSK_BOARD_DUE_TZ_CHILD";
+    if let Some(case) = std::env::var_os(CHILD_ENV) {
+        let case = case.to_string_lossy();
+        match case.as_ref() {
+            "ny" => {
+                // 2026-01-15 02:00:00 UTC is 2026-01-14 21:00:00 EST (UTC-5) in New York:
+                // still Jan 14 locally (3h to midnight), whereas UTC is already Jan 15.
+                let instant = UNIX_EPOCH + Duration::from_secs(1_768_442_400);
+                let (day, secs_left) = local_day_and_secs_to_midnight(instant);
+                assert_eq!(
+                    day,
+                    CalendarDay {
+                        year: 2026,
+                        month: 1,
+                        day: 14,
+                    }
+                );
+                assert_eq!(secs_left, 3 * 3600);
+                let mut domain = DomainState::new();
+                let id = domain
+                    .create(
+                        "Evening task",
+                        None,
+                        TaskScope::Global,
+                        ProvenanceOrigin::Manual,
+                        None,
+                    )
+                    .expect("create");
+                domain
+                    .set_due_on_create(id, Some("2026-01-14".into()))
+                    .expect("due");
+                let task = domain.get(id).expect("task");
+                assert_eq!(
+                    row_due_label(task, instant).as_deref(),
+                    Some("due Jan 14"),
+                    "in New York at 21:00 EST Jan 14 is still due today, not overdue"
+                );
+            }
+            "auckland" => {
+                // 2026-01-15 12:00:00 UTC is 2026-01-16 01:00:00 NZDT (UTC+13) in Auckland:
+                // already Jan 16 locally, so Jan 15 is overdue.
+                let instant = UNIX_EPOCH + Duration::from_secs(1_768_478_400);
+                let (day, secs_left) = local_day_and_secs_to_midnight(instant);
+                assert_eq!(
+                    day,
+                    CalendarDay {
+                        year: 2026,
+                        month: 1,
+                        day: 16,
+                    }
+                );
+                assert_eq!(secs_left, 23 * 3600);
+                let mut domain = DomainState::new();
+                let id = domain
+                    .create(
+                        "Morning task",
+                        None,
+                        TaskScope::Global,
+                        ProvenanceOrigin::Manual,
+                        None,
+                    )
+                    .expect("create");
+                domain
+                    .set_due_on_create(id, Some("2026-01-15".into()))
+                    .expect("due");
+                let task = domain.get(id).expect("task");
+                assert_eq!(
+                    row_due_label(task, instant).as_deref(),
+                    Some("overdue Jan 15"),
+                    "in Auckland at 01:00 NZDT Jan 16, Jan 15 is already overdue"
+                );
+                // Also prove our main board fixture succeeds under UTC+13.
+                live_board_rows_show_due_and_overdue_monochrome_and_omit_done();
+            }
+            other => panic!("unexpected child case {other}"),
+        }
+        return;
+    }
+
+    for (case, tz) in [("ny", "America/New_York"), ("auckland", "Pacific/Auckland")] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "board_due::local_timezone_governs_due_and_overdue_boundaries",
+                "--nocapture",
+            ])
+            .env(CHILD_ENV, case)
+            .env("TZ", tz)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "case {case} (TZ={tz}) failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }

@@ -101,7 +101,8 @@ impl CalendarDay {
     }
 
     /// UTC calendar day for signed seconds since `UNIX_EPOCH`.
-    pub fn utc_from_unix_secs(secs: i64) -> Self {
+    #[cfg(test)]
+    pub(crate) fn utc_from_unix_secs(secs: i64) -> Self {
         utc_parts_from_unix_secs(secs).0
     }
 }
@@ -154,12 +155,43 @@ fn utc_parts_from_unix_secs(secs: i64) -> (CalendarDay, u32, u32, u32) {
 
 #[cfg(unix)]
 fn local_day_from_unix_secs(secs: i64) -> (CalendarDay, u64) {
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::{LazyLock, Mutex};
+
+    extern "C" {
+        fn tzset();
+    }
+
+    type LocaltimeStamp = Option<(u64, u64, Option<SystemTime>)>;
+
+    // Serialize `tzset` and `localtime_r` so glibc picks up `/etc/localtime` changes (for
+    // example after travel) without unsynchronized writes to C timezone globals.
+    static TZ_STATE: LazyLock<Mutex<(bool, LocaltimeStamp)>> =
+        LazyLock::new(|| Mutex::new((false, None)));
+
     let raw = secs as libc::time_t;
     if i128::from(raw) == i128::from(secs) {
+        let mut guard = TZ_STATE.lock().unwrap_or_else(|poison| poison.into_inner());
+        let (initialized, last_stamp) = &mut *guard;
+        let current_stamp = if std::env::var_os("TZ").is_none() {
+            std::fs::metadata("/etc/localtime")
+                .ok()
+                .map(|meta| (meta.dev(), meta.ino(), meta.modified().ok()))
+        } else {
+            None
+        };
+        if !*initialized || current_stamp != *last_stamp {
+            // SAFETY: serialized under `TZ_STATE` with `localtime_r`; POSIX `tzset` refreshes
+            // timezone rules from `TZ` or `/etc/localtime` so glibc reflects runtime zone changes.
+            unsafe { tzset() };
+            *initialized = true;
+            *last_stamp = current_stamp;
+        }
         // SAFETY: `libc::tm` is a C struct that accepts zero-initialization before `localtime_r`.
         let mut tm: libc::tm = unsafe { std::mem::zeroed() };
         // SAFETY: `raw` and `tm` are valid stack allocations for `localtime_r`.
         let ptr = unsafe { libc::localtime_r(&raw, &mut tm) };
+        drop(guard);
         if !ptr.is_null() {
             if let (Ok(year), Ok(month), Ok(day), Ok(hour), Ok(minute), Ok(second)) = (
                 u32::try_from(i64::from(tm.tm_year) + 1900),

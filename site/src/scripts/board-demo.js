@@ -1,6 +1,6 @@
 import { TaskSteps } from "./task-steps.js";
 import { wrapText } from "./board-wrap.js";
-import { parseCapture } from "./capture.js";
+import { parseCapture, formatRowDue } from "./capture.js";
 
 (() => {
   const root = document.getElementById("tsk-demo");
@@ -900,42 +900,8 @@ import { parseCapture } from "./capture.js";
     if (!["started", "blocked", "review"].includes(task.status)) return "";
     return `steps ${steps.filter((step) => step.done).length}/${steps.length}`;
   }
-  const MONTHS = [
-    "Jan",
-    "Feb",
-    "Mar",
-    "Apr",
-    "May",
-    "Jun",
-    "Jul",
-    "Aug",
-    "Sep",
-    "Oct",
-    "Nov",
-    "Dec",
-  ];
   // `due Mar 15` or `overdue Mar 15` (with year when different from today) on live rows.
-  function rowDueLabel(task) {
-    if (!task.due || task.status === "done" || task.archived || task.notice)
-      return "";
-    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(task.due);
-    if (!match) return "";
-    const year = Number(match[1]);
-    const month = Number(match[2]);
-    const day = Number(match[3]);
-    if (month < 1 || month > 12 || day < 1 || day > 31) return "";
-    const today = new Date(clock());
-    const todayKey =
-      today.getFullYear() * 10000 +
-      (today.getMonth() + 1) * 100 +
-      today.getDate();
-    const dueKey = year * 10000 + month * 100 + day;
-    const prefix = dueKey < todayKey ? "overdue" : "due";
-    const base = `${prefix} ${MONTHS[month - 1]} ${day}`;
-    return year === today.getFullYear()
-      ? base
-      : `${base} ${String(year).padStart(4, "0")}`;
-  }
+  const rowDueLabel = (task) => formatRowDue(task, clock());
   function rowLabel(task, dims) {
     if (!dims) return "";
     return [

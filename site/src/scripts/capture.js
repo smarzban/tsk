@@ -163,3 +163,39 @@ export function parseCapture(raw, fallbackProject) {
     refuse,
   };
 }
+
+const ROW_DUE_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+
+// `due Mar 15` or `overdue Mar 15` (adding the 4-digit year when different from today)
+// for a live board row; done, archived, notice, undated, or invalid dates return "".
+export function formatRowDue(task, nowMs) {
+  if (!task || !task.due || task.status === "done" || task.archived || task.notice) {
+    return "";
+  }
+  if (dueRefusal(task.due)) return "";
+  const [year, month, day] = task.due.split("-").map(Number);
+  const today = new Date(nowMs);
+  const todayKey =
+    today.getFullYear() * 10000 +
+    (today.getMonth() + 1) * 100 +
+    today.getDate();
+  const dueKey = year * 10000 + month * 100 + day;
+  const prefix = dueKey < todayKey ? "overdue" : "due";
+  const base = `${prefix} ${ROW_DUE_MONTHS[month - 1]} ${day}`;
+  return year === today.getFullYear()
+    ? base
+    : `${base} ${String(year).padStart(4, "0")}`;
+}

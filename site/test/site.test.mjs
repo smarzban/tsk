@@ -367,6 +367,11 @@ test("attribution is peek-only in demo and static anatomy", async () => {
   assert.doesNotMatch(demo, /<span class="meta">/);
   assert.match(
     demo,
+    /const fullRowLabel = \(task, label\) =>\s*\[\s*rowWaitLabel\(task\),\s*stepProgress\(task\),\s*rowDueLabel\(task\),\s*label,/,
+    "board row metadata must include rowDueLabel(task) between stepProgress and label",
+  );
+  assert.match(
+    demo,
     /task\.assignee && showAssignee \? `@\$\{task\.assignee\}` : "",\s*task\.base \? `⎇ \$\{task\.base\}` : "",\s*rowDueLabel\(task\),\s*rowLabelText \|\| "",/,
     "peek metadata must be @assignee (unless the view already says it), the base, the due day, then the row's #thread · project label",
   );
