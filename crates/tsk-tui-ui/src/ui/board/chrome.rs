@@ -92,6 +92,11 @@ fn edit_chrome_legends(mode: BoardInputMode, review: bool) -> [&'static str; 3] 
             "enter choose · tab next · esc",
             "enter choose · esc",
         ],
+        BoardInputMode::SelectCheckout => [
+            "enter choose where the agent works · tab next · esc cancel",
+            "enter choose · tab next · esc",
+            "enter choose · esc",
+        ],
         BoardInputMode::SelectEnv => [
             "enter choose where it runs · tab next · esc cancel",
             "enter choose · tab next · esc",
@@ -340,6 +345,7 @@ mod tests {
             BoardInputMode::SelectThread,
             BoardInputMode::SelectBase,
             BoardInputMode::SelectEnv,
+            BoardInputMode::SelectCheckout,
             BoardInputMode::SelectAfter,
             BoardInputMode::SelectDue,
             BoardInputMode::EditThread,

@@ -54,6 +54,7 @@ fn task(id: u128, title: &str, status: HumanStatus, scope: TaskScope, secs_ago: 
         assignee_kind: Default::default(),
         base: None,
         env: None,
+        checkout: None,
         due: None,
         dispatch: None,
         after: Vec::new(),
@@ -2484,6 +2485,9 @@ fn shift_tab_from_scope_resets_notes_stream_origin_and_aligns_caret() {
     apply_intent(&mut domain, &mut model, BoardIntent::FormFocusPrev, None)
         .expect("Shift+Tab reaches Due from After");
     assert_eq!(model.input_mode(), BoardInputMode::SelectDue);
+    apply_intent(&mut domain, &mut model, BoardIntent::FormFocusPrev, None)
+        .expect("back to Checkout");
+    assert_eq!(model.input_mode(), BoardInputMode::SelectCheckout);
     apply_intent(&mut domain, &mut model, BoardIntent::FormFocusPrev, None)
         .expect("Shift+Tab reaches Base from Due");
     assert_eq!(model.input_mode(), BoardInputMode::SelectBase);

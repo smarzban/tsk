@@ -39,6 +39,7 @@ Preconditions:
 ## Source
 
 - `crates/tsk-domain/src/domain/project.rs`
+- `crates/tsk-tui-ui/src/ui/board/apply/checkout.rs`
 - `crates/tsk-tui-ui/src/ui/board/apply/pickers.rs`
 - `crates/tsk-tui-ui/src/ui/board/apply/search.rs`
 - `crates/tsk-tui-ui/src/ui/board/model/filter_pickers.rs`

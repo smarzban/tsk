@@ -5,14 +5,14 @@ mod engine;
 mod job;
 mod removal;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::domain::{AgentHost, Dispatch};
 
 use super::{
     route::other_host,
-    system::{git::CLEANUP_QUERY_TIMEOUT, REMOVAL_TIMEOUT},
+    system::{git::CLEANUP_QUERY_TIMEOUT, in_place::is_project_folder, REMOVAL_TIMEOUT},
 };
 
 pub(super) use engine::{clean_here, inspect_here};
@@ -113,6 +113,8 @@ impl MergeCheck {
 pub enum WorktreeCleanup {
     Removed,
     Missing,
+    /// The project's own folder, left as it is.
+    ProjectFolder,
 }
 
 /// What cleanup did with the dispatch's Herdr workspace.
@@ -160,6 +162,8 @@ pub enum BranchRetentionReason {
     /// GitHub merged the branch's PR into another branch than the recorded base; the
     /// cleanup result's `remote` names that branch.
     PrMergedIntoOtherBase,
+    /// The dispatch worked in the project's own folder, whose branches are the user's.
+    InFolder,
 }
 
 impl BranchRetentionReason {
@@ -178,6 +182,7 @@ impl BranchRetentionReason {
             Self::RemoteUnreachable => "offline",
             Self::PrMergedNewerCommits => "newer commits",
             Self::PrMergedIntoOtherBase => "merged elsewhere",
+            Self::InFolder => "in the project folder",
         }
     }
 
@@ -190,6 +195,7 @@ impl BranchRetentionReason {
             Self::Advanced => "branch changed during cleanup".into(),
             Self::NoRecordedBase => "no recorded base; branch retained".into(),
             Self::MissingWorktree => "worktree already missing; branch retained".into(),
+            Self::InFolder => "cleanup changes nothing in the project folder".into(),
             Self::BranchUnavailable => "branch no longer available".into(),
             Self::AncestryCheckTimedOut => {
                 "ancestry check timed out after the worktree was removed; branch retained".into()
@@ -229,6 +235,15 @@ pub struct CleanupPreview {
     pub inspection: CleanupInspection,
 }
 
+impl CleanupPreview {
+    /// The dispatch works in the project's own folder: cleanup closes its workspace, and neither
+    /// removes the folder nor deletes the branch. On another machine nothing does.
+    pub fn in_folder(&self) -> bool {
+        self.record.env.is_none()
+            && is_project_folder(&self.project, Path::new(&self.record.worktree))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CleanupResult {
     /// The bounded fetch failed: why.
@@ -255,6 +270,7 @@ impl CleanupResult {
     pub fn outcome(&self) -> crate::domain::CleanupOutcome {
         use crate::domain::CleanupOutcome;
         match (self.worktree, self.branch) {
+            (WorktreeCleanup::ProjectFolder, _) => CleanupOutcome::ProjectFolder,
             (WorktreeCleanup::Missing, _) => CleanupOutcome::Missing,
             (WorktreeCleanup::Removed, BranchCleanup::Removed) => CleanupOutcome::Removed,
             (WorktreeCleanup::Removed, BranchCleanup::Kept) => CleanupOutcome::BranchKept,

@@ -217,6 +217,10 @@ pub fn event_text(event: &TaskEvent) -> Option<Cow<'static, str>> {
             Some(env) => Cow::Owned(format!("environment {env}")),
             None => Cow::Borrowed("environment cleared"),
         },
+        TaskEventKind::CheckoutSet => match detail.and_then(|detail| detail.checkout) {
+            Some(checkout) => Cow::Owned(format!("checkout {}", checkout.name())),
+            None => Cow::Borrowed("checkout cleared"),
+        },
         TaskEventKind::Dispatched => match detail {
             None => Cow::Borrowed("dispatched"),
             Some(detail) => {
@@ -250,6 +254,9 @@ pub fn event_text(event: &TaskEvent) -> Option<Cow<'static, str>> {
                 Cow::Borrowed("cleaned · worktree removed, branch kept")
             }
             Some(CleanupOutcome::Missing) => Cow::Borrowed("cleaned · worktree already gone"),
+            Some(CleanupOutcome::ProjectFolder) => {
+                Cow::Borrowed("cleaned · project folder and branch kept")
+            }
         },
         TaskEventKind::OnSet => {
             match detail.and_then(|detail| detail.on_from.as_ref().zip(detail.on_to.as_ref())) {
@@ -484,7 +491,8 @@ mod artifact_tests {
 mod tests {
     use super::*;
     use crate::domain::{
-        acting_as, BlockDraft, DomainState, EventDetail, ProvenanceOrigin, ReviewDraft, TaskScope,
+        acting_as, BlockDraft, CheckoutMode, DomainState, EventDetail, ProvenanceOrigin,
+        ReviewDraft, TaskScope,
     };
 
     fn texts(task: &Task) -> Vec<String> {
@@ -740,6 +748,9 @@ mod tests {
         let id = new_task(&mut state);
         state.assign(id, Some("claude".into())).expect("assign");
         state.set_base(id, Some("origin/dev".into())).expect("base");
+        for checkout in [Some(CheckoutMode::Branch), None] {
+            state.set_checkout_batch(&[id], checkout).expect("checkout");
+        }
         let mut task = state.get(id).expect("task").clone();
         task.history.push(TaskEvent {
             kind: TaskEventKind::Dispatched,
@@ -767,6 +778,8 @@ mod tests {
             vec![
                 "cleaned · worktree removed, branch kept",
                 "relaunched tsk/t1-ship from origin/dev @ abc1234",
+                "checkout cleared",
+                "checkout branch",
                 "base ⎇ origin/dev",
                 "assigned @claude",
                 "created",

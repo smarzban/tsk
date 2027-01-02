@@ -264,6 +264,14 @@ impl DispatchNames {
     }
 }
 
+/// How the name of the agent on `branch` starts ([`agent_name`]), `None` for a branch that no
+/// dispatch named ([`DispatchNames::branch`]).
+pub(super) fn agent_prefix_of_branch(branch: &str) -> Option<String> {
+    let number = branch.strip_prefix("tsk/t")?.split('-').next()?;
+    let number: u64 = number.parse().ok()?;
+    Some(format!("t{number}-"))
+}
+
 /// Label for a dispatch whose branch already exists (a cleaned record recreated by `--again`).
 pub fn workspace_label(number: u64, title: &str) -> String {
     DispatchNames::new(number, title).label

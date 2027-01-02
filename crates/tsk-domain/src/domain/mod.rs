@@ -4,6 +4,7 @@ mod after;
 mod approval;
 mod artifact;
 mod block;
+mod checkout;
 mod due;
 mod env;
 mod events;
@@ -20,12 +21,14 @@ mod undo;
 pub use after::dedupe as dedupe_after;
 pub use after::{parse_task_number, status_word};
 pub use approval::{
-    ApprovedAction, Brief, LaunchManifest, MergeWay, SignedManifest, MANIFEST_VERSION,
+    ApprovedAction, Brief, LaunchManifest, MergeWay, SignedManifest, BRANCH_ELSEWHERE,
+    MANIFEST_VERSION,
 };
 pub use artifact::{
     is_http_url, validate_label, validate_target, Artifact, ArtifactDraft, ArtifactError,
 };
 pub use block::*;
+pub use checkout::CheckoutMode;
 pub use due::*;
 pub(crate) use env::{is_absolute_somewhere, is_windows_absolute};
 pub use env::{Admission, AppliedChange, EnvId, EnvRecord, InvalidEnvId, OperationId, Present};

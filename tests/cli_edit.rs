@@ -521,7 +521,7 @@ fn edit_without_fields_is_usage() {
     assert!(output
         .stderr
         .contains(
-        "title, notes, append-notes, assignee, thread, base, env, due, after, on, --unassign, --clear-thread, --clear-base, --clear-env, --clear-due, or --clear-after is required"
+        "title, notes, append-notes, assignee, thread, base, checkout, env, due, after, on, --unassign, --clear-thread, --clear-base, --clear-checkout, --clear-env, --clear-due, or --clear-after is required"
     ));
 }
 
@@ -796,4 +796,71 @@ fn a_configured_me_name_reads_as_you_and_json_keeps_you() {
     let text = list(&["--group", "assignee"]);
     assert_eq!(text.code, 0, "{text:?}");
     assert!(text.stdout.contains("@saeed"), "{}", text.stdout);
+}
+
+/// The field from every flag that sets it, back to the settings, on one task and on several.
+#[test]
+fn add_and_edit_set_list_and_clear_the_checkout() {
+    use tsk_tui::domain::CheckoutMode::{Branch, Worktree};
+    let dir = temp_state_dir("checkout");
+    let _guard = TempDirGuard(dir.clone());
+    let state_dir = dir.to_str().expect("utf-8").to_string();
+    let tsk = |args: &[&str]| {
+        let mut all = vec!["tsk".to_string()];
+        all.extend(args.iter().map(|arg| arg.to_string()));
+        all.extend(["--state-dir".to_string(), state_dir.clone()]);
+        cli(all)
+    };
+    let now = || {
+        let state = TaskStore::new(&dir).load().expect("load");
+        let tasks = state.tasks().iter();
+        tasks.map(|task| task.checkout).collect::<Vec<_>>()
+    };
+    let added = tsk(&["add", "-t", "one", "--desk", "--checkout", "branch"]);
+    assert_eq!(added.code, 0, "{added:?}");
+    assert_eq!(tsk(&["add", "-t", "two", "--desk"]).code, 0);
+    assert_eq!(now(), [Some(Branch), None]);
+    // Another place makes it another task.
+    assert_eq!(tsk(&["add", "-t", "one", "--desk"]).code, 0);
+    assert_eq!(now().len(), 3);
+
+    let edited = tsk(&["edit", "T2", "--checkout=worktree", "--json"]);
+    let receipt: serde_json::Value = serde_json::from_str(&edited.stdout).expect("json");
+    assert_eq!(receipt["checkout"], "worktree");
+    assert_eq!(receipt["updated"], serde_json::json!(["checkout"]));
+    let listed = tsk(&["list", "--desk", "--json"]);
+    let rows: serde_json::Value = serde_json::from_str(&listed.stdout).expect("json");
+    let row = |number: u64| {
+        let mut rows = rows.as_array().expect("rows").iter();
+        rows.find(|row| row["number"] == number)
+            .expect("row")
+            .clone()
+    };
+    assert_eq!(row(1)["checkout"], "branch");
+    assert_eq!(row(3).get("checkout"), None, "left to the settings");
+    let direct = tsk(&["list", "T1", "--json"]);
+    let direct: serde_json::Value = serde_json::from_str(&direct.stdout).expect("json");
+    assert_eq!(direct[0]["checkout"], "branch");
+    let human = tsk(&["list", "--desk"]).stdout;
+    assert!(human.contains("one checkout branch"), "{human}");
+
+    let several = tsk(&["edit", "T1", "T2", "T3", "--checkout", "branch"]);
+    assert_eq!(several.code, 0, "{several:?}");
+    assert_eq!(now(), [Some(Branch); 3]);
+    let mut state = TaskStore::new(&dir).load().expect("load");
+    state.undo().expect("one step for all");
+    let back: Vec<_> = state.tasks().iter().map(|task| task.checkout).collect();
+    assert_eq!(back, [Some(Branch), Some(Worktree), None]);
+    assert_eq!(tsk(&["edit", "T1", "--clear-checkout"]).code, 0);
+    assert_eq!(now(), [None, Some(Branch), Some(Branch)]);
+
+    for args in [
+        &["edit", "T1", "--checkout", "main"][..],
+        &["edit", "T1", "--checkout", "branch", "--clear-checkout"],
+        &["add", "-t", "x", "--checkout", "branch", "--clear-checkout"],
+    ] {
+        let refused = tsk(args);
+        assert_eq!(refused.code, 2, "{args:?}: {refused:?}");
+    }
+    assert_eq!(now().len(), 3);
 }

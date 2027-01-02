@@ -51,7 +51,8 @@ type MigrationStep = fn(serde_json::Value) -> Result<serde_json::Value, StoreErr
 /// counter, v3 documents rewrite ready to open, v4 documents gain batch undo, v5
 /// documents gain everything [`migrate_v5_to_v6`] lists, v6 documents everything
 /// [`migrate_v6_to_v7`] lists, v7 documents what [`migrate_v7_to_v8`] lists, v8 documents
-/// what [`migrate_v8_to_v9`] lists, and v9 documents what [`migrate_v9_to_v10`] lists.
+/// what [`migrate_v8_to_v9`] lists, v9 documents what [`migrate_v9_to_v10`] lists, and v10
+/// documents what [`migrate_v10_to_v11`] lists.
 const MIGRATIONS: &[MigrationStep] = &[
     migrate_v1_to_v2,
     migrate_v2_to_v3,
@@ -62,6 +63,7 @@ const MIGRATIONS: &[MigrationStep] = &[
     migrate_v7_to_v8,
     migrate_v8_to_v9,
     migrate_v9_to_v10,
+    migrate_v10_to_v11,
 ];
 
 const _: () = assert!(
@@ -240,6 +242,15 @@ fn migrate_v9_to_v10(mut document: serde_json::Value) -> Result<serde_json::Valu
             }
         }
     }
+    Ok(document)
+}
+
+/// v10 -> v11: where an agent works. All of it is absent when unused, so a v10 document, or a v10
+/// line of `trash.jsonl`, which no migration touches, reads as v11 as it is. v11 adds:
+///
+/// - A task's `checkout`, the `checkout_set` event with its detail, and the `set_checkout` undo entry.
+/// - The `project_folder` outcome of a cleanup.
+fn migrate_v10_to_v11(document: serde_json::Value) -> Result<serde_json::Value, StoreError> {
     Ok(document)
 }
 

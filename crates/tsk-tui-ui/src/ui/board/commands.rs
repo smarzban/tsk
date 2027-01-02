@@ -115,6 +115,7 @@ impl BoardModel {
                 command("move to project / desk", BoardIntent::BeginEditScope),
                 command("set assignee", BoardIntent::OpenAssigneePicker),
                 command("set base", BoardIntent::OpenBasePicker),
+                command("set checkout", BoardIntent::OpenCheckoutPicker),
                 command("set after (wait for)…", BoardIntent::OpenAfterPicker),
             ]);
             // Offered while there is a machine to choose or to leave.

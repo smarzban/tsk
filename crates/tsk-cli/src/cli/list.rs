@@ -10,8 +10,8 @@ use crate::cli::home::words::HomeWords;
 use crate::cli::parser::{parse_task_address, TaskAddress};
 use crate::cli::{args, common};
 use crate::domain::{
-    normalize_thread, thread_refusal_message, DomainState, EnvId, EnvironmentWordError,
-    HumanStatus, TargetEnv, TaskName, TaskScope,
+    normalize_thread, thread_refusal_message, CheckoutMode, DomainState, EnvId,
+    EnvironmentWordError, HumanStatus, TargetEnv, TaskName, TaskScope,
 };
 use crate::homes::HomeName;
 use crate::queue::{arrange_rows, GroupBy, SortBy, ThreadFilter};
@@ -279,6 +279,9 @@ pub(crate) struct ListRow {
     /// The name of the environment it runs on; the key is absent for this machine.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) env: Option<String>,
+    /// Where its agent works; the key is absent when that is left to the settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) checkout: Option<CheckoutMode>,
     /// Whether its launch there is `approved`, or that is `needed`; the key is absent where none is
     /// ahead.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1419,6 +1422,7 @@ pub(crate) fn row_for(
         assignee_kind: task.assignee.as_ref().map(|_| task.assignee_kind.name()),
         base: task.base.clone(),
         env: common::env_name(domain, task),
+        checkout: task.checkout,
         approval: domain
             .launch_approved(task.id)
             .map(|approved| if approved { "approved" } else { "needed" }),

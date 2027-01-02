@@ -39,6 +39,8 @@ pub enum TaskEventKind {
     BaseSet,
     /// The environment the task runs on was set or cleared.
     EnvSet,
+    /// Where its agent works was set or cleared.
+    CheckoutSet,
     Dispatched,
     Cleaned,
     BlockEdited,
@@ -101,6 +103,8 @@ pub enum CleanupOutcome {
     BranchKept,
     /// The worktree was already gone; the record converged to cleaned.
     Missing,
+    /// The agent worked in the project's own folder, which kept its branch.
+    ProjectFolder,
 }
 
 /// Per-kind detail of one event. Every field is optional, so a kind fills only its own.
@@ -124,6 +128,9 @@ pub struct EventDetail {
     /// an artifact's file is on (absent: the board's own machine).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<super::EnvId>,
+    /// Where a `checkout_set` event has the agent work (absent: left to the settings).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<super::CheckoutMode>,
     /// The dispatch branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,

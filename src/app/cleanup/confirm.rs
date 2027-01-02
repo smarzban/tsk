@@ -58,7 +58,7 @@ pub fn confirm_cleanup_with_host(
     let unchanged = prompt
         .rows
         .iter()
-        .filter(|row| clean && prompt.bulk.is_some() && row.dirty)
+        .filter(|row| clean && prompt.bulk.is_some() && !row.cleanable())
         .filter(|row| targets.contains(&row.task_id))
         .map(|row| {
             (
@@ -84,7 +84,7 @@ pub fn confirm_cleanup_with_host(
         .filter(|row| clean && targets.contains(&row.task_id))
     {
         let kept = |error: CleanupError| CleanupRowState::kept(&error);
-        let state = if row.dirty {
+        let state = if !row.cleanable() {
             Some(kept(CleanupError::DirtyWorktree))
         } else if !dispatch_unchanged(domain, row.task_id, row.inspected.as_ref()) {
             Some(kept(CleanupError::DispatchChanged))
@@ -439,7 +439,7 @@ fn land_cleanup_merges_on(
     for row in &prompt.rows {
         let failed = !merged.contains(&row.task_id)
             && (ids.contains(&row.task_id) || row.pr.merge_failed.is_some());
-        if row.dirty || failed {
+        if !row.cleanable() || failed {
             dropped.push(row.task_id);
             if !ids.contains(&row.task_id) {
                 report

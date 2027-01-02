@@ -14,7 +14,7 @@ use toml_edit::TableLike;
 
 use crate::domain::{
     normalize_thread, resolve_assignee, resolve_on, thread_refusal_message, Assignee, BlockKind,
-    BlockOn,
+    BlockOn, CheckoutMode,
 };
 use crate::queue::{GroupBy, SortBy};
 
@@ -41,9 +41,10 @@ pub const STARTER_CONFIG: &str = r##"# tsk configuration
 
 # Agent profiles let you assign a task to an agent (`@` or `!a name`).
 # In Herdr or Rex, starting an assigned project task (ctrl+s) dispatches it:
-# tsk creates a git worktree for the task, opens a Herdr workspace or Rex
-# session there, and runs the profile's command. Outside Herdr and Rex, or on
-# a desk task, a start only sets the status.
+# tsk creates a git worktree for the task (`checkout` below can choose the
+# project folder instead), opens a Herdr workspace or Rex session there, and
+# runs the profile's command. Outside Herdr and Rex, or on a desk task, a start
+# only sets the status.
 #
 # Any agent that runs in a terminal works, including ones not listed here.
 # A profile needs only:
@@ -62,6 +63,9 @@ pub const STARTER_CONFIG: &str = r##"# tsk configuration
 #                        and the default prompt below
 #   prompt_append = "…"  adds to the end of the prompt; setting it together
 #                        with `prompt` is a config error
+#   checkout = "branch"  where this agent works, "worktree" or "branch",
+#                        overriding `checkout` in `[project."<path>"]` and
+#                        `[dispatch]`
 #   [agent.<name>.env]   extra environment variables, as strings
 #   KEY = "value"
 #
@@ -191,6 +195,7 @@ pub const STARTER_CONFIG: &str = r##"# tsk configuration
 #   prompt_append  added after the prompt, after `[dispatch] prompt_append`
 #                  and before the profile's own `prompt_append`
 #   pull_request   "auto" or "off", overriding `[dispatch]` `pull_request`
+#   checkout       "worktree" or "branch", overriding `[dispatch]` `checkout`
 #   worktrees      worktree root for this project, overriding `[dispatch]`
 #                  `worktrees`; absolute or starting with `~`
 # [project."~/code/my-app"]
@@ -220,6 +225,11 @@ pub const STARTER_CONFIG: &str = r##"# tsk configuration
 #                  request when the repository has a Git remote, and asks for
 #                  commits only when it has none or Git cannot answer; "off":
 #                  always commits only. A `prompt` of your own is sent as written
+#   checkout       "worktree" (the default): each task gets a worktree of its
+#                  own; "branch": each task gets a branch in the project folder,
+#                  one task at a time. `[agent.<name>]` `checkout` wins over
+#                  `[project."<path>"]`, which wins over this one, and a task
+#                  can say for itself (`!c branch`)
 # [dispatch]
 # worktrees = "~/code/worktrees"
 
@@ -463,6 +473,17 @@ impl PullRequestMode {
     }
 }
 
+/// The `checkout` of one table.
+fn parse_checkout(table: &dyn TableLike) -> Result<Option<CheckoutMode>, String> {
+    let Some(item) = table.get("checkout") else {
+        return Ok(None);
+    };
+    let value = item.as_str().ok_or("checkout must be a string")?;
+    let mode = CheckoutMode::parse(value)
+        .ok_or_else(|| format!("checkout {value:?} is not worktree or branch"))?;
+    Ok(Some(mode))
+}
+
 /// `config.toml`, read and parsed once for every setting taken from it.
 ///
 /// Each extractor checks only its own table, so a bad table never breaks another setting. A
@@ -683,6 +704,7 @@ impl AgentProfiles {
             prompt: None,
             prompt_append: None,
             env: BTreeMap::new(),
+            checkout: None,
         };
         Self {
             profiles: names.iter().map(|name| (name.clone(), unknown())).collect(),
@@ -831,6 +853,8 @@ pub struct AgentProfile {
     /// together with `prompt`.
     pub prompt_append: Option<String>,
     pub env: BTreeMap<String, String>,
+    /// Overrides the project's and `[dispatch]`'s `checkout`.
+    pub checkout: Option<CheckoutMode>,
 }
 
 /// `[project."<path>"]` in `config.toml`: per-repository dispatch settings.
@@ -846,6 +870,8 @@ pub struct ProjectSettings {
     pub prompt_append: Option<String>,
     /// Overrides `[dispatch] pull_request`.
     pub pull_request: Option<PullRequestMode>,
+    /// Overrides `[dispatch] checkout`.
+    pub checkout: Option<CheckoutMode>,
 }
 
 impl ProjectSettings {
@@ -1335,6 +1361,21 @@ pub enum WorktreeSource {
 const PROMPT_AND_APPEND_CONFLICT: &str =
     "set prompt or prompt_append, not both: prompt replaces the default, prompt_append adds to it";
 
+/// What decided where a dispatch works.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CheckoutSource {
+    /// The task itself.
+    Task,
+    /// `[agent.<name>] checkout`.
+    Profile,
+    /// `[project."<path>"] checkout`.
+    Project,
+    /// `[dispatch] checkout`.
+    Dispatch,
+    /// Nothing is set: a worktree.
+    Default,
+}
+
 /// `[dispatch]` settings and per-project `worktrees` overrides from `config.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DispatchSettings {
@@ -1346,6 +1387,8 @@ pub struct DispatchSettings {
     pub prompt_append: Option<String>,
     /// Whether the default prompt asks for a pull request, unless the project says otherwise.
     pub pull_request: Option<PullRequestMode>,
+    /// Where dispatches work, unless the agent's profile or the project says otherwise.
+    pub checkout: Option<CheckoutMode>,
     /// Every `[project."<path>"]` entry in file order, keeping `None` when it omits
     /// `worktrees`, so the first matching table wins without falling through to a shadowed one.
     project_worktrees: Vec<(String, Option<PathBuf>)>,
@@ -1361,6 +1404,26 @@ impl DispatchSettings {
     #[cfg(test)]
     fn parse(content: &str) -> Result<Self, AgentLoadError> {
         ConfigDocument::parse(content).dispatch_settings()
+    }
+
+    /// Where the agent of a task works that asks for `task`, has this profile, and is in a project
+    /// with these settings, and what says so: the first one that is set.
+    pub fn checkout_for(
+        &self,
+        task: Option<CheckoutMode>,
+        profile: &AgentProfile,
+        project: Option<&ProjectSettings>,
+    ) -> (CheckoutMode, CheckoutSource) {
+        let project = project.and_then(|project| project.checkout);
+        [
+            (task, CheckoutSource::Task),
+            (profile.checkout, CheckoutSource::Profile),
+            (project, CheckoutSource::Project),
+            (self.checkout, CheckoutSource::Dispatch),
+        ]
+        .into_iter()
+        .find_map(|(mode, source)| mode.map(|mode| (mode, source)))
+        .unwrap_or((CheckoutMode::default(), CheckoutSource::Default))
     }
 
     /// The configured worktree root for `project` and which table supplied it.
@@ -1394,7 +1457,7 @@ impl DispatchSettings {
                 if let Some(key) = table.iter().map(|(key, _)| key).find(|key| {
                     !matches!(
                         *key,
-                        "worktrees" | "prompt" | "prompt_append" | "pull_request"
+                        "worktrees" | "prompt" | "prompt_append" | "pull_request" | "checkout"
                     )
                 }) {
                     return Err(invalid(format!("unknown key {key:?}")));
@@ -1424,6 +1487,11 @@ impl DispatchSettings {
                 (worktrees, prompt, prompt_append, pull_request)
             }
         };
+        let checkout = document
+            .get("dispatch")
+            .and_then(|item| item.as_table_like())
+            .map_or(Ok(None), parse_checkout)
+            .map_err(invalid)?;
         let mut project_worktrees = Vec::new();
         // If `[project]` or an entry is not a table, let `AgentProfiles` report that error.
         if let Some(projects) = document
@@ -1450,6 +1518,7 @@ impl DispatchSettings {
             prompt,
             prompt_append,
             pull_request,
+            checkout,
             project_worktrees,
         })
     }
@@ -1642,11 +1711,12 @@ fn invalid_profile(name: &str, message: impl Into<String>) -> AgentLoadError {
 }
 
 fn parse_profile(name: &str, table: &dyn TableLike) -> Result<AgentProfile, AgentLoadError> {
-    if let Some(key) = table
-        .iter()
-        .map(|(key, _)| key)
-        .find(|key| !matches!(*key, "command" | "prompt" | "prompt_append" | "env"))
-    {
+    if let Some(key) = table.iter().map(|(key, _)| key).find(|key| {
+        !matches!(
+            *key,
+            "command" | "prompt" | "prompt_append" | "env" | "checkout"
+        )
+    }) {
         return Err(invalid_profile(name, format!("unknown key {key:?}")));
     }
 
@@ -1684,6 +1754,7 @@ fn parse_profile(name: &str, table: &dyn TableLike) -> Result<AgentProfile, Agen
     if prompt.is_some() && prompt_append.is_some() {
         return Err(invalid_profile(name, PROMPT_AND_APPEND_CONFLICT));
     }
+    let checkout = parse_checkout(table).map_err(|message| invalid_profile(name, message))?;
 
     let env = match table.get("env") {
         None => BTreeMap::new(),
@@ -1705,6 +1776,7 @@ fn parse_profile(name: &str, table: &dyn TableLike) -> Result<AgentProfile, Agen
         prompt,
         prompt_append,
         env,
+        checkout,
     })
 }
 
@@ -1726,7 +1798,12 @@ fn parse_projects(
             if let Some(key) = table.iter().map(|(key, _)| key).find(|key| {
                 !matches!(
                     *key,
-                    "review_on" | "prompt" | "prompt_append" | "pull_request" | "worktrees"
+                    "review_on"
+                        | "prompt"
+                        | "prompt_append"
+                        | "pull_request"
+                        | "checkout"
+                        | "worktrees"
                 )
             }) {
                 return Err(refuse(&format!("unknown key {key:?}")));
@@ -1753,6 +1830,7 @@ fn parse_projects(
             let pull_request = string("pull_request")?
                 .map(|value| PullRequestMode::parse(&value).map_err(|message| refuse(&message)))
                 .transpose()?;
+            let checkout = parse_checkout(table).map_err(|message| refuse(&message))?;
             Ok((
                 path.to_string(),
                 ProjectSettings {
@@ -1760,6 +1838,7 @@ fn parse_projects(
                     prompt,
                     prompt_append,
                     pull_request,
+                    checkout,
                 },
             ))
         })
@@ -2394,6 +2473,7 @@ command = ["pi"]
             prompt: Some("Task T{number}\n{notes}\n{steps}".into()),
             prompt_append: None,
             env: Default::default(),
+            checkout: None,
         };
 
         let rendered = profile.render(&context(), None, None, RepositoryRemote::Present);
@@ -2422,6 +2502,7 @@ command = ["pi"]
             prompt: None,
             prompt_append: None,
             env: Default::default(),
+            checkout: None,
         };
 
         let rendered = profile.render(&context(), None, None, RepositoryRemote::Present);
@@ -2441,6 +2522,7 @@ command = ["pi"]
             prompt: Some("Review T{number}: {title}".into()),
             prompt_append: None,
             env: Default::default(),
+            checkout: None,
         };
 
         let rendered = profile.render(&context(), None, None, RepositoryRemote::Present);
@@ -2458,6 +2540,7 @@ command = ["pi"]
             prompt: None,
             prompt_append: None,
             env: Default::default(),
+            checkout: None,
         };
 
         let rendered = profile.render(&context(), None, None, RepositoryRemote::Present);
@@ -2608,6 +2691,104 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
         assert!(!needs_probe(
             "[project.\"/repos/app\"]\nprompt = \"Project custom.\"\n"
         ));
+    }
+
+    #[test]
+    fn a_checkout_is_the_first_one_set_by_task_profile_project_and_dispatch() {
+        use CheckoutMode::{Branch, Worktree};
+        for (task, own, project, dispatch, decided) in [
+            (None, None, None, None, (Worktree, CheckoutSource::Default)),
+            (
+                None,
+                None,
+                None,
+                Some("branch"),
+                (Branch, CheckoutSource::Dispatch),
+            ),
+            (
+                None,
+                None,
+                Some("worktree"),
+                Some("branch"),
+                (Worktree, CheckoutSource::Project),
+            ),
+            (
+                None,
+                Some("worktree"),
+                Some("branch"),
+                Some("branch"),
+                (Worktree, CheckoutSource::Profile),
+            ),
+            (
+                None,
+                Some("branch"),
+                Some("worktree"),
+                None,
+                (Branch, CheckoutSource::Profile),
+            ),
+            (
+                Some(Branch),
+                Some("worktree"),
+                Some("worktree"),
+                None,
+                (Branch, CheckoutSource::Task),
+            ),
+            (
+                Some(Worktree),
+                Some("branch"),
+                None,
+                Some("branch"),
+                (Worktree, CheckoutSource::Task),
+            ),
+        ] {
+            let line = |value: Option<&str>| {
+                value.map_or(String::new(), |value| format!("checkout = \"{value}\"\n"))
+            };
+            let config = format!(
+                "[agent.pi]\ncommand = [\"pi\"]\n{}[project.\"/repos/app\"]\n{}[dispatch]\n{}",
+                line(own),
+                line(project),
+                line(dispatch)
+            );
+            let document = ConfigDocument::parse(&config);
+            let profiles = document.agent_profiles().expect("profiles");
+            let settings = document.dispatch_settings().expect("dispatch");
+            let profile = profiles.get("pi").expect("profile");
+            let project = profiles.project(Path::new("/repos/app"));
+            assert_eq!(
+                settings.checkout_for(task, profile, project),
+                decided,
+                "{config}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bad_checkout_value_is_an_error_of_its_table() {
+        for (value, says) in [
+            ("\"copy\"", "checkout \"copy\" is not worktree or branch"),
+            ("true", "checkout must be a string"),
+        ] {
+            let agents = |table: &str| {
+                let config = format!("{table}checkout = {value}\n");
+                AgentProfiles::parse(&config)
+                    .expect_err("refused")
+                    .to_string()
+            };
+            assert_eq!(
+                agents("[agent.pi]\ncommand = [\"pi\"]\n"),
+                format!("config.toml: agent \"pi\": {says}")
+            );
+            assert_eq!(
+                agents("[project.\"/a\"]\n"),
+                format!("config.toml: project \"/a\": {says}")
+            );
+            let error = DispatchSettings::parse(&format!("[dispatch]\ncheckout = {value}\n"));
+            assert_eq!(
+                error.expect_err("refused").to_string(),
+                format!("config.toml: [dispatch] {says}")
+            );
+        }
     }
 
     #[test]
@@ -3051,6 +3232,7 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
             prompt: Some("Do T{number}: {title}".into()),
             prompt_append: None,
             env: [("TSK_TEST_KEY".to_string(), "secret value".to_string())].into(),
+            checkout: None,
         };
         let rendered = profile.render(
             &RenderContext { title, ..context() },
@@ -3173,6 +3355,7 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
             prompt: Some("{title}".into()),
             prompt_append: None,
             env: [("API_TOKEN".to_string(), "it's secret".to_string())].into(),
+            checkout: None,
         };
         let rendered = profile.render(&context(), None, None, RepositoryRemote::Present);
         let script = rendered.shell_script("/state/launchers/dispatch-w1.sh");
@@ -3279,6 +3462,7 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
                 "a \"b\" (via tsk)".to_string(),
             )]
             .into(),
+            checkout: None,
         };
         let rendered = profile.render(
             &RenderContext {
@@ -3389,6 +3573,7 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
             "prompt ",
             "prompt_append ",
             "pull_request ",
+            "checkout ",
             "worktrees ",
         ] {
             assert!(
@@ -3401,7 +3586,13 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
             .nth(1)
             .and_then(|rest| rest.split("\n\n").next())
             .expect("[dispatch] section");
-        for key in ["worktrees ", "prompt ", "prompt_append ", "pull_request "] {
+        for key in [
+            "worktrees ",
+            "prompt ",
+            "prompt_append ",
+            "pull_request ",
+            "checkout ",
+        ] {
             assert!(
                 dispatch_section.contains(&format!("#   {key}")),
                 "[dispatch] documents {key:?}"

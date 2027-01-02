@@ -708,6 +708,7 @@ pub(super) fn paint_task_page(
         let mut thread_slot = None;
         let mut after_slot = None;
         let mut due_slot = None;
+        let mut checkout_slot = None;
         let mut before_slots: Vec<(u64, u16, u16)> = Vec::new();
         for component in meta.split(" · ") {
             if component_x >= meta_scope_x {
@@ -733,6 +734,9 @@ pub(super) fn paint_task_page(
             if component == "after" || component.starts_with("after T") {
                 after_slot = Some((component_x, component_width));
             }
+            if component == "checkout" || component.starts_with("checkout ") {
+                checkout_slot = Some((component_x, component_width));
+            }
             if component == "due" || component.starts_with("due ") {
                 due_slot = Some((component_x, component_width));
             }
@@ -755,6 +759,11 @@ pub(super) fn paint_task_page(
                 CaptureField::Base,
                 QueueHitTarget::FormBase,
                 meta_base_x.map(|x| (x, meta_base_width)),
+            ),
+            (
+                CaptureField::Checkout,
+                QueueHitTarget::FormCheckout,
+                checkout_slot,
             ),
             (CaptureField::Due, QueueHitTarget::FormDue, due_slot),
             (CaptureField::After, QueueHitTarget::FormAfter, after_slot),

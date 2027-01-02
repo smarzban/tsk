@@ -1,4 +1,4 @@
-//! Headless edits: title, notes, assignee, thread, base, environment, due date, after, and who an open
+//! Headless edits: title, notes, assignee, thread, base, checkout, environment, due date, after, and who an open
 //! block or review waits on.
 
 use std::path::PathBuf;
@@ -10,8 +10,8 @@ use crate::cli::context::InvocationContext;
 use crate::cli::parser::TaskAddress;
 use crate::dispatch::exec::BaseChecks;
 use crate::domain::{
-    block_text, Assignee, BlockField, BlockKind, BlockOn, DomainError, DomainState, EnvId,
-    TaskName, TaskScope,
+    block_text, Assignee, BlockField, BlockKind, BlockOn, CheckoutMode, DomainError, DomainState,
+    EnvId, TaskEdit, TaskName, TaskScope,
 };
 use uuid::Uuid;
 
@@ -28,6 +28,8 @@ pub struct EditFields {
     pub thread: Option<Option<String>>,
     /// `None` leaves it unchanged, `Some(None)` clears it.
     pub base: Option<Option<String>>,
+    /// `None` leaves it unchanged, `Some(None)` leaves it to the settings.
+    pub checkout: Option<Option<CheckoutMode>>,
     /// `None` leaves it unchanged, `Some(None)` leaves it to the project. As typed.
     pub env: Option<Option<String>>,
     /// `None` leaves it unchanged, `Some(None)` clears it. A day is `YYYY-MM-DD`.
@@ -56,6 +58,7 @@ pub struct EditedTask {
     pub assignee: Option<String>,
     pub thread: Option<String>,
     pub base: Option<String>,
+    pub checkout: Option<CheckoutMode>,
     /// The environment it runs on, by name; `None` is this machine.
     pub env: Option<String>,
     pub due: Option<String>,
@@ -72,6 +75,7 @@ fn edited_task(state: &DomainState, id: Uuid) -> EditedTask {
             assignee: task.assignee.clone(),
             thread: task.thread.clone(),
             base: task.base.clone(),
+            checkout: task.checkout,
             env: common::env_name(state, task),
             due: task.due.clone(),
             after: common::after_names(state, task),
@@ -175,6 +179,7 @@ pub fn run(
         assignee,
         thread: fields.thread,
         base: fields.base,
+        checkout: fields.checkout,
         env: fields.env,
         due: fields.due,
         after: fields.after,
@@ -204,6 +209,7 @@ pub fn run(
                 thread: task.thread.clone(),
                 assignee: task.assigned(),
                 base: task.base.clone(),
+                checkout: task.checkout,
                 env: task.env.clone(),
                 due: task.due.clone(),
                 after: task.after.clone(),
@@ -223,6 +229,7 @@ struct Edit {
     assignee: Option<Option<Assignee>>,
     thread: Option<Option<String>>,
     base: Option<Option<String>>,
+    checkout: Option<Option<CheckoutMode>>,
     env: Option<Option<String>>,
     due: Option<Option<String>>,
     after: Option<Vec<TaskAddress>>,
@@ -239,6 +246,7 @@ struct Found {
     thread: Option<String>,
     assignee: Option<Assignee>,
     base: Option<String>,
+    checkout: Option<CheckoutMode>,
     env: Option<EnvId>,
     due: Option<String>,
     after: Vec<u64>,
@@ -289,6 +297,7 @@ fn apply(
         .clone()
         .unwrap_or_else(|| found.thread.clone());
     let next_base = fields.base.clone().unwrap_or_else(|| found.base.clone());
+    let next_checkout = fields.checkout.unwrap_or(found.checkout);
     let env = match resolve_env(state, fields.env.as_ref()) {
         Ok(env) => env,
         Err(error) => return (Err(error), false),
@@ -346,6 +355,7 @@ fn apply(
         && next_thread == found.thread
         && next_assignee == found.assignee
         && next_base == found.base
+        && next_checkout == found.checkout
         && !changed_env
         && after.is_none()
         && !changed_due
@@ -365,16 +375,20 @@ fn apply(
         || next_notes != found.notes
         || next_thread != found.thread
         || next_assignee != found.assignee
-        || next_base != found.base;
+        || next_base != found.base
+        || next_checkout != found.checkout;
     let edited = if fields_changed {
-        state.edit_with_assignee_and_base(
+        state.edit_task(
             found.id,
-            &next_title,
-            next_notes,
-            found.scope,
-            next_thread,
-            next_assignee,
-            next_base,
+            &TaskEdit {
+                title: Some(next_title.clone()),
+                notes: Some(next_notes),
+                thread: Some(next_thread),
+                assignee: Some(next_assignee),
+                base: Some(next_base),
+                checkout: Some(next_checkout),
+                ..TaskEdit::default()
+            },
         )
     } else {
         Ok(())
@@ -503,7 +517,7 @@ fn after_error(error: DomainError) -> EditError {
     }
 }
 
-/// Edit several tasks as one set: `assignee`, `base`, `env`, `after` and `on` only, since those are
+/// Edit several tasks as one set: `assignee`, `base`, `checkout`, `env`, `after` and `on` only, since those are
 /// the fields one undo can put back. Every address and value is checked first; the changes
 /// land in one save with one undo entry. A refusal names the task it came from.
 pub fn run_many(
@@ -623,6 +637,9 @@ fn apply_many(
         }
         if let Some(base) = fields.base.as_ref() {
             changed |= state.set_base_batch(&ids, base.clone())?;
+        }
+        if let Some(checkout) = fields.checkout {
+            changed |= state.set_checkout_batch(&ids, checkout)?;
         }
         if let Some(env) = &env {
             changed |= state.set_env_batch(&ids, env.clone())?;

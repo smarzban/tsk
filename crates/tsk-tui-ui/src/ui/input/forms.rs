@@ -36,6 +36,11 @@ pub(super) fn map_selected_base_key(key: KeyEvent) -> Option<BoardIntent> {
     map_selected_chooser_key(CaptureField::Base, BoardIntent::OpenBasePicker, key)
 }
 
+/// Map the selected checkout footer, a chooser like Base.
+pub(super) fn map_selected_checkout_key(key: KeyEvent) -> Option<BoardIntent> {
+    map_selected_chooser_key(CaptureField::Checkout, BoardIntent::OpenCheckoutPicker, key)
+}
+
 /// Map the selected `runs on` footer, a chooser like Base.
 pub(super) fn map_selected_env_key(key: KeyEvent) -> Option<BoardIntent> {
     map_selected_chooser_key(CaptureField::Env, BoardIntent::OpenEnvPicker, key)
@@ -440,6 +445,12 @@ pub(super) fn map_form_edit_key(
             KeyCode::Enter => Some(BoardIntent::OpenBasePicker),
             _ => None,
         },
+        CaptureField::Checkout => match key.code {
+            KeyCode::Char('?') => Some(BoardIntent::OpenHelp),
+            KeyCode::Esc => Some(BoardIntent::CancelEdit),
+            KeyCode::Enter => Some(BoardIntent::OpenCheckoutPicker),
+            _ => None,
+        },
         CaptureField::Env => match key.code {
             KeyCode::Char('?') => Some(BoardIntent::OpenHelp),
             KeyCode::Esc => Some(BoardIntent::CancelEdit),
@@ -528,6 +539,7 @@ pub fn map_edit_paste(mode: BoardInputMode, text: &str) -> Option<BoardIntent> {
         | BoardInputMode::EditProjectTitle => Some(BoardIntent::EditInsertText(text.to_string())),
         BoardInputMode::SelectThread
         | BoardInputMode::SelectBase
+        | BoardInputMode::SelectCheckout
         | BoardInputMode::SelectEnv
         | BoardInputMode::SelectDue
         | BoardInputMode::SelectAfter

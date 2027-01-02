@@ -27,7 +27,7 @@ mod perf_tests;
 #[cfg(test)]
 mod tests;
 
-pub use crate::agents::WorktreeSource;
+pub use crate::agents::{CheckoutSource, WorktreeSource};
 pub use batch::spawn_launches;
 #[cfg(any(test, feature = "test-support"))]
 pub use batch::thread_probe;

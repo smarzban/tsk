@@ -113,6 +113,9 @@ pub(super) fn apply_form_focus(
             } else if model.ui.base_mode() == BoardInputMode::SelectEnv && model.form.is_some() {
                 model.focus_form_field(CaptureField::Base);
             } else if model.ui.base_mode() == BoardInputMode::SelectBase && model.form.is_some() {
+                model.focus_form_field(CaptureField::Checkout);
+            } else if model.ui.base_mode() == BoardInputMode::SelectCheckout && model.form.is_some()
+            {
                 model.focus_form_field(CaptureField::Due);
             } else if matches!(
                 model.ui.base_mode(),
@@ -226,6 +229,9 @@ pub(super) fn apply_form_focus(
                 model.ui.base_mode(),
                 BoardInputMode::SelectDue | BoardInputMode::EditDue
             ) && model.form.is_some()
+            {
+                model.focus_form_field(CaptureField::Checkout);
+            } else if model.ui.base_mode() == BoardInputMode::SelectCheckout && model.form.is_some()
             {
                 model.focus_form_field(CaptureField::Base);
             } else if model.ui.base_mode() == BoardInputMode::SelectBase && model.form.is_some() {
@@ -633,6 +639,7 @@ pub(super) fn apply_form_edit(
                     | BoardInputMode::EditScope
                     | BoardInputMode::EditAssignee
                     | BoardInputMode::SelectBase
+                    | BoardInputMode::SelectCheckout
                     | BoardInputMode::SelectEnv
                     | BoardInputMode::SelectAfter
             ) && model.form.as_ref().is_some_and(BoardForm::is_task)
@@ -724,6 +731,7 @@ pub(super) fn apply_form_edit(
                 let assignee = form.assignee.clone();
                 let env = form.env.clone();
                 let base = form.base.clone();
+                let checkout = form.checkout;
                 let due = match form_due(form.due.value()) {
                     Ok(due) => due,
                     Err(message) => {
@@ -751,6 +759,7 @@ pub(super) fn apply_form_edit(
                     assignee,
                     env,
                     base,
+                    checkout,
                     due,
                     &model.linked_branches,
                 ) {
@@ -853,6 +862,7 @@ pub(super) fn edit_draft(model: &mut BoardModel, operation: impl FnOnce(&mut Edi
         | CaptureField::Assignee
         | CaptureField::Env
         | CaptureField::Base
+        | CaptureField::Checkout
         | CaptureField::After => {}
     }
 }
@@ -942,6 +952,13 @@ fn page_save(form: &BoardForm, seen: &Task, now: &Task) -> Result<PageSave, Page
         "base",
         &mut conflicts,
     );
+    let checkout = changed(
+        form.checkout,
+        &seen.checkout,
+        &now.checkout,
+        "checkout",
+        &mut conflicts,
+    );
     let due = if form.field_differs(CaptureField::Due, seen) {
         let due = form_due(form.due.value()).map_err(PageSaveRefusal::Due)?;
         changed(due, &seen.due, &now.due, "due", &mut conflicts)
@@ -1002,6 +1019,7 @@ fn page_save(form: &BoardForm, seen: &Task, now: &Task) -> Result<PageSave, Page
             thread,
             assignee,
             base,
+            checkout,
             due,
             after,
             after_ids,

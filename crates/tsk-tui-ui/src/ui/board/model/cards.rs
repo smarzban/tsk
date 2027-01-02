@@ -28,6 +28,8 @@ pub struct CleanupRow {
     pub dirty_files: Vec<String>,
     /// Another worktree has the branch checked out: cleanup keeps it, merged or not.
     pub checked_out_elsewhere: bool,
+    /// It worked in the project's own folder: cleanup only closes its pane.
+    pub in_folder: bool,
     pub branch_merged: bool,
     pub workspace_exists: bool,
     pub warning: Option<String>,
@@ -197,9 +199,10 @@ impl CleanupRow {
         }
     }
 
-    /// `y` removes this worktree. A dirty worktree is never cleaned.
+    /// `y` cleans this dispatch. A dirty worktree is never removed, and the project's own folder
+    /// loses nothing.
     pub fn cleanable(&self) -> bool {
-        !self.dirty
+        !self.dirty || self.in_folder
     }
 }
 

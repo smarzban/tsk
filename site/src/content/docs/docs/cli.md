@@ -32,7 +32,7 @@ tsk list
 | [`tsk checks`](#checks) | Mark a review check open, passed, or failed |
 | [`tsk artifacts`](#artifacts) | List, attach, or remove a task's URLs and file paths |
 | [`tsk reply`](#reply) | Answer a block, or give feedback on a review |
-| [`tsk dispatch`](#dispatch) | Launch a task's assigned agent in its own worktree |
+| [`tsk dispatch`](#dispatch) | Launch a task's assigned agent, in its own worktree by default |
 | [`tsk approve`](#approve) | Sign what an agent on another machine may do |
 | [`tsk clean`](#clean) | Remove a dispatched task's worktree and merged branch |
 | [`tsk archive`](#archive) / [`unarchive`](#unarchive) | Hide a task, or put it back |
@@ -159,7 +159,7 @@ With several Homes, `tsk` opens the board of each one in one window. `shift+H` [
 Creates one task from flags, or every task in a JSON plan.
 
 ```text
-tsk add -t <title> [-n <notes>] [-p <project> | --desk] [--thread <name>] [--assignee <name> | --unassign] [--base <branch> | --clear-base] [--env <name> | --clear-env] [--due <date>] [--step <text>]... [--after <task>]... [--status open|ready] [--json] [--compact] [--home <name>] [--state-dir <dir>]
+tsk add -t <title> [-n <notes>] [-p <project> | --desk] [--thread <name>] [--assignee <name> | --unassign] [--base <branch> | --clear-base] [--checkout worktree|branch | --clear-checkout] [--env <name> | --clear-env] [--due <date>] [--step <text>]... [--after <task>]... [--status open|ready] [--json] [--compact] [--home <name>] [--state-dir <dir>]
 tsk add [--file <path|->] [--home <name>] [--state-dir <dir>]
 ```
 
@@ -173,6 +173,8 @@ tsk add [--file <path|->] [--home <name>] [--state-dir <dir>]
 | `--unassign` | No assignee |
 | `--base <branch>` | Dispatch from this existing branch of the project ([base branch](/docs/dispatch/#base-branch)) |
 | `--clear-base` | Dispatch from the project's default branch |
+| `--checkout worktree\|branch` | Where its agent [works](/docs/dispatch/#worktree-or-branch): in a worktree, or on a new branch in the project folder |
+| `--clear-checkout` | Leave that to [`config.toml`](/docs/storage/#checkout) |
 | `--env <name>` | Run on this [other machine](/docs/environments/#choose-where-a-task-runs), by its name on the board |
 | `--clear-env` | Run where the project does |
 | `--due <date>` | The day it is due, as `YYYY-MM-DD`. No time of day (`invalid-due`) |
@@ -183,7 +185,7 @@ tsk add [--file <path|->] [--home <name>] [--state-dir <dir>]
 | `--json` | Print the result as one JSON object |
 | `--compact` | With `--json`: leave out null and empty fields |
 
-An add is safe to repeat. A live task with the same title, project, thread, assignee, base, environment, and due date counts as already there, even when done or archived. The add changes nothing, steps and prerequisites included, and reports `existing`. Adding into an archived project refuses with `project-archived`.
+An add is safe to repeat. A live task with the same title, project, thread, assignee, base, checkout, environment, and due date counts as already there, even when done or archived. The add changes nothing, steps and prerequisites included, and reports `existing`. Adding into an archived project refuses with `project-archived`.
 
 The environment compared is the one `--env` set. A task that only follows its project to `devbox` is not the same as one added with `--env devbox`: adding both makes two tasks.
 
@@ -234,6 +236,7 @@ A plan is a JSON array of task objects, read from `--file` or piped to `tsk add`
 | `thread` | Thread name, or `null` |
 | `assignee` | An assignee name, as for `--assignee`, or `null` |
 | `base` | Dispatch base branch, or `null` for the default branch |
+| `checkout` | `worktree`, `branch`, or `null` for what the settings say |
 | `due` | The day it is due, as `YYYY-MM-DD`, or `null` for none |
 | `after` | Tasks this one [runs after](/docs/board/#after), such as `[202]` or `["T202"]`, in any project, or `"@<ref>"` for another item of the plan |
 | `ref` | A name other items use in `after` as `"@<ref>"`: letters, digits, `-`, or `_`, once per plan |
@@ -385,6 +388,7 @@ tsk list --all --needs-you --json --fields number,block.why,review.done
 | `thread`, `assignee`, `base` | Thread, assignee name, and explicit base branch, each `null` when unset. An assignee of `you` is you |
 | `due` | The due day as `YYYY-MM-DD`. The key is absent when the task has none |
 | `env` | The other machine it runs on. The key is absent on Home |
+| `checkout` | `worktree` or `branch`, when the task says where its agent works. Absent otherwise |
 | `approval` | `needed` or `approved`, for a task whose agent is still to launch on another machine. Absent otherwise, and on a device that is not an `owner` |
 | `assignee_kind` | `agent` for an agent profile, `person` for you or a named person, `null` when unassigned |
 | `after` | Tasks this one runs after, in order, each `{"task": 202, "done": false}`. A task gone from the board reads as done. One without a number has `"task": null` and its `handle` |
@@ -449,9 +453,10 @@ Times such as `at` are `[seconds, nanoseconds]` since the Unix epoch.
 | A status change | `from` and `to`, plus `after` when finishing that prerequisite started the task |
 | `assigned` | `assignee`; absent when unassigned |
 | `base_set` | `base`; absent when cleared |
+| `checkout_set` | `checkout`; absent when cleared |
 | `env_set` | `env`, the machine's id; absent when cleared |
 | `dispatched` | `branch`, `base`, `sha`, `relaunch: true` on a relaunch, `env` on another machine, and `after` as above |
-| `cleaned` | `outcome`: `removed`, `branch_kept`, or `missing` |
+| `cleaned` | `outcome`: `removed`, `branch_kept`, `missing`, or `project_folder` |
 | `on_set` | `on_from` and `on_to`, shaped like a block's `on` |
 | `artifact_added`, `artifact_labeled`, `artifact_removed` | `artifact` (the target), and `label` when it has one |
 | `edited` | `fields`: any of `title`, `notes`, `thread`, `project`, `after`, `due` |
@@ -675,10 +680,10 @@ tsk status T12 review --done "Opened PR #42" --check "tests pass" --artifact htt
 
 ## edit
 
-Changes a task's title, notes, assignee, thread, dispatch base, environment, due date, or the tasks it runs after. It also changes who an open block or review waits on. Scope stays as it is: to move a task, add it again in the right scope and archive the old one.
+Changes a task's title, notes, assignee, thread, dispatch base, checkout, environment, due date, or the tasks it runs after. It also changes who an open block or review waits on. Scope stays as it is: to move a task, add it again in the right scope and archive the old one.
 
 ```text
-tsk edit <task>... [--title <title>] [--notes <notes> | --append-notes <text>] [--assignee <name> | --unassign] [--thread <name> | --clear-thread] [--base <branch> | --clear-base] [--env <name> | --clear-env] [--due <date> | --clear-due] [--after <task>]... [--clear-after] [--on <who>] [--json] [--compact] [--home <name>] [--state-dir <dir>]
+tsk edit <task>... [--title <title>] [--notes <notes> | --append-notes <text>] [--assignee <name> | --unassign] [--thread <name> | --clear-thread] [--base <branch> | --clear-base] [--checkout worktree|branch | --clear-checkout] [--env <name> | --clear-env] [--due <date> | --clear-due] [--after <task>]... [--clear-after] [--on <who>] [--json] [--compact] [--home <name>] [--state-dir <dir>]
 ```
 
 | Flag | Meaning |
@@ -692,6 +697,8 @@ tsk edit <task>... [--title <title>] [--notes <notes> | --append-notes <text>] [
 | `--clear-thread` | Take the task off its thread |
 | `--base <branch>` | Dispatch from this existing branch, not a tag or commit (`unknown-base`) |
 | `--clear-base` | Dispatch from the project's default branch |
+| `--checkout worktree\|branch` | Where its agent [works](/docs/dispatch/#worktree-or-branch): in a worktree, or on a new branch in the project folder |
+| `--clear-checkout` | Leave that to [`config.toml`](/docs/storage/#checkout) |
 | `--env <name>` | Run on this [other machine](/docs/environments/#choose-where-a-task-runs), by its name on the board |
 | `--clear-env` | Run where the project does |
 | `--due <date>` | Set the day it is due, as `YYYY-MM-DD`. No time of day (`invalid-due`) |
@@ -703,10 +710,11 @@ tsk edit <task>... [--title <title>] [--notes <notes> | --append-notes <text>] [
 - `--due` takes a calendar day that exists: `2028-02-29` is accepted, `2027-02-29` is not. A one-digit month or day works too: `2020-8-8` is stored as `2020-08-08`. A time, a time zone, or a word such as `tomorrow` refuses with `invalid-due`. A due date changes neither the status nor `--after`.
 - `--after` takes tasks in any project. It refuses the task itself, missing tasks, or done tasks (`invalid-after`), and links that form a loop (`after-loop`). There is no `--before`: set the other task's `--after`.
 - `--env` and `--clear-env` refuse with `active-dispatch` when they would change the setting of a task whose dispatch is not cleaned up. Repeating the setting it has is safe.
+- `--checkout` on a dispatched task does not move its agent. It counts after a cleanup.
 - `--on` keeps the round, its text, checks, and replies. A task with no open block or review refuses with `not-blocked`.
 - Output is `edited T12 <title>`, plus `assigned T12 to @dana (not an agent profile)` for a person. Repeating the same values is safe.
 - `--append-notes` is not safe to repeat: a second run adds the text again. Read the task before retrying an uncertain result.
-- Several tasks, such as `tsk edit T12 T205 --assignee claude`, change in one save, as one undo on the board. They take `--assignee`, `--unassign`, `--base`, `--clear-base`, `--env`, `--clear-env`, `--after`, `--clear-after`, and `--on`. Other flags take one task. Output is one `edited` line per task; `--json` prints a JSON array.
+- Several tasks, such as `tsk edit T12 T205 --assignee claude`, change in one save, as one undo on the board. They take `--assignee`, `--unassign`, `--base`, `--clear-base`, `--checkout`, `--clear-checkout`, `--env`, `--clear-env`, `--after`, `--clear-after`, and `--on`. Other flags take one task. Output is one `edited` line per task; `--json` prints a JSON array.
 
 **Refusals:** codes and exits in the [exit contract](#exit-contract).
 
@@ -830,7 +838,7 @@ tsk reply T12 "Use postgres" --send
 
 ## dispatch
 
-Launches an assigned task's agent in its own Git worktree and a Herdr workspace or Rex tab, then sets the task `started`. [Dispatch](/docs/dispatch/#dispatch) explains names, prompts, and what the agent gets.
+Launches an assigned task's agent in its own Git worktree, or [on a branch in the project folder](/docs/dispatch/#worktree-or-branch), and a Herdr workspace or Rex tab. Then it sets the task `started`. [Dispatch](/docs/dispatch/#dispatch) explains names, prompts, and what the agent gets.
 
 ```text
 tsk dispatch <task> [--again] [--base <branch>] [--json] [--compact] [--state-dir <dir>]
@@ -868,7 +876,8 @@ tsk dispatch T12 --base main
 - A dispatched task with a live worktree shows its recorded worktree, branch, and base. `--base` does not change them.
 - A cleaned dispatch keeps its recorded branch and base, and predicts its worktree from the current [worktree location](/docs/storage/#worktree-location).
 - Any other project task shows the branch, worktree, and base a first dispatch would pick, and says so. It picks them the same way, skipping branch names already taken, from what was last fetched: the preview never fetches.
-- Project tasks print a `worktree:` line above `prompt:`. Predicted paths (before dispatch, or after cleanup) note whether they come from `[project] worktrees`, `[dispatch] worktrees`, or the default location. An active dispatch prints its recorded path with no note.
+- Before a dispatch and after a cleanup, a `checkout:` line says `worktree` or `branch`, and what decided: the task or a [setting](/docs/storage/#checkout).
+- Project tasks print a `worktree:` line above `prompt:`. For `branch` it names the project folder. Predicted paths (before dispatch, or after cleanup) note whether they come from `[project] worktrees`, `[dispatch] worktrees`, or the default location. An active dispatch prints its recorded path with no note.
 - A desk task keeps `{worktree}`, `{branch}`, and `{base}` as written, and says so.
 - `env` values never print, only their names.
 
@@ -876,6 +885,7 @@ tsk dispatch T12 --base main
 T12 for @claude, nothing launched
 command: claude
 env: TSK_AGENT (values not shown)
+checkout: worktree (default)
 worktree: ~/.tsk/worktrees/app/tsk-t12-fix-the-parser (default; set [dispatch] or [project] worktrees in config.toml)
 not dispatched yet: worktree and branch are what a dispatch would pick
 prompt:
@@ -943,6 +953,7 @@ tsk clean <task> [--merge] [--json] [--compact] [--state-dir <dir>]
 | `--compact` | With `--json`: leave out null and empty fields |
 
 - Uncommitted changes refuse with `dirty-worktree` and nothing is touched.
+- A dispatch [in the project folder](/docs/dispatch/#worktree-or-branch) only loses its workspace or tab. Files and branches stay.
 - A dispatch made in the other host (Herdr or Rex) refuses with `other-host`. Clean it up from that host.
 - The branch is deleted only when it is merged into the recorded base. With `gh`, a pull request merged at the branch tip counts too. Otherwise the branch stays and the output says why.
 - A worktree already gone counts as cleaned.
@@ -956,7 +967,7 @@ Output is one line: `cleaned T12: worktree <path> (removed), branch <name> (kept
 | Field | Value |
 | --- | --- |
 | `number`, `title` | The task |
-| `worktree` | `path`, and `outcome`: `removed` or `missing` |
+| `worktree` | `path`, and `outcome`: `removed`, `missing`, or `kept` for the project folder |
 | `branch` | `name`, `outcome` (`removed` or `kept`), and `reason` for a kept branch |
 | `workspace` | The dispatch's Herdr workspace or Rex tab: `id`, and `outcome`: `removed`, `kept`, or `missing` |
 | `warning` | A failed fetch, or a workspace the host would not close; `null` otherwise |
@@ -1486,7 +1497,7 @@ tsk guide worker
 | Command | Fields |
 | --- | --- |
 | `status` | `number`, `status`, `previous`. When they apply: `released` (tasks a done started), `dispatch` (as for `dispatch`), `no_launch` (why an assigned start launched nothing), `delivered`, and `clean` (the `clean` receipt, or `null`). With `--reply`: `reply` (`kind`, `by`); with `--send` also `sent` and `send_note` |
-| `edit` | `number`, `status`, `title`, `updated` (the fields changed), and the new value of each changed `assignee`, `thread`, `base`, `env`, `due`, `after`, or `on` |
+| `edit` | `number`, `status`, `title`, `updated` (the fields changed), and the new value of each changed `assignee`, `thread`, `base`, `checkout`, `env`, `due`, `after`, or `on` |
 | `steps` | `number`, `action`, `step` (`short_id`, `text`, `done`), `steps_done`, `steps_total`. `check` and `uncheck` give `steps`, a list, in place of `step` |
 | `checks` | `number`, `check`, `state`, and every check's `index`, `text`, and `state`. Pairs give `set` (each `check` and `state`) in place of `check` and `state` |
 | `artifacts` | `number`, `action`, `changed`, `artifact` (its `index` and the fields in [`list`](#list)), and `artifacts_total`. Without an action: `number` and `artifacts`, a list |

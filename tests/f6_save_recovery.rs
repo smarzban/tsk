@@ -1221,6 +1221,9 @@ fn task_form_save_failure_retries_the_exact_atomic_title_notes_and_scope_mutatio
         .expect("focus Assignee");
     apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None).expect("focus Base");
     assert_eq!(model.form_focus(), Some(CaptureField::Base));
+    apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None)
+        .expect("focus Checkout");
+    assert_eq!(model.form_focus(), Some(CaptureField::Checkout));
     apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None).expect("focus Due");
     assert_eq!(model.form_focus(), Some(CaptureField::Due));
     apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None).expect("focus After");
@@ -2179,7 +2182,7 @@ fn failed_save_during_thread_edit_holds_form_until_retry_or_cancel() {
     let mut recovery = SaveRecovery::new();
     apply_intent(&mut domain, &mut model, BoardIntent::OpenTaskPage, None).expect("open page");
     apply_intent(&mut domain, &mut model, BoardIntent::BeginEditTitle, None).expect("open form");
-    for _ in 0..7 {
+    for _ in 0..8 {
         apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None)
             .expect("select thread");
     }

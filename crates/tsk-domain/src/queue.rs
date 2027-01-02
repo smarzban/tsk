@@ -1828,6 +1828,7 @@ mod tests {
             assignee_kind: Default::default(),
             base: None,
             env: None,
+            checkout: None,
             due: None,
             dispatch: None,
             after: Vec::new(),

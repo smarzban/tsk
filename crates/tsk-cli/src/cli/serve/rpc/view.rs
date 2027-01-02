@@ -16,9 +16,9 @@ use crate::device::Role;
 use crate::devices::Device;
 use crate::dispatch::{released_message, Released, ReleasedStart};
 use crate::domain::{
-    AgentHost, Artifact, AssigneeKind, Block, BlockOn, Checkout, Dispatch, DomainState, EnvId,
-    EnvRecord, HumanStatus, ProjectRecord, ProvenanceOrigin, RepositoryOrigin, SignedManifest,
-    Step, Task, TaskEvent, TaskScope, UndoEntry,
+    AgentHost, Artifact, AssigneeKind, Block, BlockOn, Checkout, CheckoutMode, Dispatch,
+    DomainState, EnvId, EnvRecord, HumanStatus, ProjectRecord, ProvenanceOrigin, RepositoryOrigin,
+    SignedManifest, Step, Task, TaskEvent, TaskScope, UndoEntry,
 };
 
 /// Who looks: what they may see depends on nothing they say.
@@ -212,6 +212,9 @@ pub(crate) struct TaskView {
     pub(crate) base: Option<String>,
     /// The machine it is sent to. Absent leaves it to its project.
     pub(crate) machine: Option<EnvId>,
+    /// Where its agent works. Absent leaves it to the settings of the machine that launches it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) checkout: Option<CheckoutMode>,
     pub(crate) due: Option<String>,
     pub(crate) dispatch: Option<DispatchView>,
     pub(crate) after: Vec<u64>,
@@ -288,6 +291,7 @@ impl TaskView {
             assignee_kind,
             base,
             env,
+            checkout,
             due,
             dispatch,
             after,
@@ -321,6 +325,7 @@ impl TaskView {
             assignee_kind: *assignee_kind,
             base: base.clone(),
             machine: env.clone(),
+            checkout: *checkout,
             due: due.clone(),
             dispatch: dispatch.as_ref().map(|run| DispatchView::of(run, viewer)),
             after: after.clone(),
@@ -529,6 +534,7 @@ impl UndoView {
             UndoEntry::Assign { .. } => "assign",
             UndoEntry::SetBase { .. } => "base",
             UndoEntry::SetEnv { .. } => "machine",
+            UndoEntry::SetCheckout { .. } => "checkout",
             UndoEntry::Block { .. } => "hand-back",
             UndoEntry::Start { .. } => "start",
             UndoEntry::Status { .. } => "status",

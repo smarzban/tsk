@@ -2368,3 +2368,57 @@ fn board_single_and_bulk_launches_preserve_invalid_dispatch_snapshot_if_repaired
         );
     }
 }
+
+/// A board start goes where `checkout` said as it was asked for, for one task and for a marked set,
+/// where the project folder takes the first and the others say why they did not launch.
+#[test]
+fn board_launches_work_in_the_project_folder_when_the_settings_say_so() {
+    let write = |temp: &Temp, checkout: &str| {
+        let config = format!(
+            "[dispatch]\ncheckout = \"{checkout}\"\n[agent.builder]\ncommand = [\"builder\"]\n"
+        );
+        std::fs::write(temp.store.path().join("config.toml"), config).expect("config");
+    };
+    let place = |temp: &Temp, id| saved(temp, id).dispatch.map(|record| record.worktree);
+    for (asked, by_then) in [("branch", "worktree"), ("worktree", "branch")] {
+        let temp = Temp::new("single-checkout", &["builder"]);
+        write(&temp, asked);
+        let (mut domain, mut model, ids) = board(&temp, &["single job"]);
+        assign(&mut domain, ids[0]);
+        temp.store.reload_merge_save(&mut domain).expect("save");
+        model.sync_from_domain(&domain);
+        select(&mut domain, &mut model, ids[0]);
+        let (mut host, mut recovery) = (deferred(&temp), SaveRecovery::new());
+        let mut names = Vec::new();
+        let start = BoardIntent::PrimaryVerb;
+        step(
+            &temp,
+            &mut domain,
+            &mut model,
+            start,
+            &mut recovery,
+            &mut host,
+            &mut names,
+        );
+        write(&temp, by_then);
+        host.land_next();
+        land(&temp, &mut domain, &mut model, &mut recovery, &mut names);
+        let worktree = place(&temp, ids[0]).expect("launched");
+        assert_eq!(
+            worktree == PROJECT,
+            asked == "branch",
+            "{asked}: {worktree}"
+        );
+    }
+
+    let (temp, mut domain, mut model, ids) = two_marked("bulk-checkout");
+    write(&temp, "branch");
+    let mut host = fake_host(&temp);
+    for intent in [BoardIntent::PrimaryVerb, BoardIntent::ConfirmDispatch] {
+        handle(&temp, &mut domain, &mut model, intent, &mut host);
+    }
+    assert_eq!(place(&temp, ids[0]).as_deref(), Some(PROJECT));
+    assert_eq!((place(&temp, ids[1]), host.launched), (None, 0));
+    let painted = frame_text(&model, Rect::new(0, 0, 100, 30));
+    assert!(painted.contains("tsk/t1-first-job is there"), "{painted}");
+}

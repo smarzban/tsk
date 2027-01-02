@@ -436,6 +436,10 @@ pub fn launch_reviewer_with_host(
             eligible.record.worktree.clone(),
         ));
     }
+    if let Some(project) = project {
+        host.confirm_branch(project, &eligible.record)
+            .map_err(ReviewLaunchError::Host)?;
+    }
     let platform = host.platform();
     let label = review_label(eligible.number, &eligible.reviewer);
     let launcher_key = review_launcher_key(&eligible.record.session, &eligible.reviewer);

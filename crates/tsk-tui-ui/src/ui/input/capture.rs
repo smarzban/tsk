@@ -125,6 +125,7 @@ pub fn map_capture_key_state(
         CaptureField::Assignee
         | CaptureField::Env
         | CaptureField::Base
+        | CaptureField::Checkout
         | CaptureField::Due
         | CaptureField::After => None,
     }
@@ -173,6 +174,7 @@ pub fn map_capture_paste_state(
         | CaptureField::Assignee
         | CaptureField::Env
         | CaptureField::Base
+        | CaptureField::Checkout
         | CaptureField::Due
         | CaptureField::After => None,
     }
@@ -209,6 +211,7 @@ pub fn intent_primary_capture_action(intent: &CaptureIntent) -> Option<PrimaryCa
             | CaptureField::Assignee
             | CaptureField::Env
             | CaptureField::Base
+            | CaptureField::Checkout
             | CaptureField::Due
             | CaptureField::After,
         )

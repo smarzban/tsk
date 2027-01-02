@@ -1,12 +1,13 @@
 //! Undo stack for soft-delete, complete, status changes, steps, artifacts, archive, assignment, base,
-//! environment, block, who a block or review waits on, `after`, a start that dispatched, and a name removed
+//! environment, checkout, block, who a block or review waits on, `after`, a start that dispatched, and a name removed
 //! from the assignee picker.
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    Artifact, AssigneeKind, Block, BlockOn, DomainError, DomainState, EnvId, HumanStatus, Step,
+    Artifact, AssigneeKind, Block, BlockOn, CheckoutMode, DomainError, DomainState, EnvId,
+    HumanStatus, Step,
 };
 
 /// Maximum undo entries retained in a saved document.
@@ -51,6 +52,12 @@ pub enum UndoEntry {
     SetEnv {
         id: Uuid,
         previous: Option<EnvId>,
+        expected_revision: Uuid,
+    },
+    /// A change to where a task's agent works; reversing puts `previous` back.
+    SetCheckout {
+        id: Uuid,
+        previous: Option<CheckoutMode>,
         expected_revision: Uuid,
     },
     /// A block opened by the board; reversing drops it and restores `previous`.
@@ -162,6 +169,7 @@ impl UndoEntry {
                 | UndoEntry::Assign { .. }
                 | UndoEntry::SetBase { .. }
                 | UndoEntry::SetEnv { .. }
+                | UndoEntry::SetCheckout { .. }
                 | UndoEntry::Block { .. }
                 | UndoEntry::Start { .. }
                 | UndoEntry::Status { .. }
@@ -206,6 +214,11 @@ impl UndoEntry {
                     ..
                 }
                 | UndoEntry::SetEnv {
+                    id,
+                    expected_revision,
+                    ..
+                }
+                | UndoEntry::SetCheckout {
                     id,
                     expected_revision,
                     ..
@@ -295,6 +308,11 @@ impl UndoEntry {
                 expected_revision,
                 ..
             }
+            | UndoEntry::SetCheckout {
+                id: target,
+                expected_revision,
+                ..
+            }
             | UndoEntry::Block {
                 id: target,
                 expected_revision,
@@ -362,6 +380,7 @@ impl UndoEntry {
             } => state.restore_assignee(id, previous, previous_kind),
             UndoEntry::SetBase { id, previous, .. } => state.restore_base(id, previous),
             UndoEntry::SetEnv { id, previous, .. } => state.restore_env(id, previous),
+            UndoEntry::SetCheckout { id, previous, .. } => state.restore_checkout(id, previous),
             UndoEntry::Block { id, previous, .. } => state.restore_unblocked(id, previous),
             UndoEntry::Start { id, previous, .. } | UndoEntry::Status { id, previous, .. } => {
                 state.restore_status(id, previous)
@@ -429,6 +448,11 @@ impl UndoEntry {
                 ..
             }
             | UndoEntry::SetEnv {
+                id,
+                expected_revision,
+                ..
+            }
+            | UndoEntry::SetCheckout {
                 id,
                 expected_revision,
                 ..
@@ -973,6 +997,36 @@ mod tests {
         while state.pop_undo().is_some() {}
 
         state.assign(id, Some("agent".into())).expect("repeat");
+        assert_eq!(persisted_undo_len(&state), 0);
+    }
+
+    /// One step for the whole set, which a task that says so already is no part of.
+    #[test]
+    fn a_checkout_of_several_tasks_is_one_undo_that_restores_each() {
+        use CheckoutMode::{Branch, Worktree};
+        let mut state = DomainState::new();
+        let ids = [(); 3].map(|()| create_sample(&mut state));
+        let set = |state: &mut DomainState, ids: &[Uuid], to| {
+            state.set_checkout_batch(ids, to).expect("checkout")
+        };
+        assert!(set(&mut state, &ids[..1], Some(Worktree)));
+        assert!(set(&mut state, &ids[1..2], Some(Branch)));
+        while state.pop_undo().is_some() {}
+        let now = |state: &DomainState| ids.map(|id| state.get(id).expect("task").checkout);
+
+        assert!(set(&mut state, &ids, Some(Branch)));
+        assert_eq!(now(&state), [Some(Branch); 3]);
+        assert_eq!(persisted_undo_len(&state), 1);
+        let targets = state.undo_entries()[0].targets();
+        assert_eq!(targets.len(), 2, "one said so already");
+        state.undo().expect("undo");
+        assert_eq!(now(&state), [Some(Worktree), Some(Branch), None]);
+        let last = state.get(ids[2]).expect("task").history.last().cloned();
+        let last = last.expect("event");
+        assert_eq!(last.kind, crate::domain::TaskEventKind::CheckoutSet);
+        assert_eq!(last.detail.and_then(|detail| detail.checkout), None);
+
+        assert!(!set(&mut state, &ids[..1], Some(Worktree)));
         assert_eq!(persisted_undo_len(&state), 0);
     }
 

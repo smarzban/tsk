@@ -1,6 +1,7 @@
 //! Board intent reducer, split into contiguous arm-group handlers in exact original order.
 
 mod cards;
+mod checkout;
 mod envs;
 mod form;
 mod navigation;
@@ -159,6 +160,7 @@ fn undo_action_word(domain: &DomainState, leaf: &UndoEntry) -> &'static str {
         UndoEntry::Assign { .. } => "assignee",
         UndoEntry::SetBase { .. } => "base",
         UndoEntry::SetEnv { .. } => "environment",
+        UndoEntry::SetCheckout { .. } => "checkout",
         UndoEntry::SetAfter { .. } => "after",
         UndoEntry::SetOn { .. } => "waiting on",
         UndoEntry::Steps { .. } => "steps",
@@ -361,6 +363,7 @@ fn stale_undo_message(domain: &DomainState, id: Uuid) -> String {
         Some(UndoEntry::Assign { .. }) => "since it was assigned",
         Some(UndoEntry::SetBase { .. }) => "since its base change",
         Some(UndoEntry::SetEnv { .. }) => "since its environment change",
+        Some(UndoEntry::SetCheckout { .. }) => "since its checkout change",
         Some(UndoEntry::SetAfter { .. }) => "since its after change",
         Some(UndoEntry::SetOn { .. }) => "since its waiting-on change",
         Some(UndoEntry::Steps { .. }) => "since its step change",
@@ -439,6 +442,7 @@ pub fn board_intent_may_persist(model: &BoardModel, intent: &BoardIntent) -> boo
                 crate::ui::board::ListPickerKind::Assignee
                     | crate::ui::board::ListPickerKind::WaitingOn
                     | crate::ui::board::ListPickerKind::Base
+                    | crate::ui::board::ListPickerKind::Checkout
                     | crate::ui::board::ListPickerKind::Env
                     | crate::ui::board::ListPickerKind::After
             )
@@ -590,6 +594,7 @@ fn read_only_focus_refuses(model: &BoardModel, intent: &BoardIntent) -> bool {
             | BoardIntent::BeginEditScope
             | BoardIntent::OpenAssigneePicker
             | BoardIntent::OpenBasePicker
+            | BoardIntent::OpenCheckoutPicker
             | BoardIntent::OpenEnvPicker
             | BoardIntent::OpenAfterPicker
             | BoardIntent::OpenOnPicker
@@ -784,6 +789,7 @@ fn apply_board_intent(
                 | BoardInputMode::EditScope
                 | BoardInputMode::EditAssignee
                 | BoardInputMode::SelectBase
+                | BoardInputMode::SelectCheckout
                 | BoardInputMode::SelectEnv
                 | BoardInputMode::SelectAfter
                 | BoardInputMode::FormDropdown

@@ -300,7 +300,7 @@ A task with prerequisites lists them with their status (`after T202 · started`)
 
 `shift+M` turns on multi-select. Mark tasks with `Space`, `shift+↑`/`shift+↓`, or a click; marked rows show `▪`.
 
-With tasks marked, status changes, delete, archive, assignee, environment, base, after, and waiting on act on the whole set. That is one save and one undo step. `Enter`, editing, task-page actions, and relaunch stay on the cursor.
+With tasks marked, status changes, delete, archive, assignee, environment, base, checkout, after, and waiting on act on the whole set. That is one save and one undo step. `Enter`, editing, task-page actions, and relaunch stay on the cursor.
 
 - Starting a set that would launch agents opens [one card first](/docs/dispatch/#start-a-marked-set).
 - Starting moves only open, ready, and blocked tasks. It skips marked done tasks, and the status row counts them.
@@ -454,7 +454,7 @@ Launching the board inside an archived project asks whether to restore it. Keepi
 - block and review cards, and every other status change,
 - a start that dispatched, leaving the agent running,
 - step changes on the task page,
-- assignee, environment, base, after, and waiting-on changes,
+- assignee, environment, base, checkout, after, and waiting-on changes,
 - project title changes, and removing a person name from the assignee picker.
 
 Undo keeps the last 50 steps, and never stops an agent. A marked set is one step. Each task keeps only its latest step: a new change to T12 replaces the one before it.
@@ -476,7 +476,7 @@ Press `:` on the board or a task page and type to find an action. Matching takes
 | Sort by… | The Projects view has focus |
 | Set project title… | A project tab or a Projects view row has focus |
 | Set open/ready/started/blocked/review, edit notes, move to project / desk, delete task | A task is selected |
-| Set assignee, set base, set after (wait for)… | A task is selected |
+| Set assignee, set base, set checkout, set after (wait for)… | A task is selected |
 | Set environment | A task is selected and other machines have joined |
 | Approve launch | The selected task needs your approval to launch, and no task is marked |
 | Switch Home… | This machine has several Homes |
@@ -491,7 +491,7 @@ While a save has failed, the palette shows only retry and cancel.
 
 A task list has focus unless the Projects view or a task page does:
 
-- **Set assignee**, **set environment**, **set waiting on…**, **set base**, and **set after** act on the marked set when there is one. **Set waiting on…** needs an open block or review on every targeted task.
+- **Set assignee**, **set environment**, **set waiting on…**, **set base**, **set checkout**, and **set after** act on the marked set when there is one. **Set waiting on…** needs an open block or review on every targeted task.
 - **Set status: started** dispatches an assigned task and also moves `review` and `done` tasks to `started` (reopening `done` without launching).
 - **Set status: blocked** and **set status: review** always set that status rather than toggling back to `ready`.
 - **Approve launch** signs the launch of a task on [another machine](/docs/dispatch/#approve-a-launch) at once, without a question. With several Homes it names the one it signs for: **approve launch for work**.

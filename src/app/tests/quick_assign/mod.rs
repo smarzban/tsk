@@ -171,6 +171,8 @@ pub(super) struct FakeHost {
     >,
     /// When set, only the first of several replies is sent at once. The others wait here.
     pub(super) held_replies: Option<Vec<(dispatch::ReplyBatch, dispatch::ReplyJob)>>,
+    /// The branch checked out in the project's own folder. It takes one.
+    pub(super) in_folder: Option<String>,
 }
 
 impl FakeHost {
@@ -273,6 +275,22 @@ impl DispatchHost for FakeHost {
 
     fn resolve_base(&mut self, _: &Path) -> Result<String, String> {
         Ok("main".into())
+    }
+
+    fn check_out_branch(
+        &mut self,
+        _: &Path,
+        _: uuid::Uuid,
+        branch: &str,
+        _: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        match &self.in_folder {
+            Some(held) => Err(format!("{held} is there")),
+            None => {
+                self.in_folder = Some(branch.into());
+                Ok(Some("main".into()))
+            }
+        }
     }
 
     fn create_worktree(
@@ -434,6 +452,7 @@ pub(super) fn fake_host(temp: &Temp) -> FakeHost {
         renames: Vec::new(),
         held_inspections: None,
         held_replies: None,
+        in_folder: None,
     }
 }
 

@@ -1,5 +1,5 @@
-//! The list of names over the quick-add line for `!` title tokens (`!p`, `!t`, `!a`, `!b`, `!w`,
-//! `!e`, and a lone `!`).
+//! The list of names over the quick-add line for `!` title tokens (`!p`, `!t`, `!a`, `!b`, `!c`,
+//! `!w`, `!e`, and a lone `!`).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,7 +11,9 @@ use ratatui_core::layout::{Position, Rect};
 use ratatui_core::terminal::Terminal;
 use tsk_tui::agents::ConfigDocument;
 use tsk_tui::context::InvocationSnapshot;
-use tsk_tui::domain::{Assignee, DomainState, EnvId, ProvenanceOrigin, Task, TaskScope};
+use tsk_tui::domain::{
+    Assignee, CheckoutMode, DomainState, EnvId, ProvenanceOrigin, Task, TaskScope,
+};
 use tsk_tui::scope::{neutral_project_key, remote_project_key, with_projects_elsewhere};
 use tsk_tui::ui::board::{
     apply_intent, board_hit_map, draw_board, BoardInputMode, BoardModel, IntentOutcome,
@@ -178,6 +180,9 @@ fn each_token_lists_the_names_the_board_knows() {
         ("Fix !t ", vec!["auth"]),
         ("Fix !w ", vec!["T2 Ship notes", "T1 Fix login"]),
         ("Fix !w login", vec!["T1 Fix login"]),
+        ("Fix !c ", vec!["worktree", "branch"]),
+        ("Fix !c b", vec!["branch"]),
+        ("Fix !c branch", vec![]),
         // Nothing to complete.
         ("Fix !p atlas", vec![]),
         ("Fix !d ", vec![]),
@@ -202,6 +207,7 @@ fn each_token_lists_the_names_the_board_knows() {
             "!t thread",
             "!a assignee",
             "!b base branch",
+            "!c worktree or branch",
             "!w runs after a task",
             "!d due day, 2026-11-30",
         ]
@@ -1453,4 +1459,40 @@ fn a_click_on_the_list_counts_over_the_other_column_of_a_wide_board() {
         map_responsive_board_mouse(&line.model, &hits, area, click),
         Some(BoardIntent::QuickAddCompleteAt(1))
     );
+}
+
+/// `!c` says where the agent works, `!b` from which branch. Each keeps to its own.
+#[test]
+fn the_checkout_token_is_saved_cleared_and_kept_apart_from_the_base_branch() {
+    for (typed, expected) in [
+        ("Fix !c branch", Some(CheckoutMode::Branch)),
+        ("Fix !c worktree", Some(CheckoutMode::Worktree)),
+        ("Fix !c branch !c", None),
+        ("Fix", None),
+    ] {
+        let task = Line::open().typed(typed).saved();
+        assert_eq!(
+            (task.title.as_str(), task.checkout),
+            ("Fix", expected),
+            "{typed}"
+        );
+        assert_eq!(task.base, None, "{typed}");
+    }
+    // Completed from the list.
+    let mut line = Line::open().typed("Fix !c b");
+    line.key(KeyCode::Tab);
+    assert_eq!(line.text(), "Fix !c branch ");
+    assert_eq!(line.saved().checkout, Some(CheckoutMode::Branch));
+    // A branch name there is a slip, and the line stays.
+    let mut line = Line::open().typed("Fix !c main");
+    assert_eq!(line.key(KeyCode::Enter), IntentOutcome::None);
+    assert_eq!(line.text(), "Fix !c main");
+    let message = line.model.message().unwrap_or_default();
+    assert!(message.contains("!b is the base branch"), "{message}");
+    // The expanded draft keeps it.
+    let mut line = Line::open().typed("Fix !c branch");
+    line.apply(BoardIntent::ExpandQuickAdd);
+    line.apply(BoardIntent::ConfirmEdit);
+    let checkout = line.domain.tasks().last().expect("saved").checkout;
+    assert_eq!(checkout, Some(CheckoutMode::Branch));
 }

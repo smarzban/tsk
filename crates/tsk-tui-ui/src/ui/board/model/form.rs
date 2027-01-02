@@ -7,7 +7,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::context::InvocationSnapshot;
-use crate::domain::{Assignee, EnvId, Task, TaskEdit, TaskScope};
+use crate::domain::{Assignee, CheckoutMode, EnvId, Task, TaskEdit, TaskScope};
 use crate::scope::{ArchivedProjects, PathIdentityCache};
 use crate::ui::capture::CaptureField;
 use crate::ui::edit::{seeded_draft, EditBuffer};
@@ -52,6 +52,7 @@ impl TaskEditSave {
             && holds(&edit.thread, &task.thread)
             && holds(&edit.assignee, &task.assigned())
             && holds(&edit.base, &task.base)
+            && holds(&edit.checkout, &task.checkout)
             && holds(&edit.due, &task.due)
             && holds(&edit.after, &task.after)
             && holds(&edit.after_ids, &task.after_ids)
@@ -64,13 +65,14 @@ impl TaskEditSave {
 }
 
 /// Every task field a page keeps a draft of. Where the task runs is none: choosing it saves it.
-const TASK_FIELDS: [CaptureField; 8] = [
+const TASK_FIELDS: [CaptureField; 9] = [
     CaptureField::Title,
     CaptureField::Notes,
     CaptureField::Scope,
     CaptureField::Thread,
     CaptureField::Assignee,
     CaptureField::Base,
+    CaptureField::Checkout,
     CaptureField::Due,
     CaptureField::After,
 ];
@@ -87,6 +89,7 @@ fn copy_field(field: CaptureField, from: &Task, to: &mut Task) {
             to.assignee_kind = from.assignee_kind;
         }
         CaptureField::Base => to.base.clone_from(&from.base),
+        CaptureField::Checkout => to.checkout = from.checkout,
         CaptureField::Env => {}
         CaptureField::Due => to.due.clone_from(&from.due),
         CaptureField::After => {
@@ -125,6 +128,8 @@ pub(in crate::ui::board) struct BoardForm {
     pub(in crate::ui::board) env: Option<EnvId>,
     /// Optional explicit dispatch branch. `None` means the repository's remote default.
     pub(in crate::ui::board) base: Option<String>,
+    /// Where the agent works. `None` leaves it to the settings.
+    pub(in crate::ui::board) checkout: Option<CheckoutMode>,
     /// Optional due day draft (`YYYY-MM-DD`), checked at save. Empty clears the day.
     pub(in crate::ui::board) due: EditBuffer,
     /// Field-local due day refusal, painted by the footer input like the thread's.
@@ -265,6 +270,7 @@ impl BoardForm {
         form.thread = seeded_draft(task.thread.as_deref().unwrap_or_default());
         form.assignee = task.assigned();
         form.base = task.base.clone();
+        form.checkout = task.checkout;
         form.due = seeded_draft(task.due.as_deref().unwrap_or_default());
         form.after = task.after.clone();
         form.after_ids = task.after_ids.clone();
@@ -330,6 +336,7 @@ impl BoardForm {
             assignee: None,
             env: None,
             base: None,
+            checkout: None,
             due: seeded_draft(""),
             due_refusal: None,
             after: Vec::new(),
@@ -425,6 +432,7 @@ impl BoardForm {
                 self.select_current_assignee();
             }
             CaptureField::Base => self.base = task.base.clone(),
+            CaptureField::Checkout => self.checkout = task.checkout,
             CaptureField::Env => {}
             CaptureField::Due => {
                 self.due = seeded_draft(task.due.as_deref().unwrap_or_default());
@@ -449,6 +457,7 @@ impl BoardForm {
             CaptureField::Scope => self.scope != task.scope,
             CaptureField::Assignee => self.assignee != task.assigned(),
             CaptureField::Base => self.base != task.base,
+            CaptureField::Checkout => self.checkout != task.checkout,
             CaptureField::Env => false,
             CaptureField::Due => self.due.value() != task.due.as_deref().unwrap_or_default(),
             CaptureField::After => self.after != task.after || self.after_ids != task.after_ids,
@@ -500,7 +509,8 @@ impl BoardForm {
             CaptureField::Notes => CaptureField::Assignee,
             // The board steps to and from `Env`, which it alone knows to be there.
             CaptureField::Assignee | CaptureField::Env => CaptureField::Base,
-            CaptureField::Base => CaptureField::Due,
+            CaptureField::Base => CaptureField::Checkout,
+            CaptureField::Checkout => CaptureField::Due,
             CaptureField::Due => CaptureField::After,
             CaptureField::After => CaptureField::Thread,
             CaptureField::Thread => CaptureField::Scope,
@@ -514,7 +524,8 @@ impl BoardForm {
             CaptureField::Notes => CaptureField::Title,
             CaptureField::Assignee => CaptureField::Notes,
             CaptureField::Base | CaptureField::Env => CaptureField::Assignee,
-            CaptureField::Due => CaptureField::Base,
+            CaptureField::Checkout => CaptureField::Base,
+            CaptureField::Due => CaptureField::Checkout,
             CaptureField::After => CaptureField::Due,
             CaptureField::Thread => CaptureField::After,
             CaptureField::Scope => CaptureField::Thread,
@@ -1025,6 +1036,7 @@ impl BoardModel {
             | CaptureField::Scope
             | CaptureField::Env
             | CaptureField::Base
+            | CaptureField::Checkout
             | CaptureField::After => form.title.value(),
             CaptureField::Notes => form.notes.value(),
             CaptureField::Thread => form.thread.value(),
@@ -1043,6 +1055,7 @@ impl BoardModel {
             | CaptureField::Scope
             | CaptureField::Env
             | CaptureField::Base
+            | CaptureField::Checkout
             | CaptureField::After => form.title.cursor(),
             CaptureField::Notes => form.notes.cursor(),
             CaptureField::Thread => form.thread.cursor(),

@@ -1159,6 +1159,11 @@ fn footer_assignee_then_base_then_thread_then_scope_each_routes_its_field() {
         .iter()
         .find(|hit| hit.target == QueueHitTarget::FormBase)
         .expect("base target");
+    let checkout_hit = hits
+        .regions
+        .iter()
+        .find(|hit| hit.target == QueueHitTarget::FormCheckout)
+        .expect("empty checkout target");
     let due_hit = hits
         .regions
         .iter()
@@ -1189,9 +1194,18 @@ fn footer_assignee_then_base_then_thread_then_scope_each_routes_its_field() {
         "base follows assignee and its separator"
     );
     assert_eq!(
-        due_hit.area.x,
+        checkout_hit.area.x,
         base_hit.area.x + base_hit.area.width + 3,
-        "due follows base and its separator"
+        "checkout follows base and its separator"
+    );
+    assert_eq!(
+        click(checkout_hit, &model, &hits),
+        Some(BoardIntent::OpenCheckoutPicker)
+    );
+    assert_eq!(
+        due_hit.area.x,
+        checkout_hit.area.x + checkout_hit.area.width + 3,
+        "due follows checkout and its separator"
     );
     assert_eq!(
         due_hit.area.width,
@@ -1805,7 +1819,7 @@ fn wheel_scrolls_the_open_command_surface_so_every_command_becomes_reachable() {
     let commands = model.visible_commands();
     assert_eq!(
         commands.len(),
-        21,
+        22,
         "this ready fixture must expose every palette command a ready selection has: {commands:?}"
     );
     let last = commands.len() - 1;
@@ -3881,6 +3895,7 @@ fn peek_attribution_is_copyable_but_not_a_task_click_target() {
 
 fn cleanup_card(model: &mut BoardModel, id: uuid::Uuid, dirty: bool) {
     model.begin_cleanup_prompt(CleanupPrompt::single(CleanupRow {
+        in_folder: false,
         merge_check: None,
         check_failed: false,
         pr: Default::default(),

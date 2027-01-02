@@ -223,6 +223,32 @@ pub trait DispatchHost {
     fn tabs_named(&mut self, _agent: &str) -> Result<Vec<String>, String> {
         Ok(Vec::new())
     }
+    /// Check `branch` out in `project`'s own folder, made at `from` when there is none, and say
+    /// what was checked out before. `None` when it is checked out already. Refuses while
+    /// another task than `task` works in that checkout, and before a switch that could cost work.
+    fn check_out_branch(
+        &mut self,
+        _project: &Path,
+        _task: Uuid,
+        _branch: &str,
+        _from: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        Err("working on a branch in the project folder is not supported".into())
+    }
+    /// Go from `branch` back to `previous`, as [`Self::check_out_branch`] gave it. Refuses while
+    /// there are uncommitted changes.
+    fn leave_branch(
+        &mut self,
+        _project: &Path,
+        _branch: &str,
+        _previous: &str,
+    ) -> Result<(), String> {
+        Err("working on a branch in the project folder is not supported".into())
+    }
+    /// Refuse to read the work of `record` in `project`'s own folder while another branch is there.
+    fn confirm_branch(&mut self, _project: &Path, _record: &Dispatch) -> Result<(), String> {
+        Ok(())
+    }
     /// Whether `project` has a Git remote. The trait default says yes so test hosts that do
     /// not simulate remotes behave like repositories with one; [`super::SystemDispatchHost`]
     /// says no when Git cannot answer.

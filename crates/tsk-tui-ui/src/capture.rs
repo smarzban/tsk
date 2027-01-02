@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use crate::context::InvocationSnapshot;
 use crate::domain::{
-    normalize_thread, resolve_assignee, thread_refusal_message, Assignee, DomainError, DomainState,
-    EnvId, EnvironmentWordError, Handle, TaskScope,
+    normalize_thread, resolve_assignee, thread_refusal_message, Assignee, CheckoutMode,
+    DomainError, DomainState, EnvId, EnvironmentWordError, Handle, TaskScope,
 };
 use crate::linked_branches::LinkedBranches;
 use crate::store::{StoreError, TaskStore};
@@ -95,6 +95,7 @@ pub fn capture_save_configured(
     assignee: Option<Assignee>,
     env: Option<EnvId>,
     base: Option<String>,
+    checkout: Option<CheckoutMode>,
     due: Option<String>,
     branches: &LinkedBranches,
 ) -> Result<TaskId, CaptureError> {
@@ -128,6 +129,7 @@ pub fn capture_save_configured(
         base,
     )?;
     state.set_env_on_create(id, env)?;
+    state.set_checkout_on_create(id, checkout)?;
     state.set_due_on_create(id, due)?;
     if let Some(store) = store {
         store.reload_merge_save(state)?;
@@ -145,6 +147,8 @@ pub struct QuickAddTokens {
     /// `!e vps`: the joined machine the new task runs on.
     pub env: Option<EnvId>,
     pub base: Option<String>,
+    /// `!c branch`: where the new task's agent works.
+    pub checkout: Option<CheckoutMode>,
     /// `!d 2026-11-30`: the new task's due day, already checked to be a real day.
     pub due: Option<String>,
     /// `!w T202`, repeatable: the tasks the new task runs after.
@@ -203,7 +207,7 @@ pub fn lift_quick_add_place(
                 };
                 index += usize::from(argument.is_some()) + 1;
             }
-            "!t" | "!a" | "!b" | "!d" | "!w" => {
+            "!t" | "!a" | "!b" | "!c" | "!d" | "!w" => {
                 let argument = quick_add_token_argument(&words, index);
                 index += usize::from(argument.is_some()) + 1;
             }
@@ -216,7 +220,7 @@ pub fn lift_quick_add_place(
     Ok((scope.unwrap_or_else(|| default_scope.clone()), env))
 }
 
-/// Lift and validate whitespace-delimited `!p`, `!t`, `!a`, `!e`, `!b`, `!d`, and `!w`
+/// Lift and validate whitespace-delimited `!p`, `!t`, `!a`, `!e`, `!b`, `!c`, `!d`, and `!w`
 /// directives.
 ///
 /// Base validation uses the effective task destination and its machine, never the process
@@ -236,6 +240,7 @@ pub fn lift_quick_add_tokens(
     let mut assignee = None;
     let mut env = None;
     let mut base = None;
+    let mut checkout = None;
     let mut due = None;
     let mut after = Vec::new();
     let mut after_ids = Vec::new();
@@ -308,6 +313,17 @@ pub fn lift_quick_add_tokens(
                 base = argument.map(str::to_owned);
                 index += usize::from(argument.is_some()) + 1;
             }
+            // `!c branch`: where its agent works. Bare, the settings say where.
+            "!c" => {
+                let argument = quick_add_token_argument(&words, index);
+                checkout = match argument {
+                    Some(word) => {
+                        Some(CheckoutMode::parse(word).ok_or(QUICK_ADD_CHECKOUT_NEEDS_PLACE)?)
+                    }
+                    None => None,
+                };
+                index += usize::from(argument.is_some()) + 1;
+            }
             // `!d 2026-11-30`: the due day. A new task has no day to clear, so a bare `!d`
             // refuses like a bare `!w`.
             "!d" => {
@@ -364,6 +380,7 @@ pub fn lift_quick_add_tokens(
         assignee,
         env,
         base,
+        checkout,
         due,
         after,
         after_ids,
@@ -380,12 +397,17 @@ fn lift_after(domain: &DomainState, after: &mut Vec<u64>, number: u64) -> Result
     Ok(())
 }
 
+/// The refusal for a `!c` with any other word after it.
+pub const QUICK_ADD_CHECKOUT_NEEDS_PLACE: &str =
+    "!c takes worktree or branch; !b is the base branch";
+
 /// The refusal for a `!d` with no day after it.
 pub const QUICK_ADD_DUE_NEEDS_DAY: &str = "!d needs a day like 2026-11-30";
 
 fn quick_add_token_argument<'a>(words: &'a [&str], index: usize) -> Option<&'a str> {
     words.get(index + 1).copied().filter(|word| {
-        !matches!(*word, "!p" | "!t" | "!a" | "!e" | "!b" | "!d" | "!w") && !word.starts_with('#')
+        !matches!(*word, "!p" | "!t" | "!a" | "!e" | "!b" | "!c" | "!d" | "!w")
+            && !word.starts_with('#')
     })
 }
 
@@ -544,6 +566,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             Some("2026-11-30".into()),
             &LinkedBranches::default(),
         )
@@ -561,6 +584,7 @@ mod tests {
             "Bad day",
             None,
             Some(TaskScope::Global),
+            None,
             None,
             None,
             None,
@@ -591,6 +615,7 @@ mod tests {
             None,
             None,
             Some("main".into()),
+            None,
             None,
             &LinkedBranches::default(),
         );

@@ -1,5 +1,5 @@
 //! Names for the quick-add line: the list that opens while a title token (`!p`, `!t`, `!a`,
-//! `!b`, `!w`, `!e`, or a lone `!`) is typed.
+//! `!b`, `!c`, `!w`, `!e`, or a lone `!`) is typed.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,7 +9,7 @@ use std::rc::Rc;
 use uuid::Uuid;
 
 use crate::capture::QuickAddTokens;
-use crate::domain::{DomainState, EnvId, HumanStatus, TaskScope};
+use crate::domain::{CheckoutMode, DomainState, EnvId, HumanStatus, TaskScope};
 use crate::ui::edit::EditBuffer;
 use crate::ui::{display_width, terminal_text};
 
@@ -24,15 +24,17 @@ pub(in crate::ui::board) enum NameKind {
     Assignee,
     Environment,
     Base,
+    Checkout,
     After,
 }
 
 /// The tokens of the line in the order a lone `!` lists them: what each names and what it sets.
-const TOKENS: [(Option<NameKind>, &str, &str); 7] = [
+const TOKENS: [(Option<NameKind>, &str, &str); 8] = [
     (Some(NameKind::Project), "!p", "project"),
     (Some(NameKind::Thread), "!t", "thread"),
     (Some(NameKind::Assignee), "!a", "assignee"),
     (Some(NameKind::Base), "!b", "base branch"),
+    (Some(NameKind::Checkout), "!c", "worktree or branch"),
     (Some(NameKind::After), "!w", "runs after a task"),
     (Some(NameKind::Environment), "!e", "machine"),
     // A day is typed, so it has no list.
@@ -179,6 +181,17 @@ pub(in crate::ui::board) struct NameState {
     /// Names are read once until the board or active scope changes; local branches once per place.
     pub(super) known: RefCell<BTreeMap<NameKind, Suggestions>>,
     pub(super) branches: RefCell<Vec<(Place, BranchCache)>>,
+}
+
+/// Where an agent can work, with what each means.
+fn checkout_rows() -> Vec<Suggestion> {
+    let what = |mode| match mode {
+        CheckoutMode::Worktree => "of its own",
+        CheckoutMode::Branch => "in the project folder",
+    };
+    let rows = CheckoutMode::ALL.into_iter();
+    rows.map(|mode| Suggestion::new(mode.name(), mode.name(), what(mode)))
+        .collect()
 }
 
 /// The word that ends at the cursor: where it starts, itself, and the word before it.
@@ -395,7 +408,7 @@ impl BoardModel {
         if exact {
             return None;
         }
-        list(true, rows)
+        list(kind != NameKind::Checkout, rows)
     }
 
     /// Every token of the line, for a lone `!`.
@@ -424,6 +437,7 @@ impl BoardModel {
             NameKind::Thread => self.thread_rows(scope),
             NameKind::Assignee => self.assignee_rows(),
             NameKind::After => self.after_rows(scope),
+            NameKind::Checkout => checkout_rows(),
             NameKind::Environment | NameKind::Base => self.environment_rows(domain),
         };
         let rows: Suggestions = Rc::new(rows.into_iter().map(Rc::new).collect());

@@ -12,6 +12,7 @@ use super::super::{
     naming::workspace_label,
     pr::{merge_here, probe_here, PrProbeResult},
     reply::deliver_here,
+    system::in_place::is_project_folder,
     CleanupError, CleanupPlanRow, CleanupPreview, CleanupResult, Delivery, DispatchError,
     DispatchHost, FoundAgent, HostKind, Launched, LeftBehind, MergeError, MergeOutcome, MergeRow,
     RootPaneError,
@@ -117,6 +118,15 @@ fn undo_of(note: &LaunchNote) -> LaunchUndo {
 /// has on record goes, also when an even earlier launch made it.
 pub(super) fn undo_without_agent(note: &LaunchNote) -> LaunchUndo {
     match &note.replaces {
+        // The project's own folder is no worktree to remove. What was there before is only known once
+        // the launch had its workspace.
+        _ if is_project_folder(&note.project, Path::new(&note.record.worktree)) => {
+            note.undo.clone().unwrap_or_else(|| LaunchUndo {
+                project: note.project.clone(),
+                created: Created::Workspace,
+                resumed: false,
+            })
+        }
         Some(replaced) if !replaced.cleaned => undo_of(note),
         replaced => LaunchUndo {
             project: note.project.clone(),

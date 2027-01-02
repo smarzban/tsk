@@ -268,6 +268,7 @@ fn ctrl_g_is_retired_and_the_palette_lists_no_dispatch_before_a_launch() {
 fn cleanup_popup_maps_explicit_choices_and_paints_the_guardrail_state() {
     let (_, mut model, id) = board_with_task("clean me", HumanStatus::Started);
     model.begin_cleanup_prompt(CleanupPrompt::single(CleanupRow {
+        in_folder: false,
         merge_check: None,
         check_failed: false,
         pr: Default::default(),
@@ -1130,6 +1131,29 @@ fn dispatched_task_page_renders_the_record_and_assigned_legend() {
     let cleaned = rendered_board(&model, 100, 30);
     assert!(cleaned.contains("dispatch · cleaned"), "{cleaned}");
     assert!(cleaned.contains("worktree removed"), "{cleaned}");
+
+    // One in the project folder has no worktree, before its cleanup and after.
+    let mut record = domain
+        .get(id)
+        .expect("task")
+        .dispatch
+        .clone()
+        .expect("record");
+    record.worktree = THIS_REPO.into();
+    domain.record_dispatch(id, record).expect("dispatch");
+    for cleaned in [false, true] {
+        if cleaned {
+            let outcome = tsk_tui::domain::CleanupOutcome::ProjectFolder;
+            domain.record_dispatch_cleaned(id, outcome).expect("clean");
+        }
+        model.sync_from_domain(&domain);
+        let page = rendered_board(&model, 100, 40);
+        assert!(
+            page.contains(&format!("project folder {THIS_REPO}")),
+            "{page}"
+        );
+        assert!(!page.contains("worktree removed"), "{page}");
+    }
 }
 
 #[test]
@@ -3233,6 +3257,7 @@ fn palette_lists_exactly_m1_commands_for_selection_filters_by_subsequence_and_di
         "move to project / desk",
         "set assignee",
         "set base",
+        "set checkout",
         "set after (wait for)…",
         "set project title…",
         "add task",
@@ -4917,6 +4942,9 @@ fn view_tab_selection_wraps_without_starting_task_edit_and_ctrl_e_opens_inline_s
         .expect("Tab leaves Assignee for Base");
     assert_eq!(model.input_mode(), BoardInputMode::SelectBase);
     apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None)
+        .expect("focus Checkout");
+    assert_eq!(model.input_mode(), BoardInputMode::SelectCheckout);
+    apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None)
         .expect("Tab leaves Base for Due");
     assert_eq!(model.input_mode(), BoardInputMode::SelectDue);
     apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None)
@@ -4967,6 +4995,9 @@ fn task_edit_tab_cycles_every_step_before_assignee_thread_and_scope() {
     apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None)
         .expect("Tab leaves Assignee for Base");
     assert_eq!(model.input_mode(), BoardInputMode::SelectBase);
+    apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None)
+        .expect("focus Checkout");
+    assert_eq!(model.input_mode(), BoardInputMode::SelectCheckout);
     apply_intent(&mut domain, &mut model, BoardIntent::FormFocusNext, None)
         .expect("Tab leaves Base for Due");
     assert_eq!(model.input_mode(), BoardInputMode::SelectDue);
@@ -9168,4 +9199,82 @@ fn ctrl_s_on_a_notice_in_review_stays_silent() {
     assert_eq!(outcome, IntentOutcome::None);
     assert_eq!(model.message(), None, "no task hint for a notice");
     assert_eq!(domain.get(id).expect("notice").status, HumanStatus::Review);
+}
+
+/// Palette **set checkout** on the board: one step for a marked set, undone as one, and saved.
+#[test]
+fn set_checkout_acts_on_the_marked_set_as_one_undo() {
+    use tsk_tui::domain::CheckoutMode::Branch;
+    let (mut domain, mut model, first) = board_with_task("first", HumanStatus::Ready);
+    let second = domain
+        .create(
+            "second",
+            None,
+            project(THIS_REPO),
+            ProvenanceOrigin::Manual,
+            None,
+        )
+        .expect("create");
+    domain.assign_numbers_for_persistence();
+    model.sync_from_domain(&domain);
+    let ids = [first, second];
+    let now = |domain: &DomainState| ids.map(|id| domain.get(id).expect("task").checkout);
+    let choose = |domain: &mut DomainState, model: &mut BoardModel, row: usize| {
+        apply_intent(domain, model, BoardIntent::OpenCheckoutPicker, None).expect("open");
+        apply_intent(domain, model, BoardIntent::SelectListOption(row), None).expect("choose")
+    };
+    mark_tasks(&mut domain, &mut model, &ids);
+    assert_eq!(choose(&mut domain, &mut model, 2), IntentOutcome::Persist);
+    assert_eq!(now(&domain), [Some(Branch); 2]);
+    assert_eq!(model.message(), Some("set 2 tasks checkout to branch"));
+    assert_eq!(model.marked_count(), 0);
+    domain.undo().expect("undo");
+    assert_eq!(now(&domain), [None; 2]);
+    model.sync_from_domain(&domain);
+    // What holds already is nothing to save.
+    assert_eq!(choose(&mut domain, &mut model, 0), IntentOutcome::None);
+}
+
+/// An agent stays where it was launched. The page says so once the task asks for another place.
+#[test]
+fn the_page_says_that_a_new_checkout_counts_after_a_cleanup() {
+    use tsk_tui::domain::CheckoutMode::{Branch, Worktree};
+    let (mut domain, mut model, id) = board_with_task("running", HumanStatus::Ready);
+    let record = |worktree: &str| Dispatch {
+        argv: vec!["runner".into()],
+        worktree: worktree.into(),
+        branch: "tsk/t1-running".into(),
+        base: None,
+        base_commit: None,
+        base_remote: None,
+        base_ref: None,
+        host: tsk_tui::domain::AgentHost::Herdr,
+        session: "w9".into(),
+        at: SystemTime::now(),
+        cleaned: false,
+        env: None,
+        operation_id: None,
+    };
+    apply_intent(&mut domain, &mut model, BoardIntent::OpenTaskPage, None).expect("page");
+    for (worktree, there, other) in [("/tmp/wt", Worktree, Branch), (THIS_REPO, Branch, Worktree)] {
+        domain
+            .record_dispatch(id, record(worktree))
+            .expect("dispatch");
+        for (asked, said) in [(None, false), (Some(there), false), (Some(other), true)] {
+            domain.set_checkout_batch(&[id], asked).expect("checkout");
+            model.sync_from_domain(&domain);
+            let page = rendered_board(&model, 100, 30);
+            assert_eq!(
+                page.contains("counts after a cleanup"),
+                said,
+                "{asked:?}: {page}"
+            );
+        }
+        domain
+            .record_dispatch_cleaned(id, tsk_tui::domain::CleanupOutcome::Removed)
+            .expect("clean");
+        model.sync_from_domain(&domain);
+        let page = rendered_board(&model, 100, 30);
+        assert!(!page.contains("counts after a cleanup"), "{page}");
+    }
 }

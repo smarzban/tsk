@@ -110,6 +110,7 @@ PI_PROVIDER = "anthropic"
 | `prompt` | No | The agent's first message. Replaces project `prompt`, `[dispatch] prompt`, and the default |
 | `prompt_append` | No | Text added after the prompt, after `[dispatch]` and project `prompt_append`. A table sets `prompt` or `prompt_append`, not both |
 | `env` | No | Environment variables for this agent only, as strings |
+| `checkout` | No | `worktree` or `branch`: where this agent [works](#checkout) |
 
 - A name follows the thread rules: lowercase letters, digits, `-` and `.`, starting with a letter or digit, up to 32 characters. Quote a name with dots: `[agent."review.strict"]`.
 - tsk sets `TSK_AGENT` to the profile name, so the agent's blocks, reviews, and replies carry that name.
@@ -221,12 +222,13 @@ worktrees = "~/code/my-app-worktrees"
 | `prompt` | Prompt replacing `[dispatch]` `prompt` and the default for this project |
 | `prompt_append` | Text added after the prompt, after `[dispatch]` `prompt_append` and before the profile's own `prompt_append`. A table sets `prompt` or `prompt_append`, not both |
 | `pull_request` | `auto` or `off`, overriding [`[dispatch]` `pull_request`](#pull-requests) |
+| `checkout` | `worktree` or `branch`, overriding [`[dispatch]` `checkout`](#checkout) |
 | `worktrees` | Worktree root for this repository, overriding [`[dispatch]` `worktrees`](#worktree-location). Must be absolute or start with `~`, outside the project |
 
 - The key is the repository's path. `~` is your home folder, and a trailing slash or a symlinked spelling of the same folder still matches.
 - When two keys name the same repository, the first one in the file wins.
 - Desk tasks have no project, so they get no project settings and `{on}` is `you`.
-- An unknown key, a `review_on` that is not a valid name, a `pull_request` other than `auto` or `off`, or setting both `prompt` and `prompt_append` is an [error](#errors) like a broken profile.
+- An unknown key, a `review_on` that is not a valid name, a `pull_request` other than `auto` or `off`, a `checkout` other than `worktree` or `branch`, or setting both `prompt` and `prompt_append` is an [error](#errors) like a broken profile.
 - A bad `worktrees` value inside `[project."<path>"]` keeps profiles usable and only refuses dispatch and `--show-prompt` with `agent-config`.
 
 How tsk launches the command:
@@ -253,6 +255,7 @@ prompt_append = "Skip opening a pull request until tests pass."
 | `prompt` | Prompt replacing the default for every dispatch |
 | `prompt_append` | Text added after the prompt for every dispatch, before project and profile `prompt_append`. A table sets `prompt` or `prompt_append`, not both |
 | `pull_request` | `auto` (default) or `off`: whether agents are asked for a [pull request](#pull-requests) |
+| `checkout` | `worktree` (default) or `branch`: where agents [work](#checkout) |
 
 - tsk picks the worktree root from `[project."<path>"]` `worktrees`, then `[dispatch]` `worktrees`, then `worktrees` in the state directory.
 - Each worktree goes under `<worktrees>/<repo>/`, such as `~/code/worktrees/app/tsk-t12-fix-login-timeout`.
@@ -261,6 +264,34 @@ prompt_append = "Skip opening a pull request until tests pass."
 - Inside-project paths are refused to avoid embedded repositories after `git add -A`. They also keep file watchers, builds, searches, and parent config lookups away from nested checkouts.
 - A task already dispatched keeps its worktree where it is. Cleanup removes it from there.
 - A relaunch after cleanup recreates the worktree under the current setting.
+
+### Checkout
+
+`checkout` says where a dispatched agent works:
+
+| Value | The agent works |
+| --- | --- |
+| `worktree` | In a worktree of its own |
+| `branch` | On a new branch in the project folder, [one task at a time](/docs/dispatch/#worktree-or-branch) |
+
+```toml
+[dispatch]
+checkout = "branch"
+
+[agent.planner]
+command = ["claude"]
+checkout = "worktree"
+```
+
+The first one that is set decides:
+
+1. The task's own [checkout](/docs/dispatch/#worktree-or-branch)
+2. `checkout` in the assignee's [`[agent.<name>]`](#agent-profiles)
+3. `checkout` in [`[project."<path>"]`](#project-settings)
+4. `checkout` in `[dispatch]`
+5. `worktree`
+
+A change counts for the next dispatch. A task that is dispatched keeps its place until you clean it up.
 
 ### Merge method
 

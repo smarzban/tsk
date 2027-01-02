@@ -8,8 +8,8 @@ use std::sync::{Arc, Barrier};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tsk_tui::domain::{
-    DomainError, DomainState, EnvId, HumanStatus, ProvenanceOrigin, RepositoryOrigin, Step,
-    TargetEnv, TaskEdit, TaskEventKind, TaskScope, STORE_FORMAT_VERSION,
+    CheckoutMode, DomainError, DomainState, EnvId, HumanStatus, ProvenanceOrigin, RepositoryOrigin,
+    Step, TargetEnv, TaskEdit, TaskEventKind, TaskScope, STORE_FORMAT_VERSION,
 };
 use tsk_tui::store::TaskStore;
 use uuid::Uuid;
@@ -45,14 +45,14 @@ fn platform_nanos(nanos: u32) -> u32 {
 
 fn platform_current_fixture() -> Vec<u8> {
     #[cfg(not(windows))]
-    return include_bytes!("fixtures/current_store_v10.json").to_vec();
+    return include_bytes!("fixtures/current_store_v11.json").to_vec();
     #[cfg(windows)]
     {
         // Round-trip through the persisted type, not Value's sorted map. SystemTime applies
         // Windows' 100 ns precision while DomainState preserves the canonical field order.
         let state: DomainState =
-            serde_json::from_str(include_str!("fixtures/current_store_v10.json"))
-                .expect("v10 fixture");
+            serde_json::from_str(include_str!("fixtures/current_store_v11.json"))
+                .expect("v11 fixture");
         tsk_tui::store::document_bytes(&state).expect("encode platform fixture")
     }
 }
@@ -347,10 +347,10 @@ fn literal_v5_fixture_migrates_to_canonical_current() {
     );
 }
 
-/// v10 is the current format: it opens with no migration, a board with one machine carries no
+/// v11 is the current format: it opens with no migration, a board with one machine carries no
 /// environment key and no generation, it writes no version copy, and it saves byte for byte.
 #[test]
-fn literal_v10_fixture_is_current_and_round_trips() {
+fn literal_v11_fixture_is_current_and_round_trips() {
     let dir = temp_state_dir();
     let _guard = TempDirGuard(dir.clone());
     let current = platform_current_fixture();
@@ -366,7 +366,7 @@ fn literal_v10_fixture_is_current_and_round_trips() {
     assert_eq!(loaded.board_generation(), None);
     store.save(&loaded).expect("save current state");
     assert!(
-        !dir.join("tsk.json.v10").exists(),
+        !dir.join("tsk.json.v11").exists(),
         "a current document needs no version copy"
     );
     assert_eq!(
@@ -418,7 +418,7 @@ fn literal_v8_store_migrates_deterministically_and_keeps_tasks_undo_and_trash() 
         let live: serde_json::Value =
             serde_json::from_slice(&fs::read(dir.join("tsk.json")).expect("live")).expect("json");
         let mut expected: serde_json::Value = serde_json::from_str(v8).expect("json");
-        expected["format_version"] = 10.into();
+        expected["format_version"] = STORE_FORMAT_VERSION.into();
         #[cfg(not(windows))]
         assert_eq!(live, expected, "only the version changes");
         #[cfg(windows)]
@@ -546,9 +546,10 @@ fn literal_v9_store_migrates_deterministically_and_keeps_keys_tasks_undo_and_tra
     }
 }
 
-/// The literal v10 names of everything a shared project and an offline prerequisite add.
+/// The literal v10 names of everything a shared project and an offline prerequisite add. A v10
+/// store migrates by its version alone, and the first save keeps the original as `tsk.json.v10`.
 #[test]
-fn literal_v10_projects_and_prerequisites_round_trip_field_for_field() {
+fn literal_v10_projects_and_prerequisites_migrate_field_for_field() {
     let dir = temp_state_dir();
     let _guard = TempDirGuard(dir.clone());
     let literal = include_str!("fixtures/projects_store_v10.json");
@@ -581,14 +582,45 @@ fn literal_v10_projects_and_prerequisites_round_trip_field_for_field() {
 
     store.save(&loaded).expect("save");
     let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).expect("json");
+    let mut expected = json(literal);
+    expected["format_version"] = STORE_FORMAT_VERSION.into();
+    assert_eq!(
+        json(&fs::read_to_string(dir.join("tsk.json")).expect("live")),
+        expected
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("tsk.json.v10")).expect("v10 copy"),
+        literal
+    );
+    loaded.undo().expect("the undo entry is live");
+    let task = loaded.get(waiting).expect("task");
+    assert_eq!((task.after.len(), &task.after_ids[..]), (0, &[shared][..]));
+}
+
+/// The literal v11 names of everything that says where an agent works.
+#[test]
+fn literal_v11_checkouts_round_trip_field_for_field() {
+    let dir = temp_state_dir();
+    let _guard = TempDirGuard(dir.clone());
+    let literal = include_str!("fixtures/checkout_store_v11.json");
+    fs::write(dir.join("tsk.json"), literal).expect("install fixture");
+    let store = TaskStore::new(&dir);
+    let mut loaded = store.load().expect("load fixture");
+    let id = loaded.tasks()[0].id;
+    assert_eq!(loaded.tasks()[0].checkout, Some(CheckoutMode::Branch));
+    store.save(&loaded).expect("save");
+    let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).expect("json");
     assert_eq!(
         json(&fs::read_to_string(dir.join("tsk.json")).expect("live")),
         json(literal)
     );
-    assert!(!dir.join("tsk.json.v10").exists());
     loaded.undo().expect("the undo entry is live");
-    let task = loaded.get(waiting).expect("task");
-    assert_eq!((task.after.len(), &task.after_ids[..]), (0, &[shared][..]));
+    let checkout = loaded.get(id).expect("task").checkout;
+    assert_eq!(checkout, Some(CheckoutMode::Worktree));
+
+    let mut document = json(literal);
+    document["tasks"][0]["checkout"] = "somewhere".into();
+    assert_store_document_refused_without_rewrite(document);
 }
 
 /// An older tsk must not open a store and drop what it does not know, wherever that is.
@@ -1940,7 +1972,7 @@ fn noncurrent_store_is_refused_without_rewriting_the_file() {
     let error = TaskStore::new(&dir)
         .save(&DomainState::new())
         .expect_err("current writer refuses noncurrent store");
-    assert!(error.to_string().contains("expected 10"));
+    assert!(error.to_string().contains("expected 11"));
     assert_eq!(fs::read(dir.join("tsk.json")).expect("read"), bytes);
 }
 
@@ -2716,8 +2748,8 @@ fn a_populated_v6_store_migrates_and_keeps_tsk_json_v6() {
 /// Unreleased dev builds marked their stores up to 18. The numbers above the current format are
 /// refused like any newer format, and the refusal writes nothing.
 #[test]
-fn dev_formats_11_to_18_are_refused_without_a_write() {
-    for version in 11..=18u32 {
+fn dev_formats_12_to_18_are_refused_without_a_write() {
+    for version in 12..=18u32 {
         let dir = temp_state_dir();
         let _guard = TempDirGuard(dir.clone());
         let mut document: serde_json::Value =

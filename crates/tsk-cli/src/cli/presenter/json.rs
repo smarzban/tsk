@@ -473,6 +473,7 @@ fn edited_value(result: &EditResult, updated: &[&str]) -> serde_json::Value {
             "assignee" => serde_json::json!(after.assignee),
             "thread" => serde_json::json!(after.thread),
             "base" => serde_json::json!(after.base),
+            "checkout" => serde_json::json!(after.checkout),
             "env" => serde_json::json!(after.env),
             "due" => serde_json::json!(after.due),
             "after" => task_names(&after.after),

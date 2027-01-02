@@ -176,7 +176,7 @@ On a blocked page or a review:
 | Existing step: keep the rename in this edit | `Enter` |
 | Add a step from a selected step, **+ step**, the Scope row, or a selected Thread or Due | `ctrl+a` |
 | Stage removal of the selected step | `ctrl+x` |
-| Open the Scope, Assignee, **runs on**, Base, or After picker; confirm the choice. In the After picker, `Enter` pins and `shift+Enter` saves | `Enter` |
+| Open the Scope, Assignee, **runs on**, Base, Checkout, or After picker; confirm the choice. In the After picker, `Enter` pins and `shift+Enter` saves | `Enter` |
 | Cycle Scope or Assignee without opening it | `Space` or `←` / `→` |
 | Open / close the Thread or Due editor | `Enter` |
 | Line start / end | `Home` / `End` or `ctrl+a` / `ctrl+e` |
@@ -228,7 +228,7 @@ The Herdr, Rex, or `tsk capture` popup opens the [full draft](/docs/capture/) wi
 | Project picker or Projects view, title | `ctrl+e` edits the selected project's [title](/docs/board/#project-titles) · `Enter` or `shift+Enter` saves · `Esc` cancels · `ctrl+u` in the picker undoes a title change |
 | Archived project's board | `ctrl+u` restores · `Esc`, `p`, or `1`–`3` leaves |
 | Filter and view pickers (`t`, `v`) | type to filter · `↑` / `↓` select · `Tab` or `←` / `→` switch tabs, `shift+Tab` back · `Enter` chooses · `Esc` closes |
-| Group, sort, assignee, environment, and base pickers | type to filter · `↑` / `↓` or `Tab` / `shift+Tab` select · `Enter` applies · `Esc` closes with no change |
+| Group, sort, assignee, environment, base, and checkout pickers | type to filter · `↑` / `↓` or `Tab` / `shift+Tab` select · `Enter` applies · `Esc` closes with no change |
 | Assignee and waiting-on pickers, **type a name…** | the row shows what you typed, such as `@dana` · `Enter` applies it |
 | Assignee picker, a person selected | `ctrl+x` [removes the name](/docs/dispatch/#remove-a-name-from-the-list) from the list · `ctrl+u` puts it back |
 | Waiting-on picker | as the assignee picker, and `←` / `→` also move |
@@ -240,7 +240,7 @@ The Herdr, Rex, or `tsk capture` popup opens the [full draft](/docs/capture/) wi
 | Failed save | `r` or `Enter` retries · `c` or `Esc` cancels · `↑` / `↓` or `j` / `k` scroll · `?` help |
 
 - `e` works on the board only. On the task page, open the environment picker from the footer's **runs on** or the palette's **set environment**.
-- The base and after pickers have no shortcut. Open them from the palette (**set base**, **set after**), the task page footer, or the edit form's Base and After fields.
+- The base, checkout, and after pickers have no shortcut. Open them from the palette (**set base**, **set checkout**, **set after**), the task page footer, or the edit form's fields.
 - `h`, `j`, `k`, `l`, `?`, and `/` are text wherever you type: text fields, search, the palette, Help, and the pickers you type into. On non-text surfaces (decision cards, failed save, project picker, form dropdown, and footer fields), `?` opens Help.
 
 ## Wide slider

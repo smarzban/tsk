@@ -69,6 +69,7 @@ fn promised_labels(cell: &str) -> Vec<String> {
             "set assignee"
                 | "set waiting on…"
                 | "set base"
+                | "set checkout"
                 | "set environment"
                 | "set after (wait for)…"
                 | "set project title…"

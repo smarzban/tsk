@@ -31,7 +31,7 @@ fn start_route_checked(
 
 /// A throwaway repository on `main` with one commit, under its own temp root.
 #[cfg(unix)]
-fn rex_repo(name: &str) -> (PathBuf, PathBuf) {
+pub(super) fn rex_repo(name: &str) -> (PathBuf, PathBuf) {
     let root = std::env::temp_dir().join(format!(
         "tsk-dispatch-rex-{name}-{}-{}",
         std::process::id(),
@@ -293,7 +293,7 @@ fn rex_move_tab(root: &Path) {
 }
 
 #[cfg(unix)]
-fn rex_log(root: &Path) -> String {
+pub(super) fn rex_log(root: &Path) -> String {
     fs::read_to_string(root.join("rex.log")).unwrap_or_default()
 }
 

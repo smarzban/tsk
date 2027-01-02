@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod lock_probe;
 
 use tsk_tui::cli::{parser, run_with};
-use tsk_tui::domain::{DomainState, HumanStatus, ProvenanceOrigin, TaskScope};
+use tsk_tui::domain::{CheckoutMode, DomainState, HumanStatus, ProvenanceOrigin, TaskScope};
 use tsk_tui::store::TaskStore;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -2019,7 +2019,7 @@ fn a_plan_item_with_an_unknown_field_refuses_and_names_the_known_ones() {
             r#"[{"title":"lost","description":"the whole brief","ref":"a"},
                 {"title":"runs after it","after":["@a"]},
                 {"title":"every field","notes":"n","project":null,"thread":"t","assignee":"dana",
-                 "base":null,"due":"2026-12-31","steps":["s"],"status":"ready","after":null,"ref":"b"}]"#,
+                 "base":null,"checkout":"branch","due":"2026-12-31","steps":["s"],"status":"ready","after":null,"ref":"b"}]"#,
         ),
         true,
     );
@@ -2031,7 +2031,7 @@ fn a_plan_item_with_an_unknown_field_refuses_and_names_the_known_ones() {
     assert_eq!(failed[0]["ref"], "a");
     assert_eq!(
         failed[0]["error"],
-        "unknown field \"description\"; the fields are title, notes, project, thread, assignee, base, due, steps, status, after, ref"
+        "unknown field \"description\"; the fields are title, notes, project, thread, assignee, base, checkout, due, steps, status, after, ref"
     );
     assert_eq!(
         failed[1]["code"], "invalid-after",
@@ -2041,6 +2041,7 @@ fn a_plan_item_with_an_unknown_field_refuses_and_names_the_known_ones() {
     assert_eq!(state.tasks().len(), 1);
     assert_eq!(state.tasks()[0].title, "every field");
     assert_eq!(state.tasks()[0].due.as_deref(), Some("2026-12-31"));
+    assert_eq!(state.tasks()[0].checkout, Some(CheckoutMode::Branch));
     let _ = std::fs::remove_dir_all(dir);
 }
 

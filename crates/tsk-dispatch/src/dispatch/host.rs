@@ -19,7 +19,9 @@ use serde_json::Value;
 
 use super::naming::Rename;
 use super::system::git::{canonical_cleanup_path, same_path};
-use super::system::herdr::{herdr_checkout_path, herdr_error_code, herdr_json};
+use super::system::herdr::{
+    herdr_checkout_path, herdr_error_code, herdr_has_pane_labelled, herdr_json, herdr_pane_list,
+};
 use super::AgentNaming;
 
 /// Which terminal host this invocation runs inside.
@@ -125,6 +127,28 @@ impl HostKind {
             Self::Herdr => herdr_workspace_open_on(cli, workspace_id, worktree),
             Self::Rex => super::rex::workspace_exists(cli, workspace_id).unwrap_or(true),
             Self::Standalone => false,
+        }
+    }
+
+    /// [`Self::workspace_open_on`] for a dispatch in the project's own folder. A plain Herdr
+    /// workspace names no checkout, and its id may be another one's by now: a pane that is
+    /// labelled for the task says that it is still the agent's.
+    pub(super) fn workspace_open_in_folder(
+        self,
+        cli: &Path,
+        record: &Dispatch,
+        project: &Path,
+    ) -> bool {
+        if self != Self::Herdr {
+            return self.workspace_open_on(cli, &record.session, project);
+        }
+        let Some(agent) = super::naming::agent_prefix_of_branch(&record.branch) else {
+            return false;
+        };
+        match herdr_pane_list(cli, &record.session) {
+            Ok(list) => herdr_has_pane_labelled(&list, &agent),
+            Err(super::RootPaneError::WorkspaceGone(_)) => false,
+            Err(super::RootPaneError::Failed(_)) => true,
         }
     }
 

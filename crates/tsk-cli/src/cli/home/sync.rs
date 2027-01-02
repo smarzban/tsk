@@ -473,6 +473,7 @@ fn said_of_new(task: &TaskBase) -> Vec<Field> {
         (task.assignee.is_some(), Field::Assignee),
         (task.base.is_some(), Field::Base),
         (task.machine.is_some(), Field::Env),
+        (task.checkout.is_some(), Field::Checkout),
         (task.project.is_some(), Field::Project),
         (task.thread.is_some(), Field::Thread),
         (task.due.is_some(), Field::Due),

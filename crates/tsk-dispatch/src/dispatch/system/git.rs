@@ -14,7 +14,12 @@ use super::super::{
     host::{herdr_worktree_directory, worktree_path},
     HostKind, SystemDispatchHost,
 };
-use super::{herdr::command_failure, platform::restore_checked_aside, REMOVAL_TIMEOUT};
+use super::{
+    herdr::command_failure,
+    in_place::{self, is_project_folder},
+    platform::restore_checked_aside,
+    REMOVAL_TIMEOUT,
+};
 
 /// Cleanup metadata queries (full untracked-file status, merge-base ancestry) read a real
 /// checkout rather than a quick plumbing ref, so git_base's 250ms metadata deadline false-times
@@ -263,6 +268,21 @@ pub(in crate::dispatch) fn system_inspect_cleanup(
     probes: Option<&RepoProbeCache>,
 ) -> Result<CleanupInspection, String> {
     let worktree = Path::new(&dispatch.worktree);
+    // Before anything that repairs or removes a worktree: this one is the project itself.
+    if is_project_folder(project, worktree) {
+        let verdict = merge_verdict(project, dispatch, None, probes).ok();
+        let uncommitted = in_place::uncommitted(project, &dispatch.branch);
+        return Ok(CleanupInspection {
+            worktree_exists: true,
+            target_matches: true,
+            workspace_exists: host_kind.workspace_open_in_folder(cli, dispatch, project),
+            dirty: uncommitted.as_ref().is_none_or(|files| !files.is_empty()),
+            dirty_files: porcelain_paths(&uncommitted.unwrap_or_default()),
+            branch_merged: verdict.as_ref().is_some_and(|it| it.branch_merged),
+            base_available: verdict.is_some_and(|it| it.base_available),
+            ..CleanupInspection::default()
+        });
+    }
     restore_checked_aside(worktree)?;
     let project_path = canonical_cleanup_path(project)?;
     // A worktree deleted by hand may already be pruned from git's list, so a missing
@@ -301,23 +321,15 @@ pub(in crate::dispatch) fn system_inspect_cleanup(
                 .as_ref()
                 .is_some_and(|listed| same_path(listed, &worktree_path))
     });
-    if !registered {
+    // Git lists the repository's own checkout too, whose `.git` is a directory. One that a dispatch
+    // worked in is no worktree, also once the project is somewhere else.
+    if !registered || worktree.join(".git").is_dir() {
         return Ok(CleanupInspection {
             worktree_exists: true,
             ..CleanupInspection::default()
         });
     }
-    // Full untracked status on a real checkout, not a quick plumbing ref: give it cleanup's
-    // longer deadline rather than git_base's 250ms metadata default. A timeout here returns
-    // Err before any worktree or branch is touched below, so the refusal is always safe.
-    let status = cleanup_query(
-        worktree,
-        &["status", "--porcelain", "--untracked-files=all"],
-    )
-    .map_err(|error| cleanup_inspection_error("status", error))?;
-    if !status.status.success() {
-        return Err(command_failure("git status", &status));
-    }
+    let status = worktree_status(worktree)?;
     let fetch_failure = if fetch {
         dispatch.base_remote.clone().and_then(|remote| {
             crate::git_base::fetch_remote(project, &remote)
@@ -345,13 +357,38 @@ pub(in crate::dispatch) fn system_inspect_cleanup(
         unreachable_remote,
         base_available,
         worktree_exists: true,
-        dirty: !status.stdout.is_empty(),
-        dirty_files: porcelain_paths(&status.stdout),
+        dirty: !status.is_empty(),
+        dirty_files: porcelain_paths(&status),
         checked_out_elsewhere,
         branch_merged,
         workspace_exists,
         target_matches: workspace_matches,
     })
+}
+
+/// The uncommitted files of a checkout, untracked ones included, as `git status --porcelain` lists
+/// them. It reads a real checkout, not a quick plumbing ref: it has cleanup's longer deadline, and
+/// a timeout refuses before anything is touched.
+pub(super) fn worktree_status(worktree: &Path) -> Result<Vec<u8>, String> {
+    let status = cleanup_query(
+        worktree,
+        &["status", "--porcelain", "--untracked-files=all"],
+    )
+    .map_err(|error| cleanup_inspection_error("status", error))?;
+    match status.status.success() {
+        true => Ok(status.stdout),
+        false => Err(command_failure("git status", &status)),
+    }
+}
+
+/// The commit `reference` names, `None` when there is none.
+pub(super) fn commit_of(project: &Path, reference: &str) -> Result<Option<String>, String> {
+    let found = crate::git_base::git_process_output(
+        project,
+        &["rev-parse", "--verify", "--quiet", reference],
+    )?;
+    let commit = String::from_utf8_lossy(&found.stdout).trim().to_string();
+    Ok(found.status.success().then_some(commit))
 }
 
 /// The paths in `git status --porcelain` output: the text after each two-letter status, and
@@ -737,19 +774,7 @@ impl SystemDispatchHost {
         project: &Path,
         branch: &str,
     ) -> Result<Option<String>, String> {
-        let tip = crate::git_base::git_process_output(
-            project,
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("refs/heads/{branch}"),
-            ],
-        )?;
-        Ok(tip
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&tip.stdout).trim().to_string()))
+        commit_of(project, &format!("refs/heads/{branch}"))
     }
 
     pub(super) fn delete_branch_at_tip_impl(
@@ -778,15 +803,7 @@ impl SystemDispatchHost {
     }
 
     pub(super) fn worktree_dirty_impl(&mut self, worktree: &Path) -> Result<bool, String> {
-        let status = cleanup_query(
-            worktree,
-            &["status", "--porcelain", "--untracked-files=all"],
-        )
-        .map_err(|error| cleanup_inspection_error("status", error))?;
-        if !status.status.success() {
-            return Err(command_failure("git status", &status));
-        }
-        Ok(!status.stdout.is_empty())
+        Ok(!worktree_status(worktree)?.is_empty())
     }
 }
 
