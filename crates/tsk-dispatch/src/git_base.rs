@@ -214,12 +214,13 @@ fn commit_of(project: &Path, reference: &str, row: Option<&RefRow>) -> Result<St
     }
 }
 
-/// Whether the repository has a local remote with a non-empty address. `git remote` also
-/// lists one that only has other settings, and global Git config does not belong to this repo.
-pub(crate) fn has_remote(project: &Path) -> Result<bool, String> {
+/// Local remote names that carry a non-empty `url` or `pushurl` in this repository's config
+/// (including local `[include]` / `[includeIf]` files, never global or system Git config).
+fn local_remotes(project: &Path) -> Result<Vec<String>, String> {
     let addresses = [
         "config",
         "--local",
+        "--includes",
         "--null",
         "--get-regexp",
         r"^remote\..*\.(url|pushurl)$",
@@ -228,22 +229,45 @@ pub(crate) fn has_remote(project: &Path) -> Result<bool, String> {
     match output.status.code() {
         Some(0) => {
             let stdout = String::from_utf8_lossy(&output.stdout);
-            let has_address = stdout.split('\0').any(|entry| {
-                entry
-                    .split_once('\n')
-                    .is_some_and(|(_, value)| !value.trim().is_empty())
-            });
-            Ok(has_address)
+            let mut names = Vec::new();
+            for entry in stdout.split('\0') {
+                let Some((key, value)) = entry.split_once('\n') else {
+                    continue;
+                };
+                if value.trim().is_empty() {
+                    continue;
+                }
+                if let Some(name) = key
+                    .strip_prefix("remote.")
+                    .and_then(|rest| {
+                        rest.strip_suffix(".url")
+                            .or_else(|| rest.strip_suffix(".pushurl"))
+                    })
+                    .filter(|name| !name.is_empty())
+                {
+                    if !names.iter().any(|existing| existing == name) {
+                        names.push(name.to_string());
+                    }
+                }
+            }
+            Ok(names)
         }
-        Some(1) => Ok(false),
+        Some(1) => Ok(Vec::new()),
         _ => Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
     }
+}
+
+/// Whether the repository has a local remote with a non-empty address. `git remote` also
+/// lists one that only has other settings, and global Git config does not belong to this repo.
+pub(crate) fn has_remote(project: &Path) -> Result<bool, String> {
+    local_remotes(project).map(|names| !names.is_empty())
 }
 
 /// The configured remotes, listed once per resolution and only when a name needs them.
 struct Remotes<'a> {
     project: &'a Path,
     names: Option<Option<Vec<String>>>,
+    local_names: Option<Option<Vec<String>>>,
 }
 
 impl<'a> Remotes<'a> {
@@ -251,6 +275,7 @@ impl<'a> Remotes<'a> {
         Self {
             project,
             names: None,
+            local_names: None,
         }
     }
 
@@ -265,8 +290,21 @@ impl<'a> Remotes<'a> {
             .as_deref()
     }
 
-    fn has(&mut self, name: &str) -> bool {
-        self.list()
+    fn local_list(&mut self) -> Option<&[String]> {
+        let project = self.project;
+        self.local_names
+            .get_or_insert_with(|| local_remotes(project).ok())
+            .as_deref()
+    }
+
+    /// True only when this repository's local config reports zero remotes with an address.
+    /// A failed or timed-out `git config` returns false so callers never fall back on a guess.
+    fn local_is_empty(&mut self) -> bool {
+        self.local_list().is_some_and(|names| names.is_empty())
+    }
+
+    fn has_local(&mut self, name: &str) -> bool {
+        self.local_list()
             .is_some_and(|names| names.iter().any(|remote| remote == name))
     }
 
@@ -509,7 +547,8 @@ pub fn default_branch_name(project: &Path) -> Option<String> {
     {
         return Some(name);
     }
-    local_head_default(project)
+    let mut remotes = Remotes::new(project);
+    local_head_default(project, &mut remotes)
         .and_then(|(reference, _)| reference.strip_prefix("refs/heads/").map(str::to_string))
 }
 
@@ -517,11 +556,19 @@ pub fn default_branch_name(project: &Path) -> Option<String> {
 /// names (`refs/heads/<branch>`), only when it already points at a commit. Detached or unborn
 /// `HEAD`, or any repository with a local remote, returns `None` so callers keep the standard
 /// refusal.
-fn local_head_default(project: &Path) -> Option<(String, String)> {
-    if !matches!(has_remote(project), Ok(false)) {
+fn local_head_default(project: &Path, remotes: &mut Remotes<'_>) -> Option<(String, String)> {
+    if !remotes.local_is_empty() {
         return None;
     }
-    let reference = git_output(project, &["symbolic-ref", "--quiet", "HEAD"]).ok()?;
+    let output = git_process_output(project, &["symbolic-ref", "--quiet", "HEAD"]).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    // Strip only Git's trailing line ending so branch names ending in Unicode whitespace stay intact.
+    let reference = String::from_utf8(output.stdout)
+        .ok()?
+        .trim_end_matches(['\r', '\n'])
+        .to_string();
     if !reference.starts_with("refs/heads/") {
         return None;
     }
@@ -853,7 +900,7 @@ fn fetch_remote_with_head(
         std::time::SystemTime::now,
         FetchNeed::RefsAndHead,
         || {
-            if !remotes.has(remote) {
+            if !remotes.has_local(remote) {
                 return Err(format!("no remote named {remote}"));
             }
             fetch_with_remote_head(project, remote)
@@ -1133,7 +1180,7 @@ fn resolve_with(
                     let commit = commit_of(project, &reference, None)?;
                     (reference, commit)
                 }
-                Err(refusal) => match local_head_default(project) {
+                Err(refusal) => match local_head_default(project, &mut remotes) {
                     Some((reference, commit)) => {
                         selected_remote = None;
                         warning = None;
@@ -2331,5 +2378,84 @@ mod tests {
         assert_eq!(resolve(&unborn, None).unwrap_err(), refusal);
         assert_eq!(resolve_cached(&unborn, None).unwrap_err(), refusal);
         let _ = std::fs::remove_dir_all(&unborn);
+
+        // 3. A remote defined via local `include.path` in `.git/config` counts as a remote and
+        //    keeps the refusal instead of starting from a feature branch.
+        let included =
+            std::env::temp_dir().join(format!("tsk-included-remote-{}", uuid::Uuid::new_v4()));
+        let inc_repo = included.join("repo");
+        let inc_file = included.join("remotes.gitconfig");
+        std::fs::create_dir_all(&inc_repo).unwrap();
+        std::fs::write(
+            &inc_file,
+            "[remote \"upstream\"]\n\turl = https://example.invalid/repo.git\n",
+        )
+        .unwrap();
+        git(&inc_repo, &["init", "-q", "-b", "feature"]);
+        git(&inc_repo, &["config", "user.name", "tsk-test"]);
+        git(&inc_repo, &["config", "user.email", "tsk@example.test"]);
+        git(&inc_repo, &["config", "commit.gpgsign", "false"]);
+        git(
+            &inc_repo,
+            &[
+                "commit",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-q",
+                "-m",
+                "init",
+            ],
+        );
+        let inc_path = inc_file.to_string_lossy().replace('\\', "/");
+        git(&inc_repo, &["config", "--local", "include.path", &inc_path]);
+        assert_eq!(has_remote(&inc_repo), Ok(true));
+        assert_eq!(default_branch_name(&inc_repo), None);
+        assert_eq!(resolve(&inc_repo, None).unwrap_err(), refusal);
+        assert_eq!(resolve_cached(&inc_repo, None).unwrap_err(), refusal);
+        let _ = std::fs::remove_dir_all(&included);
+
+        // 4. A branch ending in Unicode whitespace (e.g. NBSP) keeps its exact ref and commit
+        //    instead of being trimmed onto another branch of the shorter name.
+        let nbsp_root =
+            std::env::temp_dir().join(format!("tsk-nbsp-head-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&nbsp_root).unwrap();
+        git(&nbsp_root, &["init", "-q", "-b", "main"]);
+        git(&nbsp_root, &["config", "user.name", "tsk-test"]);
+        git(&nbsp_root, &["config", "user.email", "tsk@example.test"]);
+        git(&nbsp_root, &["config", "commit.gpgsign", "false"]);
+        git(
+            &nbsp_root,
+            &[
+                "commit",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-q",
+                "-m",
+                "main commit",
+            ],
+        );
+        let nbsp_branch = "main\u{00a0}";
+        git(&nbsp_root, &["checkout", "-q", "-b", nbsp_branch]);
+        git(
+            &nbsp_root,
+            &[
+                "commit",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-q",
+                "-m",
+                "nbsp commit",
+            ],
+        );
+        let nbsp_commit = git(&nbsp_root, &["rev-parse", "HEAD"]);
+        assert_eq!(
+            default_branch_name(&nbsp_root).as_deref(),
+            Some(nbsp_branch)
+        );
+        let resolved = resolve(&nbsp_root, None).unwrap();
+        assert_eq!(resolved.reference, nbsp_branch);
+        assert_eq!(resolved.full_ref, format!("refs/heads/{nbsp_branch}"));
+        assert_eq!(resolved.commit.as_deref(), Some(nbsp_commit.as_str()));
+        let _ = std::fs::remove_dir_all(&nbsp_root);
     }
 }

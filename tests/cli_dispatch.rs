@@ -4476,16 +4476,13 @@ fn show_prompt_without_base_uses_head_only_in_committed_remote_less_repos() {
     let state = dir.join("state");
     let repo = dir.join("repo");
     let unborn = dir.join("unborn");
+    let global_origin = dir.join("global-origin");
     let global_cfg = dir.join("global.gitconfig");
     fs::create_dir_all(&state).expect("mkdir state");
     fs::create_dir_all(&repo).expect("mkdir repo");
     fs::create_dir_all(&unborn).expect("mkdir unborn");
-    // A global remote entry must not make a local-only repository look remote.
-    fs::write(
-        &global_cfg,
-        "[remote \"global\"]\n\turl = https://example.com/global/app.git\n",
-    )
-    .expect("global gitconfig");
+    fs::create_dir_all(&global_origin).expect("mkdir global-origin");
+    fs::write(&global_cfg, "").expect("empty global gitconfig");
 
     let git_in = |cwd: &Path, args: &[&str]| {
         let out = tsk_tui::process::git_command(cwd)
@@ -4500,6 +4497,27 @@ fn show_prompt_without_base_uses_head_only_in_committed_remote_less_repos() {
             String::from_utf8_lossy(&out.stderr)
         );
     };
+    git_in(&global_origin, &["init", "-q", "-b", "foreign"]);
+    git_in(
+        &global_origin,
+        &["config", "user.email", "test@example.com"],
+    );
+    git_in(&global_origin, &["config", "user.name", "test"]);
+    git_in(
+        &global_origin,
+        &["commit", "-q", "--allow-empty", "-m", "foreign"],
+    );
+    // A global `origin` remote with a reachable repo and tracking refspec must never be
+    // fetched for a local-only repository or override its checked-out branch.
+    let global_origin_url = global_origin.to_string_lossy().replace('\\', "/");
+    fs::write(
+        &global_cfg,
+        format!(
+            "[remote \"origin\"]\n\turl = {global_origin_url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n"
+        ),
+    )
+    .expect("global gitconfig");
+
     git_in(&repo, &["init", "-q", "-b", "trunk"]);
     git_in(&repo, &["config", "user.email", "test@example.com"]);
     git_in(&repo, &["config", "user.name", "test"]);
@@ -4578,6 +4596,10 @@ fn show_prompt_without_base_uses_head_only_in_committed_remote_less_repos() {
     assert!(
         stdout.contains("Do not push it or open a pull request"),
         "{stdout}"
+    );
+    assert!(
+        !repo.join(".git").join("FETCH_HEAD").exists(),
+        "global origin remote must never be fetched for a local-only repository"
     );
 
     // 2. Detached HEAD refuses with no-default-base.
