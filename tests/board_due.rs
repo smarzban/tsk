@@ -394,7 +394,9 @@ fn local_timezone_governs_due_and_overdue_boundaries() {
         return;
     }
 
-    for (case, tz) in [("ny", "America/New_York"), ("auckland", "Pacific/Auckland")] {
+    // Use POSIX TZ strings (no tzdata/zoneinfo files required on minimal Unix images):
+    // `EST5` is UTC-5 (5h west of UTC) and `NZDT-13` is UTC+13 (13h east of UTC).
+    for (case, tz) in [("ny", "EST5"), ("auckland", "NZDT-13")] {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",

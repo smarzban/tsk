@@ -367,6 +367,16 @@ test("attribution is peek-only in demo and static anatomy", async () => {
   assert.doesNotMatch(demo, /<span class="meta">/);
   assert.match(
     demo,
+    /import \{ parseCapture, formatRowDue \} from "\.\/capture\.js";/,
+    "demo must import formatRowDue from capture.js",
+  );
+  assert.match(
+    demo,
+    /const rowDueLabel = \(task\) => formatRowDue\(task, clock\(\)\);/,
+    "demo rowDueLabel must delegate to formatRowDue(task, clock())",
+  );
+  assert.match(
+    demo,
     /const fullRowLabel = \(task, label\) =>\s*\[\s*rowWaitLabel\(task\),\s*stepProgress\(task\),\s*rowDueLabel\(task\),\s*label,/,
     "board row metadata must include rowDueLabel(task) between stepProgress and label",
   );
