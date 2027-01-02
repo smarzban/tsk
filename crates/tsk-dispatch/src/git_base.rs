@@ -214,9 +214,9 @@ fn commit_of(project: &Path, reference: &str, row: Option<&RefRow>) -> Result<St
     }
 }
 
-/// Whether the repository has a local remote with a non-empty address (including local
-/// `[include]` / `[includeIf]` files). `git remote` also lists one that only has other settings,
-/// and global Git config does not belong to this repo.
+/// Whether the repository has a local or worktree remote with a non-empty address (including
+/// local `[include]` / `[includeIf]` files). `git remote` also lists one that only has other
+/// settings, and global Git config does not belong to this repo.
 pub(crate) fn has_remote(project: &Path) -> Result<bool, String> {
     let addresses = [
         "config",
@@ -235,27 +235,73 @@ pub(crate) fn has_remote(project: &Path) -> Result<bool, String> {
                     .split_once('\n')
                     .is_some_and(|(_, value)| !value.trim().is_empty())
             });
-            Ok(has_address)
+            if has_address {
+                return Ok(true);
+            }
+        }
+        Some(1) => {}
+        _ => return Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
+    }
+    // Worktree-specific config (`extensions.worktreeConfig`) is separate from `--local` and
+    // `--worktree` errors on linked worktrees when the extension is off, so inspect the
+    // `worktree` scope via `--show-scope`.
+    let scoped = [
+        "config",
+        "--show-scope",
+        "--includes",
+        "--null",
+        "--get-regexp",
+        r"^remote\..*\.(url|pushurl)$",
+    ];
+    let output = git_process_output(project, &scoped)?;
+    match output.status.code() {
+        Some(0) => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let mut parts = stdout.split('\0');
+            while let (Some(scope), Some(entry)) = (parts.next(), parts.next()) {
+                if scope == "worktree"
+                    && entry
+                        .split_once('\n')
+                        .is_some_and(|(_, value)| !value.trim().is_empty())
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         }
         Some(1) => Ok(false),
         _ => Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
     }
 }
 
-/// Whether `remote` has a non-empty fetch URL in this repository's own config (including local
-/// `[include]` / `[includeIf]` files, never global or system Git config).
+/// Whether `remote` has a non-empty fetch URL in this repository's local or worktree config
+/// (including local `[include]` / `[includeIf]` files, never global or system Git config).
 fn has_local_fetch_url(project: &Path, remote: &str) -> bool {
     let key = format!("remote.{remote}.url");
     let Ok(output) = git_process_output(
         project,
-        &["config", "--local", "--includes", "--get-all", &key],
+        &[
+            "config",
+            "--show-scope",
+            "--includes",
+            "--null",
+            "--get-all",
+            &key,
+        ],
     ) else {
         return false;
     };
-    output.status.success()
-        && String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .any(|line| !line.trim().is_empty())
+    if !output.status.success() {
+        return false;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut parts = stdout.split('\0');
+    while let (Some(scope), Some(value)) = (parts.next(), parts.next()) {
+        if matches!(scope, "local" | "worktree") && !value.trim().is_empty() {
+            return true;
+        }
+    }
+    false
 }
 
 /// The configured remotes, listed once per resolution and only when a name needs them.
@@ -2428,5 +2474,110 @@ mod tests {
         assert_eq!(resolved.full_ref, format!("refs/heads/{nbsp_branch}"));
         assert_eq!(resolved.commit.as_deref(), Some(nbsp_commit.as_str()));
         let _ = std::fs::remove_dir_all(&nbsp_root);
+
+        // 5. Worktree-scoped remote config (`extensions.worktreeConfig` + `git config --worktree`):
+        //    (a) a worktree-only `origin` URL is fetched and refreshes `origin/HEAD`, and
+        //    (b) a worktree-only non-origin remote disables the remote-less fallback.
+        let wt_root =
+            std::env::temp_dir().join(format!("tsk-worktree-remote-{}", uuid::Uuid::new_v4()));
+        let wt_upstream = wt_root.join("upstream");
+        let wt_main = wt_root.join("main");
+        let wt_linked = wt_root.join("linked");
+        std::fs::create_dir_all(&wt_upstream).unwrap();
+        git(&wt_upstream, &["init", "-q", "-b", "main"]);
+        git(&wt_upstream, &["config", "user.name", "tsk-test"]);
+        git(&wt_upstream, &["config", "user.email", "tsk@example.test"]);
+        git(&wt_upstream, &["config", "commit.gpgsign", "false"]);
+        git(
+            &wt_upstream,
+            &[
+                "commit",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-q",
+                "-m",
+                "initial",
+            ],
+        );
+        git(
+            &wt_root,
+            &[
+                "clone",
+                "-q",
+                wt_upstream.to_str().unwrap(),
+                wt_main.to_str().unwrap(),
+            ],
+        );
+        git(&wt_main, &["config", "extensions.worktreeConfig", "true"]);
+        git(
+            &wt_main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feature",
+                wt_linked.to_str().unwrap(),
+            ],
+        );
+        // Move `origin.url` from shared local config into `config.worktree` only.
+        git(
+            &wt_main,
+            &["config", "--local", "--unset", "remote.origin.url"],
+        );
+        let wt_upstream_url = wt_upstream.to_string_lossy().replace('\\', "/");
+        git(
+            &wt_linked,
+            &[
+                "config",
+                "--worktree",
+                "remote.origin.url",
+                &wt_upstream_url,
+            ],
+        );
+        // Advance upstream so only a live fetch sees the new commit.
+        git(
+            &wt_upstream,
+            &[
+                "commit",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-q",
+                "-m",
+                "advanced",
+            ],
+        );
+        let advanced_commit = git(&wt_upstream, &["rev-parse", "HEAD"]);
+        let wt_resolved = resolve(&wt_linked, None).unwrap();
+        assert_eq!(wt_resolved.reference, "origin/main");
+        assert_eq!(
+            wt_resolved.commit.as_deref(),
+            Some(advanced_commit.as_str()),
+            "worktree-only origin URL must be fetched"
+        );
+        assert_eq!(wt_resolved.warning, None);
+
+        // Worktree-only non-origin remote still counts as a remote and keeps the refusal.
+        git(
+            &wt_linked,
+            &["config", "--worktree", "--unset", "remote.origin.url"],
+        );
+        git(
+            &wt_linked,
+            &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+        );
+        git(
+            &wt_linked,
+            &[
+                "config",
+                "--worktree",
+                "remote.upstream.url",
+                "https://example.invalid/repo.git",
+            ],
+        );
+        assert_eq!(has_remote(&wt_linked), Ok(true));
+        assert_eq!(default_branch_name(&wt_linked), None);
+        assert_eq!(resolve(&wt_linked, None).unwrap_err(), refusal);
+        let _ = std::fs::remove_dir_all(&wt_root);
     }
 }
