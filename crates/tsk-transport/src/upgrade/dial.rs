@@ -201,6 +201,24 @@ pub(super) fn race_by<T: Send + 'static>(
     usually_apart: Duration,
     connect: impl Fn(&LinkUrl, Instant) -> io::Result<T> + Clone + Send + 'static,
 ) -> Race<T> {
+    race_by_with(
+        urls,
+        timeout,
+        usually_apart,
+        connect,
+        Receiver::recv_timeout,
+    )
+}
+
+fn race_by_with<T: Send + 'static>(
+    urls: &[LinkUrl],
+    timeout: Duration,
+    usually_apart: Duration,
+    connect: impl Fn(&LinkUrl, Instant) -> io::Result<T> + Clone + Send + 'static,
+    recv: impl Fn(&Receiver<Event<T>>, Duration) -> Result<Event<T>, std::sync::mpsc::RecvTimeoutError>
+        + Send
+        + 'static,
+) -> Race<T> {
     let started = Instant::now();
     let deadline = started + timeout;
     let apart = apart(usually_apart, timeout, urls.len());
@@ -232,7 +250,7 @@ pub(super) fn race_by<T: Send + 'static>(
                 }
             }
             loop {
-                match events.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                match recv(&events, until.saturating_duration_since(Instant::now())) {
                     Ok(Event::Came(at, reached)) => {
                         trying -= 1;
                         let failed = reached.is_err();
@@ -390,6 +408,18 @@ pub(super) fn connect_first<T: Send + 'static>(
     deadline: Instant,
     connect: fn(&SocketAddr, Duration) -> io::Result<T>,
 ) -> io::Result<T> {
+    connect_first_with(addresses, deadline, connect, Receiver::recv_timeout)
+}
+
+fn connect_first_with<T: Send + 'static>(
+    addresses: Vec<SocketAddr>,
+    deadline: Instant,
+    connect: impl Fn(&SocketAddr, Duration) -> io::Result<T> + Clone + Send + 'static,
+    recv: impl Fn(
+        &Receiver<io::Result<T>>,
+        Duration,
+    ) -> Result<io::Result<T>, std::sync::mpsc::RecvTimeoutError>,
+) -> io::Result<T> {
     let left = || match deadline.saturating_duration_since(Instant::now()) {
         Duration::ZERO => Err(io::Error::from(io::ErrorKind::TimedOut)),
         left => Ok(left),
@@ -406,7 +436,8 @@ pub(super) fn connect_first<T: Send + 'static>(
         let next = waiting.next();
         let until = match &next {
             Some(address) => {
-                let (send, address, left) = (send.clone(), *address, left()?);
+                let (send, address, left, connect) =
+                    (send.clone(), *address, left()?, connect.clone());
                 // Left behind when another is faster. What it connects to is closed again.
                 thread::Builder::new()
                     .name("tsk-link-connect".into())
@@ -420,7 +451,7 @@ pub(super) fn connect_first<T: Send + 'static>(
             None => deadline,
         };
         let patience = until.saturating_duration_since(Instant::now());
-        match results.recv_timeout(patience) {
+        match recv(&results, patience) {
             Ok(Ok(socket)) => return Ok(socket),
             Ok(Err(error)) => {
                 trying -= 1;
@@ -453,6 +484,133 @@ fn resolve(url: &LinkUrl, timeout: Duration) -> io::Result<Vec<SocketAddr>> {
 mod tests {
     use super::*;
 
+    /// Simulates a loaded runner where every non-zero timeout overshoots by `overshoot`.
+    fn jittery_recv<M>(
+        overshoot: Duration,
+    ) -> impl Fn(&Receiver<M>, Duration) -> Result<M, std::sync::mpsc::RecvTimeoutError> + Clone
+    {
+        move |rx, timeout| {
+            let result = rx.recv_timeout(timeout);
+            if result.is_err() && !timeout.is_zero() {
+                thread::sleep(overshoot);
+            }
+            result
+        }
+    }
+
+    #[test]
+    fn race_by_reaches_the_last_url_despite_repeated_late_wakeups() {
+        let limit = Duration::from_millis(1200);
+        let urls: Vec<LinkUrl> = (0..15)
+            .map(|i| format!("https://dead-{i}.test"))
+            .chain(std::iter::once("https://alive.test".to_string()))
+            .map(|u| LinkUrl::parse(&u).expect("url"))
+            .collect();
+        let connect = |url: &LinkUrl, deadline: Instant| match url.authority().as_str() {
+            "alive.test" => Ok(()),
+            _ => {
+                thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                Err(io::ErrorKind::TimedOut.into())
+            }
+        };
+        // 15 * (37.5ms + 55ms) = 1387ms > 1200ms under relative waits; anchored stagger
+        // catches up via zero-duration waits and still reaches alive.test well before deadline.
+        let race = race_by_with(
+            &urls,
+            limit,
+            NEXT_URL,
+            connect,
+            jittery_recv(Duration::from_millis(55)),
+        );
+        let came: Vec<_> = race.map(|(at, reached)| (at, reached.is_ok())).collect();
+        assert_eq!(came.last(), Some(&(15, true)), "{came:?}");
+        assert!(came[..15].iter().all(|(_, ok)| !ok), "{came:?}");
+    }
+
+    #[test]
+    fn connect_first_reaches_the_last_address_despite_repeated_late_wakeups() {
+        let limit = Duration::from_millis(1200);
+        let addresses: Vec<SocketAddr> = (1..=16)
+            .map(|port| SocketAddr::from(([127, 0, 0, 1], port)))
+            .collect();
+        let deadline = Instant::now() + limit;
+        let connected = connect_first_with(
+            addresses,
+            deadline,
+            |address, left| match address.port() {
+                16 => Ok(*address),
+                _ => {
+                    thread::sleep(left);
+                    Err(io::ErrorKind::TimedOut.into())
+                }
+            },
+            jittery_recv(Duration::from_millis(55)),
+        );
+        assert_eq!(connected.expect("connects").port(), 16);
+    }
+
+    #[test]
+    fn race_by_fast_refusals_do_not_delay_fallback_after_a_silent_url() {
+        let urls: Vec<LinkUrl> = [
+            "https://refuse-0.test",
+            "https://refuse-1.test",
+            "https://refuse-2.test",
+            "https://silent-3.test",
+            "https://alive-4.test",
+        ]
+        .into_iter()
+        .map(|u| LinkUrl::parse(u).expect("url"))
+        .collect();
+        let (tx, rx) = channel();
+        let started = Instant::now();
+        let race = race_by(
+            &urls,
+            Duration::from_millis(3000),
+            NEXT_URL,
+            move |url, deadline| match url.authority().as_str() {
+                "alive-4.test" => {
+                    let _ = tx.send(Instant::now());
+                    Ok(())
+                }
+                "silent-3.test" => {
+                    thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                    Err(io::ErrorKind::TimedOut.into())
+                }
+                _ => Err(io::ErrorKind::ConnectionRefused.into()),
+            },
+        );
+        // Without advance_on_failure, 3 fast refusals leave next at ~1000ms instead of ~250ms.
+        let alive_at = rx.recv_timeout(Duration::from_millis(650));
+        race.end();
+        let elapsed = alive_at
+            .expect("alive-4 should start after one stagger slot (~250ms), not four (~1000ms)")
+            .saturating_duration_since(started);
+        assert!(elapsed < Duration::from_millis(650), "{elapsed:?}");
+    }
+
+    #[test]
+    fn connect_first_fast_refusals_do_not_delay_fallback_after_a_silent_address() {
+        let addresses: Vec<SocketAddr> = (1..=5)
+            .map(|port| SocketAddr::from(([127, 0, 0, 1], port)))
+            .collect();
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(3000);
+        let connected = connect_first(addresses, deadline, |address, left| match address.port() {
+            5 => Ok(*address),
+            4 => {
+                thread::sleep(left);
+                Err(io::ErrorKind::TimedOut.into())
+            }
+            _ => Err(io::ErrorKind::ConnectionRefused.into()),
+        });
+        let elapsed = started.elapsed();
+        assert_eq!(connected.expect("connects").port(), 5);
+        assert!(
+            elapsed < Duration::from_millis(650),
+            "port 5 should start after one stagger slot (~250ms), not four (~1000ms): {elapsed:?}"
+        );
+    }
+
     #[test]
     fn stagger_anchors_schedule_so_wakeup_jitter_never_drifts_past_deadline() {
         let started = Instant::now();
@@ -462,10 +620,6 @@ mod tests {
         let step = apart(NEXT_URL, timeout, count);
         let mut stagger = Stagger::new(started, deadline, step);
 
-        // Simulate a slow runner where every non-zero sleep overshoots by 60ms.
-        // With unanchored `now + step`, 15 steps would drift past 1500ms (~1600ms)
-        // before attempt 15 ever starts. With anchored slots, overshoot catches up
-        // via zero-duration waits and attempt 15 starts well before the halfway mark.
         let mut clock = started;
         for index in 0..count {
             let until = stagger.next_until(index + 1 < count);
@@ -500,7 +654,6 @@ mod tests {
         let second_until = stagger.next_until(true);
         assert_eq!(second_until, failed_at + step);
 
-        // A failure reported after the slot already elapsed never pushes the anchor forward.
         let late_failure = second_until + Duration::from_millis(40);
         stagger.advance_on_failure(late_failure);
         assert_eq!(stagger.next_until(true), second_until + step);
