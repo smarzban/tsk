@@ -496,7 +496,7 @@ mod tests {
             .iter()
             .find(|guide| guide.catalog_id == "guide.tasks")
             .expect("tasks guide");
-        for phrase in ["`!p`", "`!w`", "due Mar 15", "overdue Mar 15"] {
+        for phrase in ["`!p`", "`!w`", "`due Mar 15`", "`overdue Mar 15`"] {
             assert!(guide.notes.contains(phrase), "missing {phrase}");
         }
     }
