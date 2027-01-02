@@ -60,6 +60,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - `tsk list T99` and `tsk watch --once T99` refuse a task that is not on the board with `unknown-task`, exit 1.
 - The default dispatch prompt and the reviewer prompt hold every command the agent needs, with no `tsk guide` call ([prompt](https://gettsk.sh/docs/storage/#prompt-and-placeholders)).
 - In a repository without a Git remote, the default dispatch prompt asks for commits only, not for a push and a pull request ([setting](https://gettsk.sh/docs/storage/#pull-requests)).
+- In a repository with no Git remotes, a dispatch without an explicit base starts from its checked-out branch ([base branch](https://gettsk.sh/docs/dispatch/#base-branch)). Thanks @dittoalex (#403).
 - `tsk guide refine` and `tsk guide dispatch` hold the details of those jobs, and the agent skill keeps their rules ([guide](https://gettsk.sh/docs/cli/#guide)).
 - `tsk update` on a Homebrew copy also names the command that updates the agent skills.
 - An open task page shows changes made elsewhere as they land, in every field you have not changed.

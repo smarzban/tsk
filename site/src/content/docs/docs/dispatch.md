@@ -304,12 +304,12 @@ If the connection broke during a launch, the agent may run. Dispatch again: tsk 
 
 ## Base branch
 
-A dispatch starts from the task's base branch, or from the repository's default branch (`origin/HEAD`) when none is set. It never starts from whatever your board or terminal has checked out.
+A dispatch starts from the task's base branch, or from the repository's default branch (`origin/HEAD`) when none is set. In a repository with remotes, it never starts from whatever your board or terminal has checked out.
 
 - A local branch that tracks a remote starts from the remote branch.
 - tsk fetches the remote first, unless it fetched it in the last 60 seconds.
 - Offline, it starts from the local copy and says so.
-- A repository without a remote has no default branch. Set a base there, or the dispatch refuses with `no-default-base`.
+- In a repository with no remotes, tsk starts from the checked-out branch when it has commits. Detached or unborn `HEAD` refuses with `no-default-base`.
 
 Set a base with palette **set base**, the task page's `⎇` footer or **Base** field, or `!b branch` in [quick-add](/docs/capture/). From the CLI, use `tsk add --base` or `tsk edit --base`. With tasks marked, one choice sets the whole set as one undo step.
 

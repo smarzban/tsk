@@ -384,7 +384,51 @@ fn fetch_timeout_is_bounded_and_returns_cached_base() {
 #[test]
 fn no_origin_default_ref_refuses_instead_of_using_head() {
     let r = repo();
+    // Point origin at an unreachable URL so the fetch cannot re-discover origin/HEAD, then
+    // drop origin/HEAD while keeping the remote configured: remote-backed repos never fall
+    // back to HEAD.
+    git(
+        &r.local,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "file:///nonexistent/tsk-origin.git",
+        ],
+    );
+    git(
+        &r.local,
+        &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+    );
+    assert!(resolve(&r.local, None).is_err());
+
+    // A repository with only a non-origin remote still refuses instead of using HEAD.
+    git(&r.local, &["remote", "rename", "origin", "upstream"]);
+    assert!(resolve(&r.local, None).is_err());
+}
+
+#[test]
+fn remote_less_repo_resolves_checked_out_head_and_ignores_local_origin_dir() {
+    let r = repo();
     git(&r.local, &["remote", "remove", "origin"]);
+    git(&r.local, &["checkout", "-q", "-b", "trunk"]);
+    // A local git repository named `origin` inside the working tree must never be fetched as
+    // if it were a configured remote.
+    let decoy = r.local.join("origin");
+    std::fs::create_dir_all(&decoy).unwrap();
+    git(&decoy, &["init", "--bare", "-q"]);
+
+    let resolved = resolve(&r.local, None).unwrap();
+    assert_eq!(resolved.reference, "trunk");
+    assert_eq!(resolved.full_ref, "refs/heads/trunk");
+    assert_eq!(resolved.remote, None);
+    assert_eq!(resolved.warning, None);
+
+    let model = tsk_tui::ui::BoardModel::from_tasks(Vec::new(), None);
+    await_default_name(&model, &r.local, "trunk");
+
+    // Detached HEAD in a remote-less repository keeps the refusal.
+    git(&r.local, &["checkout", "--detach", "-q", "HEAD"]);
     assert!(resolve(&r.local, None).is_err());
 }
 

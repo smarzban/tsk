@@ -1512,7 +1512,7 @@ fn base_picker_applies_one_undoable_batch_across_marked_projects() {
         .into_iter()
         .map(|(_, option)| option.label)
         .collect::<Vec<_>>();
-    assert_eq!(labels.first().map(String::as_str), Some("default"));
+    assert_eq!(labels.first().map(String::as_str), Some("default (main)"));
     assert!(labels.iter().any(|label| label == "dispatch"), "{labels:?}");
     apply_intent(
         &mut domain,

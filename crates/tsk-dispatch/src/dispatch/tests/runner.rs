@@ -1347,7 +1347,11 @@ fn branches_and_bases_are_those_of_the_repository_there() {
     let (there, app) = (router.remote(&rig.env), Path::new(APP));
     let branches = there.branches(app).expect("branches");
     assert_eq!(branches.names, ["main", "release"]);
-    assert_eq!(branches.default, None, "it has no origin");
+    assert_eq!(
+        branches.default.as_deref(),
+        Some("main"),
+        "remote-less repo defaults to checked-out HEAD"
+    );
     assert_eq!(there.knows_base(app, "release"), BaseWord::Known);
     let BaseWord::Unknown(why) = there.knows_base(app, "nope") else {
         panic!("taken");

@@ -254,12 +254,7 @@ impl<'a> Remotes<'a> {
         }
     }
 
-    /// As [`remote_for_ref`]. A name without `/` belongs to no remote, so asks Git nothing.
-    fn remote_for(&mut self, reference: &str) -> Option<String> {
-        let short = reference.strip_prefix("refs/remotes/").unwrap_or(reference);
-        if !short.contains('/') {
-            return None;
-        }
+    fn list(&mut self) -> Option<&[String]> {
         let project = self.project;
         self.names
             .get_or_insert_with(|| {
@@ -267,7 +262,21 @@ impl<'a> Remotes<'a> {
                     .ok()
                     .map(|text| text.lines().map(str::to_string).collect())
             })
-            .as_ref()?
+            .as_deref()
+    }
+
+    fn has(&mut self, name: &str) -> bool {
+        self.list()
+            .is_some_and(|names| names.iter().any(|remote| remote == name))
+    }
+
+    /// As [`remote_for_ref`]. A name without `/` belongs to no remote, so asks Git nothing.
+    fn remote_for(&mut self, reference: &str) -> Option<String> {
+        let short = reference.strip_prefix("refs/remotes/").unwrap_or(reference);
+        if !short.contains('/') {
+            return None;
+        }
+        self.list()?
             .iter()
             .filter(|remote| short.starts_with(&format!("{remote}/")))
             .min_by_key(|remote| remote.len())
@@ -487,7 +496,7 @@ fn branch_ref(project: &Path, base: &str) -> Result<String, String> {
 
 /// Local metadata only, safe to call from a background footer cache without a fetch.
 pub fn default_branch_name(project: &Path) -> Option<String> {
-    default_row(project)
+    if let Some(name) = default_row(project)
         .map(|row| row.symref)
         .ok_or(())
         .or_else(|()| default_ref(project))
@@ -497,6 +506,30 @@ pub fn default_branch_name(project: &Path) -> Option<String> {
                 .strip_prefix("refs/remotes/origin/")
                 .map(str::to_string)
         })
+    {
+        return Some(name);
+    }
+    local_head_default(project)
+        .and_then(|(reference, _)| reference.strip_prefix("refs/heads/").map(str::to_string))
+}
+
+/// Fallback default branch for a repository with no local Git remotes: the branch `HEAD`
+/// names (`refs/heads/<branch>`), only when it already points at a commit. Detached or unborn
+/// `HEAD`, or any repository with a local remote, returns `None` so callers keep the standard
+/// refusal.
+fn local_head_default(project: &Path) -> Option<(String, String)> {
+    if !matches!(has_remote(project), Ok(false)) {
+        return None;
+    }
+    let reference = git_output(project, &["symbolic-ref", "--quiet", "HEAD"]).ok()?;
+    if !reference.starts_with("refs/heads/") {
+        return None;
+    }
+    let rows = read_refs(project, &[&reference]);
+    let row = rows
+        .into_iter()
+        .find(|row| row.kind == "commit" && !row.object.is_empty())?;
+    Some((reference, row.object))
 }
 
 /// `refs/remotes/origin/HEAD` and the commit its target names, from one read. `None` when
@@ -803,9 +836,30 @@ pub fn fetch_remote_outcome(project: &Path, remote: &str) -> Result<FetchOutcome
 }
 
 /// Default-base resolution: the window counts only when its fetch also refreshed
-/// `<remote>/HEAD`.
-fn fetch_remote_with_head(project: &Path, remote: &str) -> Result<FetchOutcome, String> {
-    gated_fetch_remote(project, remote, FetchNeed::RefsAndHead)
+/// `<remote>/HEAD`. Skips `git fetch` when `remote` is not configured so a remote-less
+/// repository never spawns a fetch (or fetches a local `./origin` directory).
+fn fetch_remote_with_head(
+    project: &Path,
+    remote: &str,
+    remotes: &mut Remotes<'_>,
+) -> Result<FetchOutcome, String> {
+    if remote.is_empty() || remote.starts_with('-') || remote == "." {
+        return Err("invalid remote".into());
+    }
+    let key = fetch_key(project, remote);
+    gated_fetch_detail(
+        &key,
+        stamp_dir().as_deref(),
+        std::time::SystemTime::now,
+        FetchNeed::RefsAndHead,
+        || {
+            if !remotes.has(remote) {
+                return Err(format!("no remote named {remote}"));
+            }
+            fetch_with_remote_head(project, remote)
+        },
+    )
+    .map(Gated::outcome)
 }
 
 fn gated_fetch_remote(
@@ -1055,11 +1109,10 @@ fn resolve_with(
             }
         }
     } else {
-        selected_remote = Some("origin".into());
         // Refresh origin/HEAD with the branches: an existing local symbolic ref can be stale
         // after the hosting service changes its default. The window is reused only when its
         // fetch refreshed the default too.
-        match fetch.then(|| fetch_remote_with_head(project, "origin")) {
+        match fetch.then(|| fetch_remote_with_head(project, "origin", &mut remotes)) {
             None | Some(Ok(FetchOutcome::Fetched | FetchOutcome::Reused)) => {}
             Some(Err(reason)) => {
                 warning = Some(format!("{reason}; using cached origin default ref"));
@@ -1070,14 +1123,25 @@ fn resolve_with(
         }
         match default_row(project) {
             Some(row) => {
+                selected_remote = Some("origin".into());
                 let commit = commit_of(project, &row.symref, Some(&row))?;
                 (row.symref, commit)
             }
-            None => {
-                let reference = default_ref(project)?;
-                let commit = commit_of(project, &reference, None)?;
-                (reference, commit)
-            }
+            None => match default_ref(project) {
+                Ok(reference) => {
+                    selected_remote = Some("origin".into());
+                    let commit = commit_of(project, &reference, None)?;
+                    (reference, commit)
+                }
+                Err(refusal) => match local_head_default(project) {
+                    Some((reference, commit)) => {
+                        selected_remote = None;
+                        warning = None;
+                        (reference, commit)
+                    }
+                    None => return Err(refusal),
+                },
+            },
         }
     };
     let mut short = reference
@@ -2183,5 +2247,89 @@ mod tests {
             "git version 2.49.1 (Apple Git-155)"
         ));
         assert!(!parse_follows_remote_head("unexpected"));
+    }
+
+    #[test]
+    fn remote_less_repo_resolves_committed_local_head_and_keeps_refusals() {
+        let refusal =
+            "repo has no origin default branch; set origin/HEAD or choose an explicit base";
+
+        // 1. Committed local-only repos with main, master, and a custom branch name resolve
+        //    on both the fetching and cached paths, with no remote and no fetch warning.
+        for branch in ["main", "master", "develop/v2"] {
+            let root = std::env::temp_dir().join(format!(
+                "tsk-local-head-{}-{}",
+                branch.replace('/', "-"),
+                uuid::Uuid::new_v4()
+            ));
+            std::fs::create_dir_all(&root).unwrap();
+            git(&root, &["init", "-q", "-b", branch]);
+            git(&root, &["config", "user.name", "tsk-test"]);
+            git(&root, &["config", "user.email", "tsk@example.test"]);
+            git(&root, &["config", "commit.gpgsign", "false"]);
+            git(
+                &root,
+                &[
+                    "commit",
+                    "--allow-empty",
+                    "--no-gpg-sign",
+                    "-q",
+                    "-m",
+                    "init",
+                ],
+            );
+            let head_commit = git(&root, &["rev-parse", "HEAD"]);
+
+            assert_eq!(default_branch_name(&root).as_deref(), Some(branch));
+            for resolved in [
+                resolve(&root, None).unwrap(),
+                resolve_cached(&root, None).unwrap(),
+            ] {
+                assert_eq!(resolved.reference, branch);
+                assert_eq!(resolved.full_ref, format!("refs/heads/{branch}"));
+                assert_eq!(resolved.commit.as_deref(), Some(head_commit.as_str()));
+                assert_eq!(resolved.remote, None);
+                assert_eq!(resolved.warning, None);
+            }
+
+            // Explicit base still wins over HEAD in a remote-less repo.
+            git(&root, &["branch", "other"]);
+            let explicit = resolve(&root, Some("other")).unwrap();
+            assert_eq!(explicit.reference, "other");
+            assert_eq!(explicit.full_ref, "refs/heads/other");
+            assert_eq!(explicit.remote, None);
+            assert_eq!(explicit.warning, None);
+
+            // Detached HEAD keeps the existing refusal verbatim.
+            git(&root, &["checkout", "--detach", "-q", "HEAD"]);
+            assert_eq!(default_branch_name(&root), None);
+            assert_eq!(resolve(&root, None).unwrap_err(), refusal);
+            assert_eq!(resolve_cached(&root, None).unwrap_err(), refusal);
+
+            // Reattach, then add a non-origin remote: any configured remote disables the
+            // remote-less fallback and restores the standard refusal.
+            git(&root, &["checkout", "-q", branch]);
+            git(
+                &root,
+                &[
+                    "remote",
+                    "add",
+                    "upstream",
+                    "https://example.invalid/repo.git",
+                ],
+            );
+            assert_eq!(default_branch_name(&root), None);
+            assert_eq!(resolve_cached(&root, None).unwrap_err(), refusal);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        // 2. Unborn HEAD (git init with no commits yet) keeps the existing refusal verbatim.
+        let unborn = std::env::temp_dir().join(format!("tsk-unborn-head-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&unborn).unwrap();
+        git(&unborn, &["init", "-q", "-b", "main"]);
+        assert_eq!(default_branch_name(&unborn), None);
+        assert_eq!(resolve(&unborn, None).unwrap_err(), refusal);
+        assert_eq!(resolve_cached(&unborn, None).unwrap_err(), refusal);
+        let _ = std::fs::remove_dir_all(&unborn);
     }
 }
