@@ -853,7 +853,15 @@ mod tests {
             &["init", "-q", "-b", "main"][..],
             &["config", "user.name", "tsk-test"][..],
             &["config", "user.email", "tsk@example.test"][..],
-            &["commit", "--allow-empty", "-q", "-m", "init"][..],
+            &["config", "commit.gpgsign", "false"][..],
+            &[
+                "commit",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-q",
+                "-m",
+                "init",
+            ][..],
             &["branch", "feature"][..],
         ] {
             let status = std::process::Command::new("git")
