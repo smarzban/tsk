@@ -23,6 +23,16 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+/// Record that a time-dependent label painted on this frame will change after `wait`.
+pub fn note_change_in(wait: Duration) {
+    let at = std::time::Instant::now() + wait;
+    NEXT_AGE_CHANGE.with(|cell| {
+        if cell.get().is_none_or(|soonest| at < soonest) {
+            cell.set(Some(at));
+        }
+    });
+}
+
 /// Record when `age`, as [`format_age`] prints it, next changes: the next second under a
 /// minute, the next whole minute under an hour, and so on.
 fn note_age_change(age: Duration) {
@@ -34,12 +44,7 @@ fn note_age_change(age: Duration) {
         _ => 86400,
     };
     let next = Duration::from_secs((secs / unit + 1) * unit);
-    let at = std::time::Instant::now() + next.saturating_sub(age);
-    NEXT_AGE_CHANGE.with(|cell| {
-        if cell.get().is_none_or(|soonest| at < soonest) {
-            cell.set(Some(at));
-        }
-    });
+    note_change_in(next.saturating_sub(age));
 }
 
 /// Take the soonest moment a painted age changes, clearing it for the next frame. The board

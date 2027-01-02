@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseCapture } from "../src/scripts/capture.js";
+import { parseCapture, formatRowDue } from "../src/scripts/capture.js";
 
 test("demo capture keeps a dotted thread name", () => {
   assert.equal(parseCapture("Ship it !t V0.0.6", null).thread, "v0.0.6");
@@ -87,4 +87,20 @@ test("demo capture lifts a due day and refuses a bad or missing one", () => {
     parseCapture("Ship !d", null).refuse,
     "!d needs a day like 2026-11-30",
   );
+});
+
+test("demo row due badge formats Mar 15 style, marks overdue, adds cross-year, and omits done", () => {
+  // Local noon on 2026-03-15 regardless of host timezone.
+  const today = new Date(2026, 2, 15, 12, 0, 0).getTime();
+  assert.equal(formatRowDue({ status: "ready", due: "2026-04-05" }, today), "due Apr 5");
+  assert.equal(formatRowDue({ status: "ready", due: "2026-03-15" }, today), "due Mar 15");
+  assert.equal(formatRowDue({ status: "started", due: "2026-03-14" }, today), "overdue Mar 14");
+  assert.equal(formatRowDue({ status: "ready", due: "2027-06-15" }, today), "due Jun 15 2027");
+  assert.equal(formatRowDue({ status: "blocked", due: "2025-12-20" }, today), "overdue Dec 20 2025");
+  assert.equal(formatRowDue({ status: "ready", due: "2028-02-29" }, today), "due Feb 29 2028");
+  assert.equal(formatRowDue({ status: "done", due: "2026-03-01" }, today), "");
+  assert.equal(formatRowDue({ status: "ready", archived: true, due: "2026-03-01" }, today), "");
+  assert.equal(formatRowDue({ status: "ready", notice: true, due: "2026-03-01" }, today), "");
+  assert.equal(formatRowDue({ status: "ready", due: null }, today), "");
+  assert.equal(formatRowDue({ status: "ready", due: "2026-02-30" }, today), "");
 });

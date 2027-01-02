@@ -352,6 +352,23 @@ pub fn row_artifact_label(task: &Task) -> Option<String> {
     (!task.artifacts.is_empty()).then(|| format!("◆{}", task.artifacts.len()))
 }
 
+/// `due Mar 15` or `overdue Mar 15` (adding the year when it differs from today) for a live
+/// board row. Done tasks, archived tasks, notices, and undated tasks paint nothing.
+pub fn row_due_label(task: &Task, now: SystemTime) -> Option<String> {
+    if task.status == HumanStatus::Done || task.archived || task.is_notice() {
+        return None;
+    }
+    let due = task.due.as_deref()?;
+    let (today, secs_to_midnight) = crate::domain::local_day_and_secs_to_midnight(now);
+    let label = crate::domain::format_board_due(due, today)?;
+    // Wake an idle board at local midnight (capped at 1h to catch DST or timezone shifts) so
+    // `due` flips to `overdue` and year suffixes update without input.
+    crate::age::note_change_in(std::time::Duration::from_secs(
+        secs_to_midnight.clamp(1, 3600),
+    ));
+    Some(label)
+}
+
 /// [`step_progress_label`] for a board row; archived tasks and notices say nothing.
 pub fn row_step_label(task: &Task) -> Option<String> {
     if task.archived || task.is_notice() {

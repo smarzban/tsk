@@ -1192,6 +1192,7 @@ name = "tsk-domain"
 version = "0.15.0"
 dependencies = [
  "base64 0.22.1",
+ "libc",
  "serde",
  "serde_json",
  "unicode-width",

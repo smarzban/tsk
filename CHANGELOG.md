@@ -51,6 +51,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - `--fields` on `tsk list` and `tsk watch` picks one key inside an object, such as `block.why` or `review.done` ([short output](https://gettsk.sh/docs/cli/#short-output)).
 - A command in a terminal says once when an installed agent skill is older than your `tsk`, and how to update it ([agent skill](https://gettsk.sh/docs/install/#agent-skill)).
 - A name list completes projects, threads, assignees, machines, branches, and tasks while you type a quick-add token ([name list](https://gettsk.sh/docs/capture/#name-list)).
+- Live board rows show each due day as `due Mar 15` or `overdue Mar 15`, adding the year when different, and omit it on done tasks ([rows](https://gettsk.sh/docs/board/#rows)). Thanks @FalkWoldmann (#400).
 
 ### Changed
 

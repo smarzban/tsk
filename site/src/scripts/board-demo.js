@@ -1,6 +1,6 @@
 import { TaskSteps } from "./task-steps.js";
 import { wrapText } from "./board-wrap.js";
-import { parseCapture } from "./capture.js";
+import { parseCapture, formatRowDue } from "./capture.js";
 
 (() => {
   const root = document.getElementById("tsk-demo");
@@ -900,6 +900,8 @@ import { parseCapture } from "./capture.js";
     if (!["started", "blocked", "review"].includes(task.status)) return "";
     return `steps ${steps.filter((step) => step.done).length}/${steps.length}`;
   }
+  // `due Mar 15` or `overdue Mar 15` (with year when different from today) on live rows.
+  const rowDueLabel = (task) => formatRowDue(task, clock());
   function rowLabel(task, dims) {
     if (!dims) return "";
     return [
@@ -2547,6 +2549,7 @@ import { parseCapture } from "./capture.js";
     [
       rowWaitLabel(task),
       stepProgress(task),
+      rowDueLabel(task),
       label,
       state.messagesHidden && rowLiveLine(task) ? "✉" : "",
     ]
@@ -2616,10 +2619,11 @@ import { parseCapture } from "./capture.js";
       ? []
       : wrapText((task.notes || "").trim() || "no notes yet", columns - 7);
     // The footer: `@assignee` (unless the filter, `@name` View, or an assignee sub-header
-    // already says it), the base, then the row's own `#thread · project` label.
+    // already says it), the base, the due day, then the row's own `#thread · project` label.
     const label = [
       task.assignee && showAssignee ? `@${task.assignee}` : "",
       task.base ? `⎇ ${task.base}` : "",
+      rowDueLabel(task),
       rowLabelText || "",
     ]
       .filter(Boolean)
