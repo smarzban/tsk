@@ -283,7 +283,10 @@ fn a_batch_in_one_repository_asks_its_setup_once() {
     assert_eq!(count(&calls, "worktree add"), 3, "{calls:#?}");
     assert_eq!(count(&calls, "rev-parse --show-toplevel"), 1, "{calls:#?}");
     assert_eq!(
-        count(&calls, "config --local --null --get-regexp ^remote"),
+        count(
+            &calls,
+            "config --local --includes --null --get-regexp ^remote"
+        ),
         1,
         "{calls:#?}"
     );
@@ -315,7 +318,7 @@ fn a_failing_remote_probe_in_a_batch_caches_commit_only_for_the_whole_batch() {
     let existing = fs::read_to_string(&git_shim).expect("git shim");
     let failing = existing.replacen(
         "exec ",
-        "case \"$*\" in *\"config --local --null --get-regexp\"*) echo 'simulated git failure' >&2; exit 128 ;; esac\nexec ",
+        "case \"$*\" in *\"config --local --includes --null --get-regexp\"*) echo 'simulated git failure' >&2; exit 128 ;; esac\nexec ",
         1,
     );
     assert_ne!(failing, existing);
@@ -332,7 +335,10 @@ fn a_failing_remote_probe_in_a_batch_caches_commit_only_for_the_whole_batch() {
     batch_dispatch(&mut state, &ids, &profiles, &mut host);
     let calls = bench.calls();
     assert_eq!(
-        count(&calls, "config --local --null --get-regexp ^remote"),
+        count(
+            &calls,
+            "config --local --includes --null --get-regexp ^remote"
+        ),
         1,
         "failed probe must be cached for the whole batch: {calls:#?}"
     );
@@ -379,7 +385,10 @@ fn a_two_repo_batch_distinguishes_local_path_remote_from_no_remote() {
     batch_dispatch(&mut state, &ids, &profiles, &mut host);
     let calls = bench.calls();
     assert_eq!(
-        count(&calls, "config --local --null --get-regexp ^remote"),
+        count(
+            &calls,
+            "config --local --includes --null --get-regexp ^remote"
+        ),
         2,
         "one probe per repository: {calls:#?}"
     );

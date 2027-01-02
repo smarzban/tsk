@@ -845,7 +845,7 @@ tsk dispatch <task> --show-prompt [--base <branch>] [--state-dir <dir>]
 
 - A task that runs on another machine is dispatched there, once you [approve](#approve) it: [on another machine](/docs/dispatch/#on-another-machine).
 - Dispatch needs Herdr or Rex, a task in a project that is a Git repository, and an assignee with a profile in [`config.toml`](/docs/storage/#configuration).
-- The base is `--base`, else the task's base, else the repository's default branch. Never the branch you run the command in. [Base branch](/docs/dispatch/#base-branch).
+- The base is `--base`, else the task's base, else the project's default branch. [Base branch](/docs/dispatch/#base-branch).
 - A dispatched task refuses with `already-dispatched`. Use `--again` to relaunch on purpose. A task whose agent is launching right now refuses with the same code.
 - After a launch that stopped halfway, dispatch the task again: tsk [picks it up](/docs/dispatch/#interrupted-launches).
 - A status set while the agent launches stays, and a warning says so. `--json` prints that status.

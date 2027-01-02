@@ -146,7 +146,7 @@ fn system_host_falls_back_to_commit_only_when_git_cannot_answer() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// A stalled `git config --local --null --get-regexp` probe hits the bounded 250 ms local
+/// A stalled `git config --local --includes --null --get-regexp` probe hits the bounded 250 ms local
 /// deadline and falls back to commit-only, even in a valid repository that has a remote.
 /// Uses an active (uncleaned) dispatch record so `preview_prompt` runs ONLY the remote probe
 /// under the 250 ms deadline, with zero unrelated git subcommands that could flake under load.
@@ -233,7 +233,7 @@ fn a_timed_out_remote_probe_falls_back_to_commit_only_within_deadline() {
             "only the remote probe should run under the 250ms deadline: {lines:#?}"
         );
         assert!(
-            lines[0].contains("config --local --null --get-regexp"),
+            lines[0].contains("config --local --includes --null --get-regexp"),
             "unexpected git call: {:?}",
             lines[0]
         );
@@ -273,7 +273,7 @@ fn a_timed_out_remote_probe_falls_back_to_commit_only_within_deadline() {
     run_real_git(&["remote", "add", "origin", "https://example.com/a/app.git"]);
 
     let shim = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  *\"config --local --null --get-regexp\"*) sleep 2 ;;\nesac\nexec '{real_git}' \"$@\"\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  *\"config --local --includes --null --get-regexp\"*) sleep 2 ;;\nesac\nexec '{real_git}' \"$@\"\n",
         log.display()
     );
     crate::test_stub::write_stub(&bin.join("git"), shim, 0o755);

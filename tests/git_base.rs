@@ -384,8 +384,121 @@ fn fetch_timeout_is_bounded_and_returns_cached_base() {
 #[test]
 fn no_origin_default_ref_refuses_instead_of_using_head() {
     let r = repo();
-    git(&r.local, &["remote", "remove", "origin"]);
+    // Point origin at an uncreated path inside this fixture so the fetch cannot re-discover
+    // origin/HEAD, then drop origin/HEAD while keeping the remote configured: remote-backed
+    // repos never fall back to HEAD.
+    let missing = r.root.join("missing-origin.git");
+    git(
+        &r.local,
+        &["remote", "set-url", "origin", missing.to_str().unwrap()],
+    );
+    git(
+        &r.local,
+        &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+    );
     assert!(resolve(&r.local, None).is_err());
+
+    // A repository with only a non-origin remote still refuses instead of using HEAD.
+    git(&r.local, &["remote", "rename", "origin", "upstream"]);
+    assert!(resolve(&r.local, None).is_err());
+}
+
+#[test]
+fn remote_less_repo_resolves_checked_out_head_and_ignores_local_origin_dir() {
+    let r = repo();
+    git(&r.local, &["remote", "remove", "origin"]);
+    let _ = std::fs::remove_file(r.local.join(".git").join("FETCH_HEAD"));
+    git(&r.local, &["checkout", "-q", "-b", "trunk"]);
+    // A committed git repository named `origin` inside the working tree must never be fetched
+    // as if it were a configured remote. If `git fetch origin` ran, Git would write FETCH_HEAD.
+    let decoy = r.local.join("origin");
+    std::fs::create_dir_all(&decoy).unwrap();
+    git(&decoy, &["init", "-q", "-b", "decoy"]);
+    git(&decoy, &["config", "user.email", "test@example.com"]);
+    git(&decoy, &["config", "user.name", "test"]);
+    git(&decoy, &["commit", "-q", "--allow-empty", "-m", "decoy"]);
+
+    let resolved = resolve(&r.local, None).unwrap();
+    assert_eq!(resolved.reference, "trunk");
+    assert_eq!(resolved.full_ref, "refs/heads/trunk");
+    assert_eq!(resolved.remote, None);
+    assert_eq!(resolved.warning, None);
+    assert!(
+        !r.local.join(".git").join("FETCH_HEAD").exists(),
+        "local ./origin directory must never be fetched"
+    );
+
+    let model = tsk_tui::ui::BoardModel::from_tasks(Vec::new(), None);
+    await_default_name(&model, &r.local, "trunk");
+
+    // Detached HEAD in a remote-less repository keeps the refusal.
+    git(&r.local, &["checkout", "--detach", "-q", "HEAD"]);
+    assert!(resolve(&r.local, None).is_err());
+}
+
+#[test]
+fn global_origin_config_is_not_fetched_for_remote_less_repo() {
+    const CHILD_ENV: &str = "TSK_GIT_BASE_GLOBAL_ORIGIN_CHILD";
+    if let Some(repo_dir) = std::env::var_os(CHILD_ENV) {
+        stretch_default_deadlines_for_tests();
+        let repo = PathBuf::from(repo_dir);
+        let resolved = resolve(&repo, None).expect("remote-less repo resolves local HEAD");
+        assert_eq!(resolved.reference, "trunk");
+        assert_eq!(resolved.full_ref, "refs/heads/trunk");
+        assert_eq!(resolved.remote, None);
+        assert_eq!(resolved.warning, None);
+        assert!(
+            !repo.join(".git").join("FETCH_HEAD").exists(),
+            "global origin remote must never be fetched for a local-only repository"
+        );
+        return;
+    }
+
+    let r = repo();
+    git(&r.local, &["remote", "remove", "origin"]);
+    let _ = std::fs::remove_file(r.local.join(".git").join("FETCH_HEAD"));
+    git(&r.local, &["checkout", "-q", "-b", "trunk"]);
+
+    // Configure an unrelated reachable `origin` in GIT_CONFIG_GLOBAL with a tracking refspec.
+    let global_origin = r.root.join("global-origin");
+    std::fs::create_dir_all(&global_origin).unwrap();
+    git(&global_origin, &["init", "-q", "-b", "foreign"]);
+    git(
+        &global_origin,
+        &["config", "user.email", "test@example.com"],
+    );
+    git(&global_origin, &["config", "user.name", "test"]);
+    git(
+        &global_origin,
+        &["commit", "-q", "--allow-empty", "-m", "foreign"],
+    );
+    let global_cfg = r.root.join("global.gitconfig");
+    let url = global_origin.to_string_lossy().replace('\\', "/");
+    std::fs::write(
+        &global_cfg,
+        format!(
+            "[remote \"origin\"]\n\turl = {url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n"
+        ),
+    )
+    .unwrap();
+
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "git_base::global_origin_config_is_not_fetched_for_remote_less_repo",
+            "--nocapture",
+        ])
+        .env(CHILD_ENV, &r.local)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", &global_cfg)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]

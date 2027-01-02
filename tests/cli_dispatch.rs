@@ -4465,3 +4465,175 @@ fn show_prompt_handles_no_remote_global_git_config_and_pull_request_mode() {
     assert_eq!(fs::read(state.join("tsk.json")).expect("after"), before);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn show_prompt_without_base_uses_head_only_in_committed_remote_less_repos() {
+    let dir = std::env::temp_dir().join(format!(
+        "tsk-cli-local-head-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let state = dir.join("state");
+    let repo = dir.join("repo");
+    let unborn = dir.join("unborn");
+    let global_origin = dir.join("global-origin");
+    let global_cfg = dir.join("global.gitconfig");
+    fs::create_dir_all(&state).expect("mkdir state");
+    fs::create_dir_all(&repo).expect("mkdir repo");
+    fs::create_dir_all(&unborn).expect("mkdir unborn");
+    fs::create_dir_all(&global_origin).expect("mkdir global-origin");
+    fs::write(&global_cfg, "").expect("empty global gitconfig");
+
+    let git_in = |cwd: &Path, args: &[&str]| {
+        let out = tsk_tui::process::git_command(cwd)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &global_cfg)
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git_in(&global_origin, &["init", "-q", "-b", "foreign"]);
+    git_in(
+        &global_origin,
+        &["config", "user.email", "test@example.com"],
+    );
+    git_in(&global_origin, &["config", "user.name", "test"]);
+    git_in(
+        &global_origin,
+        &["commit", "-q", "--allow-empty", "-m", "foreign"],
+    );
+    // A global `origin` remote with a reachable repo and tracking refspec must never be
+    // fetched for a local-only repository or override its checked-out branch.
+    let global_origin_url = global_origin.to_string_lossy().replace('\\', "/");
+    fs::write(
+        &global_cfg,
+        format!(
+            "[remote \"origin\"]\n\turl = {global_origin_url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n"
+        ),
+    )
+    .expect("global gitconfig");
+
+    git_in(&repo, &["init", "-q", "-b", "trunk"]);
+    git_in(&repo, &["config", "user.email", "test@example.com"]);
+    git_in(&repo, &["config", "user.name", "test"]);
+    git_in(&repo, &["commit", "-q", "--allow-empty", "-m", "initial"]);
+    git_in(&unborn, &["init", "-q", "-b", "main"]);
+
+    fs::write(
+        state.join("config.toml"),
+        "[agent.implementer]\ncommand = [\"runner\"]\n",
+    )
+    .expect("config");
+
+    let repo_str = repo
+        .canonicalize()
+        .expect("canonical")
+        .to_string_lossy()
+        .into_owned();
+    let unborn_str = unborn
+        .canonicalize()
+        .expect("canonical unborn")
+        .to_string_lossy()
+        .into_owned();
+    let store = TaskStore::new(&state);
+    let mut domain = DomainState::new();
+    domain
+        .create_assigned(
+            "Local repo task",
+            None,
+            TaskScope::Project { path: repo_str },
+            ProvenanceOrigin::Manual,
+            None,
+            Some("implementer".into()),
+        )
+        .expect("create T1");
+    domain
+        .create_assigned(
+            "Unborn repo task",
+            None,
+            TaskScope::Project { path: unborn_str },
+            ProvenanceOrigin::Manual,
+            None,
+            Some("implementer".into()),
+        )
+        .expect("create T2");
+    domain.assign_numbers_for_persistence();
+    store.save(&domain).expect("save");
+
+    let run_show = |task: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_tsk"))
+            .env(tsk_tui::git_base::STRETCH_DEADLINES_ENV, "1")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &global_cfg)
+            .args([
+                "dispatch",
+                task,
+                "--show-prompt",
+                "--state-dir",
+                state.to_str().expect("utf-8"),
+            ])
+            .output()
+            .expect("tsk")
+    };
+
+    // 1. Committed remote-less repo: resolves HEAD without --base and omits PR instructions.
+    let ok = run_show("T1");
+    assert!(
+        ok.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let stdout = String::from_utf8(ok.stdout).expect("utf-8");
+    assert!(
+        stdout.contains("on branch tsk/t1-local-repo-task, based on trunk."),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Do not push it or open a pull request"),
+        "{stdout}"
+    );
+    assert!(
+        !repo.join(".git").join("FETCH_HEAD").exists(),
+        "global origin remote must never be fetched for a local-only repository"
+    );
+
+    // 2. Detached HEAD refuses with no-default-base.
+    git_in(&repo, &["checkout", "--detach", "-q", "HEAD"]);
+    let detached = run_show("T1");
+    assert_eq!(detached.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&detached.stderr).starts_with("tsk dispatch: no-default-base:"),
+        "{}",
+        String::from_utf8_lossy(&detached.stderr)
+    );
+
+    // 3. Reattached HEAD with any remote configured refuses with no-default-base.
+    git_in(&repo, &["checkout", "-q", "trunk"]);
+    git_in(
+        &repo,
+        &["remote", "add", "upstream", "https://example.invalid/r.git"],
+    );
+    let with_remote = run_show("T1");
+    assert_eq!(with_remote.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&with_remote.stderr).starts_with("tsk dispatch: no-default-base:"),
+        "{}",
+        String::from_utf8_lossy(&with_remote.stderr)
+    );
+
+    // 4. Unborn HEAD refuses with no-default-base.
+    let empty = run_show("T2");
+    assert_eq!(empty.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&empty.stderr).starts_with("tsk dispatch: no-default-base:"),
+        "{}",
+        String::from_utf8_lossy(&empty.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -214,12 +214,14 @@ fn commit_of(project: &Path, reference: &str, row: Option<&RefRow>) -> Result<St
     }
 }
 
-/// Whether the repository has a local remote with a non-empty address. `git remote` also
-/// lists one that only has other settings, and global Git config does not belong to this repo.
+/// Whether the repository has a local or worktree remote with a non-empty address (including
+/// local `[include]` / `[includeIf]` files). `git remote` also lists one that only has other
+/// settings, and global Git config does not belong to this repo.
 pub(crate) fn has_remote(project: &Path) -> Result<bool, String> {
     let addresses = [
         "config",
         "--local",
+        "--includes",
         "--null",
         "--get-regexp",
         r"^remote\..*\.(url|pushurl)$",
@@ -233,11 +235,73 @@ pub(crate) fn has_remote(project: &Path) -> Result<bool, String> {
                     .split_once('\n')
                     .is_some_and(|(_, value)| !value.trim().is_empty())
             });
-            Ok(has_address)
+            if has_address {
+                return Ok(true);
+            }
+        }
+        Some(1) => {}
+        _ => return Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
+    }
+    // Worktree-specific config (`extensions.worktreeConfig`) is separate from `--local` and
+    // `--worktree` errors on linked worktrees when the extension is off, so inspect the
+    // `worktree` scope via `--show-scope`.
+    let scoped = [
+        "config",
+        "--show-scope",
+        "--includes",
+        "--null",
+        "--get-regexp",
+        r"^remote\..*\.(url|pushurl)$",
+    ];
+    let output = git_process_output(project, &scoped)?;
+    match output.status.code() {
+        Some(0) => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let mut parts = stdout.split('\0');
+            while let (Some(scope), Some(entry)) = (parts.next(), parts.next()) {
+                if scope == "worktree"
+                    && entry
+                        .split_once('\n')
+                        .is_some_and(|(_, value)| !value.trim().is_empty())
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         }
         Some(1) => Ok(false),
         _ => Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
     }
+}
+
+/// Whether `remote` has a non-empty fetch URL in this repository's local or worktree config
+/// (including local `[include]` / `[includeIf]` files, never global or system Git config).
+fn has_local_fetch_url(project: &Path, remote: &str) -> bool {
+    let key = format!("remote.{remote}.url");
+    let Ok(output) = git_process_output(
+        project,
+        &[
+            "config",
+            "--show-scope",
+            "--includes",
+            "--null",
+            "--get-all",
+            &key,
+        ],
+    ) else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut parts = stdout.split('\0');
+    while let (Some(scope), Some(value)) = (parts.next(), parts.next()) {
+        if matches!(scope, "local" | "worktree") && !value.trim().is_empty() {
+            return true;
+        }
+    }
+    false
 }
 
 /// The configured remotes, listed once per resolution and only when a name needs them.
@@ -254,12 +318,7 @@ impl<'a> Remotes<'a> {
         }
     }
 
-    /// As [`remote_for_ref`]. A name without `/` belongs to no remote, so asks Git nothing.
-    fn remote_for(&mut self, reference: &str) -> Option<String> {
-        let short = reference.strip_prefix("refs/remotes/").unwrap_or(reference);
-        if !short.contains('/') {
-            return None;
-        }
+    fn list(&mut self) -> Option<&[String]> {
         let project = self.project;
         self.names
             .get_or_insert_with(|| {
@@ -267,7 +326,16 @@ impl<'a> Remotes<'a> {
                     .ok()
                     .map(|text| text.lines().map(str::to_string).collect())
             })
-            .as_ref()?
+            .as_deref()
+    }
+
+    /// As [`remote_for_ref`]. A name without `/` belongs to no remote, so asks Git nothing.
+    fn remote_for(&mut self, reference: &str) -> Option<String> {
+        let short = reference.strip_prefix("refs/remotes/").unwrap_or(reference);
+        if !short.contains('/') {
+            return None;
+        }
+        self.list()?
             .iter()
             .filter(|remote| short.starts_with(&format!("{remote}/")))
             .min_by_key(|remote| remote.len())
@@ -487,7 +555,7 @@ fn branch_ref(project: &Path, base: &str) -> Result<String, String> {
 
 /// Local metadata only, safe to call from a background footer cache without a fetch.
 pub fn default_branch_name(project: &Path) -> Option<String> {
-    default_row(project)
+    if let Some(name) = default_row(project)
         .map(|row| row.symref)
         .ok_or(())
         .or_else(|()| default_ref(project))
@@ -497,6 +565,38 @@ pub fn default_branch_name(project: &Path) -> Option<String> {
                 .strip_prefix("refs/remotes/origin/")
                 .map(str::to_string)
         })
+    {
+        return Some(name);
+    }
+    local_head_default(project)
+        .and_then(|(reference, _)| reference.strip_prefix("refs/heads/").map(str::to_string))
+}
+
+/// Fallback default branch for a repository with no local Git remotes: the branch `HEAD`
+/// names (`refs/heads/<branch>`), only when it already points at a commit. Detached or unborn
+/// `HEAD`, or any repository with a local remote, returns `None` so callers keep the standard
+/// refusal.
+fn local_head_default(project: &Path) -> Option<(String, String)> {
+    if !matches!(has_remote(project), Ok(false)) {
+        return None;
+    }
+    let output = git_process_output(project, &["symbolic-ref", "--quiet", "HEAD"]).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    // Strip only Git's trailing line ending so branch names ending in Unicode whitespace stay intact.
+    let reference = String::from_utf8(output.stdout)
+        .ok()?
+        .trim_end_matches(['\r', '\n'])
+        .to_string();
+    if !reference.starts_with("refs/heads/") {
+        return None;
+    }
+    let rows = read_refs(project, &[&reference]);
+    let row = rows
+        .into_iter()
+        .find(|row| row.kind == "commit" && !row.object.is_empty())?;
+    Some((reference, row.object))
 }
 
 /// `refs/remotes/origin/HEAD` and the commit its target names, from one read. `None` when
@@ -803,9 +903,27 @@ pub fn fetch_remote_outcome(project: &Path, remote: &str) -> Result<FetchOutcome
 }
 
 /// Default-base resolution: the window counts only when its fetch also refreshed
-/// `<remote>/HEAD`.
+/// `<remote>/HEAD`. Skips `git fetch` when `remote` has no local fetch URL so a remote-less
+/// repository never spawns a fetch, fetches a local `./origin` directory, or fetches an
+/// unrelated global `origin` entry.
 fn fetch_remote_with_head(project: &Path, remote: &str) -> Result<FetchOutcome, String> {
-    gated_fetch_remote(project, remote, FetchNeed::RefsAndHead)
+    if remote.is_empty() || remote.starts_with('-') || remote == "." {
+        return Err("invalid remote".into());
+    }
+    let key = fetch_key(project, remote);
+    gated_fetch_detail(
+        &key,
+        stamp_dir().as_deref(),
+        std::time::SystemTime::now,
+        FetchNeed::RefsAndHead,
+        || {
+            if !has_local_fetch_url(project, remote) {
+                return Err(format!("no remote named {remote}"));
+            }
+            fetch_with_remote_head(project, remote)
+        },
+    )
+    .map(Gated::outcome)
 }
 
 fn gated_fetch_remote(
@@ -1055,7 +1173,6 @@ fn resolve_with(
             }
         }
     } else {
-        selected_remote = Some("origin".into());
         // Refresh origin/HEAD with the branches: an existing local symbolic ref can be stale
         // after the hosting service changes its default. The window is reused only when its
         // fetch refreshed the default too.
@@ -1070,14 +1187,25 @@ fn resolve_with(
         }
         match default_row(project) {
             Some(row) => {
+                selected_remote = Some("origin".into());
                 let commit = commit_of(project, &row.symref, Some(&row))?;
                 (row.symref, commit)
             }
-            None => {
-                let reference = default_ref(project)?;
-                let commit = commit_of(project, &reference, None)?;
-                (reference, commit)
-            }
+            None => match default_ref(project) {
+                Ok(reference) => {
+                    selected_remote = Some("origin".into());
+                    let commit = commit_of(project, &reference, None)?;
+                    (reference, commit)
+                }
+                Err(refusal) => match local_head_default(project) {
+                    Some((reference, commit)) => {
+                        selected_remote = None;
+                        warning = None;
+                        (reference, commit)
+                    }
+                    None => return Err(refusal),
+                },
+            },
         }
     };
     let mut short = reference
@@ -2183,5 +2311,273 @@ mod tests {
             "git version 2.49.1 (Apple Git-155)"
         ));
         assert!(!parse_follows_remote_head("unexpected"));
+    }
+
+    #[test]
+    fn remote_less_repo_resolves_committed_local_head_and_keeps_refusals() {
+        let refusal =
+            "repo has no origin default branch; set origin/HEAD or choose an explicit base";
+
+        // 1. Committed local-only repos with main, master, and a custom branch name resolve
+        //    on both the fetching and cached paths, with no remote and no fetch warning.
+        for branch in ["main", "master", "develop/v2"] {
+            let root = std::env::temp_dir().join(format!(
+                "tsk-local-head-{}-{}",
+                branch.replace('/', "-"),
+                uuid::Uuid::new_v4()
+            ));
+            std::fs::create_dir_all(&root).unwrap();
+            git(&root, &["init", "-q", "-b", branch]);
+            git(&root, &["config", "user.name", "tsk-test"]);
+            git(&root, &["config", "user.email", "tsk@example.test"]);
+            git(&root, &["config", "commit.gpgsign", "false"]);
+            git(
+                &root,
+                &[
+                    "commit",
+                    "--allow-empty",
+                    "--no-gpg-sign",
+                    "-q",
+                    "-m",
+                    "init",
+                ],
+            );
+            let head_commit = git(&root, &["rev-parse", "HEAD"]);
+
+            assert_eq!(default_branch_name(&root).as_deref(), Some(branch));
+            for resolved in [
+                resolve(&root, None).unwrap(),
+                resolve_cached(&root, None).unwrap(),
+            ] {
+                assert_eq!(resolved.reference, branch);
+                assert_eq!(resolved.full_ref, format!("refs/heads/{branch}"));
+                assert_eq!(resolved.commit.as_deref(), Some(head_commit.as_str()));
+                assert_eq!(resolved.remote, None);
+                assert_eq!(resolved.warning, None);
+            }
+
+            // Explicit base still wins over HEAD in a remote-less repo.
+            git(&root, &["branch", "other"]);
+            let explicit = resolve(&root, Some("other")).unwrap();
+            assert_eq!(explicit.reference, "other");
+            assert_eq!(explicit.full_ref, "refs/heads/other");
+            assert_eq!(explicit.remote, None);
+            assert_eq!(explicit.warning, None);
+
+            // Detached HEAD keeps the existing refusal verbatim.
+            git(&root, &["checkout", "--detach", "-q", "HEAD"]);
+            assert_eq!(default_branch_name(&root), None);
+            assert_eq!(resolve(&root, None).unwrap_err(), refusal);
+            assert_eq!(resolve_cached(&root, None).unwrap_err(), refusal);
+
+            // Reattach, then add a non-origin remote: any configured remote disables the
+            // remote-less fallback and restores the standard refusal.
+            git(&root, &["checkout", "-q", branch]);
+            git(
+                &root,
+                &[
+                    "remote",
+                    "add",
+                    "upstream",
+                    "https://example.invalid/repo.git",
+                ],
+            );
+            assert_eq!(default_branch_name(&root), None);
+            assert_eq!(resolve_cached(&root, None).unwrap_err(), refusal);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        // 2. Unborn HEAD (git init with no commits yet) keeps the existing refusal verbatim.
+        let unborn = std::env::temp_dir().join(format!("tsk-unborn-head-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&unborn).unwrap();
+        git(&unborn, &["init", "-q", "-b", "main"]);
+        assert_eq!(default_branch_name(&unborn), None);
+        assert_eq!(resolve(&unborn, None).unwrap_err(), refusal);
+        assert_eq!(resolve_cached(&unborn, None).unwrap_err(), refusal);
+        let _ = std::fs::remove_dir_all(&unborn);
+
+        // 3. A remote defined via local `include.path` in `.git/config` counts as a remote and
+        //    keeps the refusal instead of starting from a feature branch.
+        let included =
+            std::env::temp_dir().join(format!("tsk-included-remote-{}", uuid::Uuid::new_v4()));
+        let inc_repo = included.join("repo");
+        let inc_file = included.join("remotes.gitconfig");
+        std::fs::create_dir_all(&inc_repo).unwrap();
+        std::fs::write(
+            &inc_file,
+            "[remote \"upstream\"]\n\turl = https://example.invalid/repo.git\n",
+        )
+        .unwrap();
+        git(&inc_repo, &["init", "-q", "-b", "feature"]);
+        git(&inc_repo, &["config", "user.name", "tsk-test"]);
+        git(&inc_repo, &["config", "user.email", "tsk@example.test"]);
+        git(&inc_repo, &["config", "commit.gpgsign", "false"]);
+        git(
+            &inc_repo,
+            &[
+                "commit",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-q",
+                "-m",
+                "init",
+            ],
+        );
+        let inc_path = inc_file.to_string_lossy().replace('\\', "/");
+        git(&inc_repo, &["config", "--local", "include.path", &inc_path]);
+        assert_eq!(has_remote(&inc_repo), Ok(true));
+        assert_eq!(default_branch_name(&inc_repo), None);
+        assert_eq!(resolve(&inc_repo, None).unwrap_err(), refusal);
+        assert_eq!(resolve_cached(&inc_repo, None).unwrap_err(), refusal);
+        let _ = std::fs::remove_dir_all(&included);
+
+        // 4. A branch ending in Unicode whitespace (e.g. NBSP) keeps its exact ref and commit
+        //    instead of being trimmed onto another branch of the shorter name.
+        let nbsp_root =
+            std::env::temp_dir().join(format!("tsk-nbsp-head-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&nbsp_root).unwrap();
+        git(&nbsp_root, &["init", "-q", "-b", "main"]);
+        git(&nbsp_root, &["config", "user.name", "tsk-test"]);
+        git(&nbsp_root, &["config", "user.email", "tsk@example.test"]);
+        git(&nbsp_root, &["config", "commit.gpgsign", "false"]);
+        git(
+            &nbsp_root,
+            &[
+                "commit",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-q",
+                "-m",
+                "main commit",
+            ],
+        );
+        let nbsp_branch = "main\u{00a0}";
+        git(&nbsp_root, &["checkout", "-q", "-b", nbsp_branch]);
+        git(
+            &nbsp_root,
+            &[
+                "commit",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-q",
+                "-m",
+                "nbsp commit",
+            ],
+        );
+        let nbsp_commit = git(&nbsp_root, &["rev-parse", "HEAD"]);
+        assert_eq!(
+            default_branch_name(&nbsp_root).as_deref(),
+            Some(nbsp_branch)
+        );
+        let resolved = resolve(&nbsp_root, None).unwrap();
+        assert_eq!(resolved.reference, nbsp_branch);
+        assert_eq!(resolved.full_ref, format!("refs/heads/{nbsp_branch}"));
+        assert_eq!(resolved.commit.as_deref(), Some(nbsp_commit.as_str()));
+        let _ = std::fs::remove_dir_all(&nbsp_root);
+
+        // 5. Worktree-scoped remote config (`extensions.worktreeConfig` + `git config --worktree`):
+        //    (a) a worktree-only `origin` URL is fetched and refreshes `origin/HEAD`, and
+        //    (b) a worktree-only non-origin remote disables the remote-less fallback.
+        let wt_root =
+            std::env::temp_dir().join(format!("tsk-worktree-remote-{}", uuid::Uuid::new_v4()));
+        let wt_upstream = wt_root.join("upstream");
+        let wt_main = wt_root.join("main");
+        let wt_linked = wt_root.join("linked");
+        std::fs::create_dir_all(&wt_upstream).unwrap();
+        git(&wt_upstream, &["init", "-q", "-b", "main"]);
+        git(&wt_upstream, &["config", "user.name", "tsk-test"]);
+        git(&wt_upstream, &["config", "user.email", "tsk@example.test"]);
+        git(&wt_upstream, &["config", "commit.gpgsign", "false"]);
+        git(
+            &wt_upstream,
+            &[
+                "commit",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-q",
+                "-m",
+                "initial",
+            ],
+        );
+        git(
+            &wt_root,
+            &[
+                "clone",
+                "-q",
+                wt_upstream.to_str().unwrap(),
+                wt_main.to_str().unwrap(),
+            ],
+        );
+        git(&wt_main, &["config", "extensions.worktreeConfig", "true"]);
+        git(
+            &wt_main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feature",
+                wt_linked.to_str().unwrap(),
+            ],
+        );
+        // Move `origin.url` from shared local config into `config.worktree` only.
+        git(
+            &wt_main,
+            &["config", "--local", "--unset", "remote.origin.url"],
+        );
+        let wt_upstream_url = wt_upstream.to_string_lossy().replace('\\', "/");
+        git(
+            &wt_linked,
+            &[
+                "config",
+                "--worktree",
+                "remote.origin.url",
+                &wt_upstream_url,
+            ],
+        );
+        // Advance upstream so only a live fetch sees the new commit.
+        git(
+            &wt_upstream,
+            &[
+                "commit",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-q",
+                "-m",
+                "advanced",
+            ],
+        );
+        let advanced_commit = git(&wt_upstream, &["rev-parse", "HEAD"]);
+        let wt_resolved = resolve(&wt_linked, None).unwrap();
+        assert_eq!(wt_resolved.reference, "origin/main");
+        assert_eq!(
+            wt_resolved.commit.as_deref(),
+            Some(advanced_commit.as_str()),
+            "worktree-only origin URL must be fetched"
+        );
+        assert_eq!(wt_resolved.warning, None);
+
+        // Worktree-only non-origin remote still counts as a remote and keeps the refusal.
+        git(
+            &wt_linked,
+            &["config", "--worktree", "--unset", "remote.origin.url"],
+        );
+        git(
+            &wt_linked,
+            &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+        );
+        git(
+            &wt_linked,
+            &[
+                "config",
+                "--worktree",
+                "remote.upstream.url",
+                "https://example.invalid/repo.git",
+            ],
+        );
+        assert_eq!(has_remote(&wt_linked), Ok(true));
+        assert_eq!(default_branch_name(&wt_linked), None);
+        assert_eq!(resolve(&wt_linked, None).unwrap_err(), refusal);
+        let _ = std::fs::remove_dir_all(&wt_root);
     }
 }

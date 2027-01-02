@@ -270,7 +270,8 @@ this file names things.
   status changes and is marked cleaned after cleanup; a stale record renders as-is.
 - **dispatched**: carrying a dispatch record. Independent of human status.
 - **base**: the branch a dispatch starts from: the task's explicit base, otherwise the
-  repository's remote default (`origin/HEAD`).
+  repository's remote default (`origin/HEAD`), or the checked-out branch (`HEAD`) in a
+  repository with no Git remotes.
 - **cleanup**: removing a dispatch's worktree, Herdr workspace or Rex tab, and merged branch, offered
   when the task is completed. It never removes uncommitted work or a branch it cannot
   confirm is merged, by Git ancestry or, through `gh`, a pull request merged at exactly the
