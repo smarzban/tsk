@@ -468,8 +468,15 @@ mod tests {
             .find(|guide| guide.catalog_id == "guide.environments")
             .expect("dedicated multi-env guide");
         assert_eq!(guide.status, HumanStatus::Ready);
+        let has_serve_start = guide.notes.split('`').skip(1).step_by(2).any(|cmd| {
+            cmd == "tsk serve"
+                || (cmd.starts_with("tsk serve ")
+                    && !cmd.starts_with("tsk serve pair")
+                    && !cmd.starts_with("tsk serve devices")
+                    && !cmd.starts_with("tsk serve revoke"))
+        });
+        assert!(has_serve_start, "missing server startup command");
         for phrase in [
-            "tsk serve ",
             "tsk serve pair ",
             "tsk join ",
             "tsk sync",
