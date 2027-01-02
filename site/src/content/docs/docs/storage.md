@@ -487,7 +487,7 @@ tsk trash restore T12
 
 ## Starter tasks
 
-The first full board open puts four starter tasks on your desk, painted `N1`…. They arrive once per state directory: mark one done, archive it, or delete it, and it never returns.
+The first full board open puts five starter tasks on your desk, painted `N1`…. They arrive once per state directory: mark one done, archive it, or delete it, and it never returns.
 
 After an upgrade with unseen release notes, the first board open adds one `What's new in tsk` task to your desk in review under **NEEDS YOU**. Missed releases stack in that one task, newest first, with a changelog link. A new install shows none. Clear it like a starter task.
 

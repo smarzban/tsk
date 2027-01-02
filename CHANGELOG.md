@@ -18,81 +18,49 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 
 ### Added
 
-- One board for all your machines: pair each one with the machine that has the board, and `tsk` there works on it ([environments](https://gettsk.sh/docs/environments/)).
-- In a worktree, wherever it is, `tsk` works on the project of the main checkout.
-- `tsk project link` says which project a directory is, and `tsk project add` makes a project of it.
-- Choose where a task runs with `e`, `!e devbox`, the task page's **runs on**, or `--env` and `--clear-env`.
-- With other machines on the board, rows show where each task runs and which machine is offline.
-- The `environments` filter looks at the board for one machine: the desk and the projects checked out there.
-- `--env` on `tsk list` and `tsk watch` picks the tasks of one machine, and `--json` rows carry `env` ([list](https://gettsk.sh/docs/cli/#list)).
-- `tsk serve --tailscale-serve` offers this machine's board on your tailnet, to paired devices only. It leaves other routes alone and stops when Tailscale Funnel is on.
-- `tsk serve pair` shows a one-time code for a new device and its role, and `tsk join` uses it there, over https or `--ssh`.
-- `tsk serve devices` lists the paired devices, and `tsk serve revoke` ends one at once ([serve](https://gettsk.sh/docs/cli/#serve)).
-- A paired device that is not read-only is a machine of the board: `--env` and `e` name it.
-- A paired machine keeps working while its Home is out of reach: `tsk` shows the last board, takes changes, and sends them once Home is back.
-- `tsk sync` sends what a paired machine changed offline. Changes to different fields come together, and what both sides changed is never written over.
-- `tsk sync resolve`, or `settle sync conflict…` on the board, shows both versions of a conflict and keeps yours or Home's ([conflicts](https://gettsk.sh/docs/environments/#settle-a-conflict)).
-- A task added without Home is called `L-a3f2` until Home numbers it. Every command takes that name, also afterwards.
-- One machine can join several Homes: `tsk join --home work` adds one, and `tsk home` names and lists them ([several Homes](https://gettsk.sh/docs/environments/#several-homes)).
-- Commands follow your repository. In an unknown checkout, [name the Home](https://gettsk.sh/docs/cli/#which-home) with `--home work`, `work:T12`, or `TSK_HOME=work`, even with one named Home.
-- With several Homes, one board window holds the board of each. `shift+H` switches, the header names the Home, and `tsk --home work` shows `work` first ([switch Home](https://gettsk.sh/docs/board/#switch-home)).
-- `all` lists the tasks of every Home together, and each row names its Home. It opens outside of their repositories, or with `tsk --home all` ([all Homes](https://gettsk.sh/docs/board/#all-homes)).
-- `tsk list --all-homes` lists the tasks of every Home, and `tsk sync --all-homes` sends what waits for each.
-- `tsk capture` asks which Home a task is for when the directory does not tell.
-- The agent skills cover several Homes: an agent names one, such as `work:T12`, and asks you when tsk cannot tell which it is.
-- `tsk` tries the addresses of a Home in order, then ssh. All addresses together have three seconds to connect.
-- `tsk runner` runs agents on a paired machine, by that machine's own profiles. It is off until its `config.toml` turns it on ([on another machine](https://gettsk.sh/docs/dispatch/#on-another-machine)).
-- `tsk approve`, or `approve launch` on the board, signs one launch on another machine. Nothing runs there without your signature; changing what the agent launches with ends it.
-- On a paired machine, `tsk approve` shows all that you sign and asks first. `--confirm <digest>` signs only the text you read ([approve](https://gettsk.sh/docs/cli/#approve)).
-- A runner asks at its own terminal before each launch, message, cleanup, and merge, unless you turn that off.
-- `tsk list` and the task page say which tasks need your approval.
-- `pull_request = "off"` in `[dispatch]` or a project's settings: the default prompt asks agents for commits only, with no push or pull request ([setting](https://gettsk.sh/docs/storage/#pull-requests)).
-- `tsk help add` shows the shape of a JSON plan.
-- `--fields` on `tsk list` and `tsk watch` picks one key inside an object, such as `block.why` or `review.done` ([short output](https://gettsk.sh/docs/cli/#short-output)).
-- A command in a terminal says once when an installed agent skill is older than your `tsk`, and how to update it ([agent skill](https://gettsk.sh/docs/install/#agent-skill)).
-- A name list completes projects, threads, assignees, machines, branches, and tasks while you type a quick-add token ([name list](https://gettsk.sh/docs/capture/#name-list)).
+- One board across your machines: serve a Home with `tsk serve --tailscale-serve`, pair devices with `tsk serve pair` and `tsk join` (https or `--ssh`), and revoke anytime ([environments](https://gettsk.sh/docs/environments/)).
+- Paired devices take a role (`read-only`, `worker`, `editor`, or `owner`), and every non-read-only device joins the board as a machine ([roles](https://gettsk.sh/docs/environments/#roles)).
+- Choose where a task runs with `e`, `!e devbox`, the task page, or `--env`; rows show each task's machine and offline state, and the `environments` filter scopes one machine.
+- `--env` on `tsk list` and `tsk watch` filters by machine, and `--json` rows carry `env` ([list](https://gettsk.sh/docs/cli/#list)).
+- Paired machines work offline: new tasks take temporary `L-a3f2` names, `tsk sync` merges independent field edits, and `tsk sync resolve` or `settle sync conflict…` settles conflicts ([conflicts](https://gettsk.sh/docs/environments/#settle-a-conflict)).
+- Join several Homes with `tsk join --home work` and list them with `tsk home list`; commands follow your repository or take `--home work`, `work:T12`, or `TSK_HOME=work` ([several Homes](https://gettsk.sh/docs/environments/#several-homes)).
+- One board holds every Home: `shift+H` switches, `all` (`tsk --home all`) combines them, `tsk list` and `tsk sync` take `--all-homes`, and `tsk capture` asks when ambiguous ([all Homes](https://gettsk.sh/docs/board/#all-homes)).
+- `tsk runner` runs agents on paired machines using their own profiles and asks before each action by default; enable it in that machine's `config.toml` ([on another machine](https://gettsk.sh/docs/dispatch/#on-another-machine)).
+- `tsk approve` (or `approve launch`) signs one remote action; paired machines show the full text (or sign with `--confirm <digest>`), and launch edits end it ([approve](https://gettsk.sh/docs/cli/#approve)).
+- In any Git worktree, `tsk` resolves the main checkout's project; `tsk project link` maps a directory to a project, and `tsk project add` registers one.
 - Live board rows show each due day as `due Mar 15` or `overdue Mar 15`, adding the year when different, and omit it on done tasks ([rows](https://gettsk.sh/docs/board/#rows)). Thanks @FalkWoldmann (#400).
+- A name list completes projects, threads, assignees, machines, branches, and tasks while you type a quick-add `!` token ([name list](https://gettsk.sh/docs/capture/#name-list)).
+- `pull_request = "off"` in `[dispatch]` or a project's settings asks dispatched agents for commits only, with no push or pull request ([setting](https://gettsk.sh/docs/storage/#pull-requests)).
+- `--fields` on `tsk list` and `tsk watch` picks nested keys such as `block.why` or `review.done`, and `tsk help add` shows the JSON plan shape ([short output](https://gettsk.sh/docs/cli/#short-output)).
+- Terminal commands warn once when an installed agent skill is older than `tsk` and print the update command ([agent skill](https://gettsk.sh/docs/install/#agent-skill)).
 
 ### Changed
 
-- JSON plans refuse an item with an unknown field as `invalid-item`, naming the field ([JSON plans](https://gettsk.sh/docs/cli/#json-plans)).
-- Backups leave every comment out of the pushed `config.toml`, where a commented-out key could hide ([what is pushed](https://gettsk.sh/docs/storage/#what-is-pushed)).
-- `--compact` also leaves out launch details, false `answered` and `edited`, and a closed record's dates; `--include dispatch` adds launch details ([compact](https://gettsk.sh/docs/cli/#what-compact-leaves-out)).
-- `tsk list T99` and `tsk watch --once T99` refuse a task that is not on the board with `unknown-task`, exit 1.
-- The default dispatch prompt and the reviewer prompt hold every command the agent needs, with no `tsk guide` call ([prompt](https://gettsk.sh/docs/storage/#prompt-and-placeholders)).
-- In a repository without a Git remote, the default dispatch prompt asks for commits only, not for a push and a pull request ([setting](https://gettsk.sh/docs/storage/#pull-requests)).
 - In a repository with no Git remotes, a dispatch without an explicit base starts from its checked-out branch ([base branch](https://gettsk.sh/docs/dispatch/#base-branch)). Thanks @dittoalex (#403).
-- `tsk guide refine` and `tsk guide dispatch` hold the details of those jobs, and the agent skill keeps their rules ([guide](https://gettsk.sh/docs/cli/#guide)).
-- `tsk update` on a Homebrew copy also names the command that updates the agent skills.
-- An open task page shows changes made elsewhere as they land, in every field you have not changed.
+- In a repository without a Git remote, the default dispatch prompt asks for commits only, not for a push and a pull request ([setting](https://gettsk.sh/docs/storage/#pull-requests)).
+- The default dispatch and reviewer prompts hold every command the agent needs, with no `tsk guide` call ([prompt](https://gettsk.sh/docs/storage/#prompt-and-placeholders)).
+- Agent skills cover several Homes, `tsk guide refine` and `tsk guide dispatch` hold those workflows, and Homebrew `tsk update` names the skill update command ([guide](https://gettsk.sh/docs/cli/#guide)).
+- `--compact` leaves out launch details, false `answered` and `edited`, and closed record dates; `--include dispatch` restores launch details ([compact](https://gettsk.sh/docs/cli/#what-compact-leaves-out)).
+- JSON plans refuse unknown fields as `invalid-item`, and `tsk list T99` or `tsk watch --once T99` refuses missing tasks with `unknown-task` ([JSON plans](https://gettsk.sh/docs/cli/#json-plans)).
+- Backups strip comments from the pushed `config.toml` so commented-out keys never leak ([what is pushed](https://gettsk.sh/docs/storage/#what-is-pushed)).
+- An open task page shows changes made elsewhere as they land in every field you have not changed.
 - `tsk list` and the board's pickers are faster when projects are archived or titled.
 
 ### Fixed
 
-- A double-click on an option of a decision card, such as cleanup or relaunch, runs it.
+- When `tsk.json` is missing beside `tsk.json.1`, `tsk` exits 3 instead of creating an empty board over it ([recover it](https://gettsk.sh/docs/storage/#a-missing-tskjson)).
+- `tsk restore` handles stores over 8 MB, backup histories of any length, and already-fetched versions when offline; backups recover from stale git locks ([restore](https://gettsk.sh/docs/storage/#restore)).
 - Backups, dispatch, and cleanup act on their own repository when `tsk` runs from a git hook, never on the hook's.
-- When `tsk.json` is missing but `tsk.json.1` is there, tsk exits 3 instead of starting an empty board over it ([recover it](https://gettsk.sh/docs/storage/#a-missing-tskjson)).
-- `tsk restore` reads stores larger than 8 MB and backup histories of any length.
-- `tsk restore` offers the versions already fetched when a backup target is out of reach ([restore](https://gettsk.sh/docs/storage/#restore)).
-- Backups recover from a lock file that a stopped git left behind.
-- Cleanup gives a worktree removal ten minutes on macOS and Linux, and says how to finish one that stopped halfway ([cleanup](https://gettsk.sh/docs/dispatch/#what-cleanup-removes)).
-- Cleanup in Herdr checks for uncommitted files again right before it removes the worktree.
-- `tsk status T12 done --clean` still warns about a started agent whose record did not save when the cleanup refuses.
-- Two dispatches of one task at the same time never start two agents: the second refuses while the first launches.
-- After a launch that stopped halfway, the next dispatch continues it instead of making a second worktree or agent ([interrupted launches](https://gettsk.sh/docs/dispatch/#interrupted-launches)).
-- `tsk clean` removes the worktree of a launch that stopped before it was recorded.
-- `tsk dispatch` and released tasks keep a status, archive, or delete made while the agent launches.
-- A task moved to trash stays there when another open board or command saves.
-- `--artifact` on a block or review leaves `ctrl+u` and your last delete alone ([block](https://gettsk.sh/docs/cli/#block)).
-- Other `tsk` commands keep running while a done asks Herdr or Rex about the tasks it starts.
-- The `tsk-coordinator` skill waits on the name builders hand back to, so a project's `review_on` wakes it.
-- Saving a task page keeps what others changed in fields you did not touch, and refuses a field you both changed ([how](https://gettsk.sh/docs/task-page/#when-someone-else-changes-the-task)).
+- Concurrent dispatches never launch two agents, interrupted launches resume or clean up cleanly, and dispatch keeps status, archive, or delete changes made mid-launch ([interrupted launches](https://gettsk.sh/docs/dispatch/#interrupted-launches)).
+- Cleanup gives worktree removal ten minutes on macOS and Linux, rechecks uncommitted files in Herdr, and still warns if a launch record was unsaved ([cleanup](https://gettsk.sh/docs/dispatch/#what-cleanup-removes)).
+- Other `tsk` commands keep running while a `done` asks Herdr or Rex about released tasks.
+- Trashed tasks stay deleted across concurrent saves, and `--artifact` on a block or review leaves `ctrl+u` and your last delete alone ([block](https://gettsk.sh/docs/cli/#block)).
+- Saving a task page merges untouched fields from elsewhere and refuses conflicting edits ([how](https://gettsk.sh/docs/task-page/#when-someone-else-changes-the-task)).
 - The board stays open with your drafts when `tsk.json` cannot be read, and says why ([unreadable store](https://gettsk.sh/docs/board/#when-the-store-cannot-be-read)).
-- The task picker keeps prerequisites that others added to the task while it was open ([task picker](https://gettsk.sh/docs/board/#task-picker)).
-- The project picker's keys act on the highlighted project, also when a project is added or archived elsewhere meanwhile.
-- Dragging over text copies repeated lines, wide letters, and accents as shown, and only the column you drag in on a wide board.
-- Status messages also show while the Due or Thread editor is open.
-- An unknown status word lists the valid ones, and `tsk add` with neither a title nor a plan says a title is required.
+- The task picker keeps prerequisites added elsewhere, and the project picker acts on the highlighted project across concurrent edits ([task picker](https://gettsk.sh/docs/board/#task-picker)).
+- Double-clicking a decision-card option runs it, and dragging copies repeated lines, wide characters, accents, and single columns accurately on wide boards.
+- Status messages appear while the Due or Thread editor is open; unknown statuses list valid ones, and `tsk add` without a title or plan says a title is required.
+- The `tsk-coordinator` skill waits on the name builders hand back to, so a project's `review_on` wakes it.
 
 ## v0.15.0
 

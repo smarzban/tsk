@@ -35,7 +35,7 @@ Preconditions:
 
 - `tsk add` creates tasks in status `open` unless `--status ready` is passed.
 - `tsk list --desk --json` returns summary fields (`steps_total`, `steps_done`) and omits the `steps` array; use `tsk list T1 --json` to read step text and completion state.
-- `tsk list` never returns seeded starter notice tasks (`N1`–`N4`).
+- `tsk list` never returns seeded starter notice tasks (`N1`–`N5`).
 
 ## Source
 
