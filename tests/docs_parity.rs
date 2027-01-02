@@ -1129,8 +1129,31 @@ fn whats_new_about_several_machines_names_real_palette_commands() {
         assert!(offered.contains(label), "{label} is not in {offered:?}");
     }
     assert!(notes.contains("`all` lists their tasks together"));
+    assert!(notes.contains("`!p`") && notes.contains("`!w`"));
     let link = "Changelog: https://github.com/smarzban/tsk/blob/main/CHANGELOG.md";
     assert!(notes.ends_with(link));
+}
+
+/// The multi-env starter task names only real palette commands inline.
+#[test]
+fn multi_env_guide_names_real_palette_commands() {
+    let guide = tsk_tui::guides::CATALOG
+        .iter()
+        .find(|guide| guide.catalog_id == "guide.environments")
+        .expect("guide.environments");
+    // Section headings stand on their own lines; inline **bold** spans name palette commands.
+    let inline_bold: Vec<&str> = guide
+        .notes
+        .lines()
+        .filter(|line| !(line.starts_with("**") && line.ends_with("**")))
+        .flat_map(|line| line.split("**").skip(1).step_by(2))
+        .collect();
+    assert_eq!(inline_bold.len(), 2, "{inline_bold:?}");
+    let offered = [conflict_model(), unapproved_model(false)];
+    let offered: BTreeSet<String> = offered.iter().flat_map(labels).collect();
+    for label in inline_bold {
+        assert!(offered.contains(label), "{label} is not in {offered:?}");
+    }
 }
 
 /// What stands between single backticks in `text`, outside its code blocks.

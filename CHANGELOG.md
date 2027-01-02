@@ -23,10 +23,10 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - Choose where a task runs with `e`, `!e devbox`, the task page, or `--env`; rows show each task's machine and offline state, and the `environments` filter scopes one machine.
 - `--env` on `tsk list` and `tsk watch` filters by machine, and `--json` rows carry `env` ([list](https://gettsk.sh/docs/cli/#list)).
 - Paired machines work offline: new tasks take temporary `L-a3f2` names, `tsk sync` merges independent field edits, and `tsk sync resolve` or `settle sync conflict…` settles conflicts ([conflicts](https://gettsk.sh/docs/environments/#settle-a-conflict)).
-- Join several Homes with `tsk join --home work` and list them with `tsk home`; commands follow your repository or take `--home work`, `work:T12`, or `TSK_HOME=work` ([several Homes](https://gettsk.sh/docs/environments/#several-homes)).
+- Join several Homes with `tsk join --home work` and list them with `tsk home list`; commands follow your repository or take `--home work`, `work:T12`, or `TSK_HOME=work` ([several Homes](https://gettsk.sh/docs/environments/#several-homes)).
 - One board holds every Home: `shift+H` switches, `all` (`tsk --home all`) combines them, `tsk list` and `tsk sync` take `--all-homes`, and `tsk capture` asks when ambiguous ([all Homes](https://gettsk.sh/docs/board/#all-homes)).
 - `tsk runner` runs agents on paired machines using their own profiles and asks before each action by default; enable it in that machine's `config.toml` ([on another machine](https://gettsk.sh/docs/dispatch/#on-another-machine)).
-- `tsk approve` (or `approve launch`) signs a single action on another machine; paired machines show the full text with `--confirm <digest>`, and changing launch fields ends it ([approve](https://gettsk.sh/docs/cli/#approve)).
+- `tsk approve` (or `approve launch`) signs one remote action; paired machines show the full text (or sign with `--confirm <digest>`), and launch edits end it ([approve](https://gettsk.sh/docs/cli/#approve)).
 - In any Git worktree, `tsk` resolves the main checkout's project; `tsk project link` maps a directory to a project, and `tsk project add` registers one.
 - Live board rows show each due day as `due Mar 15` or `overdue Mar 15`, adding the year when different, and omit it on done tasks ([rows](https://gettsk.sh/docs/board/#rows)). Thanks @FalkWoldmann (#400).
 - A name list completes projects, threads, assignees, machines, branches, and tasks while you type a quick-add `!` token ([name list](https://gettsk.sh/docs/capture/#name-list)).

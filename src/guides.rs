@@ -134,7 +134,7 @@ pub const CATALOG: [Guide; 5] = [
                 \n\
                 **Join several Homes**\n\
                 - Add another Home with `tsk join <address> --home work`, and list them with `tsk home list`.\n\
-                - One board holds them all: `shift+H` switches Homes, and `all` lists every Home's tasks together. Target one from the CLI with `work:T12`, `--home work`, `tsk list --all-homes`, or `tsk sync --all-homes`.\n\
+                - One board holds them all: `shift+H` switches Homes, and `all` lists every Home's tasks together. Target one from the CLI with `work:T12` or `--home work`, or cover every Home with `tsk list --all-homes` and `tsk sync --all-homes`.\n\
                 \n\
                 **Run agents on another machine**\n\
                 - Pick where a task runs with `e`, `!e devbox`, or `tsk edit T12 --env devbox`.\n\
@@ -145,8 +145,8 @@ pub const CATALOG: [Guide; 5] = [
         status: HumanStatus::Ready,
         steps: &[
             ("Read https://gettsk.sh/docs/environments/ when you want a second machine", false),
-            ("Pair another machine from your Home, then press e on a task to pick where it runs", false),
-            ("Join a second Home and press shift+H to switch between them", false),
+            ("Pair another machine from this Home, then press e on a task to pick where it runs", false),
+            ("On a paired machine, join a second Home and press shift+H to switch between them", false),
         ],
     },
     Guide {
@@ -469,14 +469,27 @@ mod tests {
             .expect("dedicated multi-env guide");
         assert_eq!(guide.status, HumanStatus::Ready);
         for phrase in [
-            "tsk serve --tailscale-serve",
-            "tsk join <address>",
+            "tsk serve ",
+            "tsk serve pair ",
+            "tsk join ",
             "tsk sync",
+            "tsk home ",
             "shift+H",
-            "tsk runner start",
-            "tsk approve T12",
+            "tsk runner ",
+            "tsk approve ",
             "https://gettsk.sh/docs/environments/",
         ] {
+            assert!(guide.notes.contains(phrase), "missing {phrase}");
+        }
+    }
+
+    #[test]
+    fn the_tasks_guide_covers_inline_completion_and_board_due_badges() {
+        let guide = CATALOG
+            .iter()
+            .find(|guide| guide.catalog_id == "guide.tasks")
+            .expect("tasks guide");
+        for phrase in ["`!p`", "`!w`", "due Mar 15", "overdue Mar 15"] {
             assert!(guide.notes.contains(phrase), "missing {phrase}");
         }
     }

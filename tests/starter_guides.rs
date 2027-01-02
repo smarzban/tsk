@@ -427,11 +427,12 @@ fn an_upgraded_real_board_shows_whats_new_once_with_only_the_unseen_entries() {
     store.save(&DomainState::new()).expect("write store");
     // As that release wrote them, and not as they are called here: another name for one of them
     // would bring a starter task back that was dismissed long ago.
+    // As v0.15 wrote them: upgrading delivers both the new multi-env guide (N1, ready) and
+    // What's new (N2, review), and the board opens with the cursor on What's new under NEEDS YOU.
     let shipped = [
         "guide.welcome",
         "guide.tasks",
         "guide.cli-agents",
-        "guide.environments",
         "guide.wrap-up",
     ];
     let record = delivery::DeliveryDocument {
@@ -441,57 +442,13 @@ fn an_upgraded_real_board_shows_whats_new_once_with_only_the_unseen_entries() {
     delivery::save(&state_dir, &record).expect("write record");
 
     let mut session = pty::Session::spawn(root, &outside, &[], &[], 60, 100);
-    session.output_until("N1");
-    session.read_until_shown(&["NEEDS YOU", "N1", announcements::TITLE]);
+    session.output_until("N2");
+    session.read_until_shown(&["NEEDS YOU", "N2", announcements::TITLE]);
     session.send(b"\r");
     session.read_until_shown(&[&newest.title]);
     session.send(b"\x11");
     assert!(session.wait_exit(Duration::from_secs(30)).success());
 
-    let state = store.load().expect("load");
-    let rows = notices(&state);
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].status, HumanStatus::Review);
-    let notes = rows[0].notes.as_deref().expect("notes");
-    assert!(notes.contains(&newest.title), "{notes}");
-    assert!(!notes.contains(&seen.title), "seen before: {notes}");
-
-    let _lock = env_lock();
-    suppress_background_fetch();
-    let previous = std::env::var_os("TSK_STATE_DIR");
-    let env = StateDirEnv {
-        previous,
-        dir: state_dir,
-    };
-    std::env::set_var("TSK_STATE_DIR", &env.dir);
-    let _ = load_board_model().expect("second open");
-    assert_eq!(notices(&store.load().expect("reload")).len(), 1);
-}
-
-#[test]
-fn upgrading_from_v015_guides_seeds_both_multi_env_guide_and_whats_new_once() {
-    let _lock = env_lock();
-    suppress_background_fetch();
-    let entries = announcements::catalog().expect("bundled catalog");
-    let [.., seen, newest] = entries else {
-        panic!("two bundled entries");
-    };
-    let env = StateDirEnv::set("upgrade-v015");
-    let store = TaskStore::new(&env.dir);
-    store.save(&DomainState::new()).expect("write store");
-    let v015_guides = [
-        "guide.welcome",
-        "guide.tasks",
-        "guide.cli-agents",
-        "guide.wrap-up",
-    ];
-    let record = delivery::DeliveryDocument {
-        guides: v015_guides.map(str::to_string).into(),
-        announcement_watermark: seen.id,
-    };
-    delivery::save(&env.dir, &record).expect("write record");
-
-    let _ = load_board_model().expect("first open");
     let state = store.load().expect("load");
     let rows = notices(&state);
     assert_eq!(rows.len(), 2, "multi-env guide plus What's new");
@@ -509,16 +466,52 @@ fn upgrading_from_v015_guides_seeds_both_multi_env_guide_and_whats_new_once() {
         .find(|task| task.title == announcements::TITLE)
         .expect("What's new");
     assert_eq!(whats_new.status, HumanStatus::Review);
-    assert!(whats_new
-        .notes
-        .as_deref()
-        .is_some_and(|notes| notes.contains(&newest.title)));
-    let record = delivery::load(&env.dir);
-    assert_eq!(record.guides, catalog_ids());
-    assert_eq!(record.announcement_watermark, newest.id);
+    let notes = whats_new.notes.as_deref().expect("notes");
+    assert!(notes.contains(&newest.title), "{notes}");
+    assert!(!notes.contains(&seen.title), "seen before: {notes}");
 
+    let _lock = env_lock();
+    suppress_background_fetch();
+    let previous = std::env::var_os("TSK_STATE_DIR");
+    let env = StateDirEnv {
+        previous,
+        dir: state_dir,
+    };
+    std::env::set_var("TSK_STATE_DIR", &env.dir);
     let _ = load_board_model().expect("second open");
     assert_eq!(notices(&store.load().expect("reload")).len(), 2);
+}
+
+#[test]
+fn an_upgrade_with_every_guide_already_delivered_seeds_only_whats_new_once() {
+    let _lock = env_lock();
+    suppress_background_fetch();
+    let entries = announcements::catalog().expect("bundled catalog");
+    let [.., seen, newest] = entries else {
+        panic!("two bundled entries");
+    };
+    let env = StateDirEnv::set("upgrade-whats-new-only");
+    let store = TaskStore::new(&env.dir);
+    store.save(&DomainState::new()).expect("write store");
+    let record = delivery::DeliveryDocument {
+        guides: catalog_ids(),
+        announcement_watermark: seen.id,
+    };
+    delivery::save(&env.dir, &record).expect("write record");
+
+    let _ = load_board_model().expect("first open");
+    let state = store.load().expect("load");
+    let rows = notices(&state);
+    assert_eq!(rows.len(), 1, "What's new only");
+    assert_eq!(rows[0].title, announcements::TITLE);
+    assert_eq!(rows[0].status, HumanStatus::Review);
+    let notes = rows[0].notes.as_deref().expect("notes");
+    assert!(notes.contains(&newest.title), "{notes}");
+    assert!(!notes.contains(&seen.title), "seen before: {notes}");
+    assert_eq!(delivery::load(&env.dir).announcement_watermark, newest.id);
+
+    let _ = load_board_model().expect("second open");
+    assert_eq!(notices(&store.load().expect("reload")).len(), 1);
 }
 
 /// Launched from `work/alpha` while the store knows the same repository as the
