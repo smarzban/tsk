@@ -272,6 +272,8 @@ A row that waits leads its label with why:
 
 A started, blocked, or review task with [steps](/docs/steps/) shows how many are done next in its label: `waiting on @pi · steps 2/5 · #auth`. Tasks without steps, and tasks in other statuses, show no count.
 
+A live task with a due day shows `due Mar 15` next in its label, or `overdue Mar 15` once that local calendar day has passed. When the due year differs from the current year, the label adds the year, such as `due Mar 15 2027`. Done tasks show no due day on the board.
+
 A task with [artifacts](/docs/task-page/#artifacts) shows how many before its thread and project: `◆2 · #auth`.
 
 A row addressed to you carries a dim **live line** under it, starting `└─`, with the asker's own words:
@@ -290,7 +292,7 @@ The palette names this toggle **hide agent messages**, or **show agent messages*
 
 ### Peek
 
-Below 110 columns, a click or `→` opens a **peek** under the row. A wider pane opens the details beside the board instead ([Wide layout](#wide-layout)). The peek shows up to five wrapped note lines, then a footer: `@assignee · ⎇ <base> · #thread · project`, without what is unset or already said.
+Below 110 columns, a click or `→` opens a **peek** under the row. A wider pane opens the details beside the board instead ([Wide layout](#wide-layout)). The peek shows up to five wrapped note lines, then a footer: `@assignee · ⎇ <base> · due Mar 15 · ◆2 · #thread · project`, without what is unset or already said.
 
 A blocked task's peek shows the block instead of notes: who it waits on, the why, and the options or needs. A review's peek shows what was done and each check (`○` open, `✓` passed, `✗` failed).
 

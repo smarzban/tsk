@@ -55,8 +55,8 @@ pub(crate) use self::primitives::{
 pub(crate) use self::row::FrameLinks;
 pub use self::row::{
     after_peek_lines, assignee_handle, before_numbers, live_line, paint_labelled_task_row_lines,
-    paint_task_row_lines, prerequisites, row_live_line, row_step_label, row_wait_label,
-    status_line, step_progress_label, TaskRowLine, TaskRowPaint,
+    paint_task_row_lines, prerequisites, row_due_label, row_live_line, row_step_label,
+    row_wait_label, status_line, step_progress_label, TaskRowLine, TaskRowPaint,
 };
 pub use self::task_page::{
     page_content_layout, task_column_layout, task_column_layout_with_meta,

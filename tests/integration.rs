@@ -22,6 +22,7 @@ mod board_artifacts;
 mod board_backup_process;
 mod board_blocks;
 mod board_cleanup_card;
+mod board_due;
 mod board_env_target;
 mod board_envs;
 mod board_paper_trail;

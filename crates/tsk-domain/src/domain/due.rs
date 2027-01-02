@@ -4,7 +4,7 @@
 //! (`2026-08-08`). Only a date that exists is stored, so the text orders the same way the
 //! days do.
 
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use uuid::Uuid;
 
@@ -55,6 +55,204 @@ pub fn parse_due(text: &str) -> Result<String, DueError> {
         return Err(DueError::NoSuchDay);
     }
     Ok(format!("{year:04}-{month:02}-{day:02}"))
+}
+
+/// A Gregorian calendar day `(year, month, day)` with `year` in `1..=9999`, `month` in
+/// `1..=12`, and `day` in `1..=31`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CalendarDay {
+    pub year: u32,
+    pub month: u32,
+    pub day: u32,
+}
+
+const MONTH_NAMES: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+impl CalendarDay {
+    /// Parse a validated `YYYY-MM-DD` (or `YYYY-M-D`) due date into a calendar day.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.split('-');
+        let (Some(year), Some(month), Some(day), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return None;
+        };
+        let digits = |part: &str, widths: std::ops::RangeInclusive<usize>| -> Option<u32> {
+            (widths.contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_digit()))
+                .then(|| part.parse().expect("these bytes are ASCII digits"))
+        };
+        let (year, month, day) = (
+            digits(year, 4..=4)?,
+            digits(month, 1..=2)?,
+            digits(day, 1..=2)?,
+        );
+        if year == 0 || !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) {
+            return None;
+        }
+        Some(Self { year, month, day })
+    }
+
+    /// Local calendar day at `now`, using the system's local timezone rules (UTC fallback if
+    /// the OS cannot represent `now`).
+    pub fn local_from_system_time(now: SystemTime) -> Self {
+        local_day_and_secs_to_midnight(now).0
+    }
+
+    /// UTC calendar day for signed seconds since `UNIX_EPOCH`.
+    pub fn utc_from_unix_secs(secs: i64) -> Self {
+        utc_parts_from_unix_secs(secs).0
+    }
+}
+
+/// Convert `now` into `(local_calendar_day, seconds_until_next_local_midnight)`.
+///
+/// The second value is bounded to `1..=86_400` and lets an idle board wake up when the day
+/// turns over so `due` flips to `overdue` without user input.
+pub fn local_day_and_secs_to_midnight(now: SystemTime) -> (CalendarDay, u64) {
+    let secs = match now.duration_since(UNIX_EPOCH) {
+        Ok(d) => i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
+        Err(err) => {
+            let d = err.duration();
+            let whole = i64::try_from(d.as_secs()).unwrap_or(i64::MAX);
+            if d.subsec_nanos() > 0 {
+                -whole.saturating_add(1)
+            } else {
+                -whole
+            }
+        }
+    };
+    local_day_from_unix_secs(secs)
+}
+
+fn secs_to_midnight(hour: u32, minute: u32, second: u32) -> u64 {
+    let elapsed = u64::from(hour) * 3600 + u64::from(minute) * 60 + u64::from(second);
+    86_400u64.saturating_sub(elapsed).clamp(1, 86_400)
+}
+
+/// Howard Hinnant's proleptic Gregorian civil-from-days conversion plus time-of-day in UTC.
+fn utc_parts_from_unix_secs(secs: i64) -> (CalendarDay, u32, u32, u32) {
+    let days = secs.div_euclid(86_400);
+    let tod = secs.rem_euclid(86_400) as u32;
+    let hour = tod / 3600;
+    let minute = (tod % 3600) / 60;
+    let second = tod % 60;
+
+    let z = days.saturating_add(719_468);
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let year = (y + i64::from(month <= 2)).clamp(1, 9999) as u32;
+    (CalendarDay { year, month, day }, hour, minute, second)
+}
+
+#[cfg(unix)]
+fn local_day_from_unix_secs(secs: i64) -> (CalendarDay, u64) {
+    let raw = secs as libc::time_t;
+    if i128::from(raw) == i128::from(secs) {
+        // SAFETY: `libc::tm` is a C struct that accepts zero-initialization before `localtime_r`.
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        // SAFETY: `raw` and `tm` are valid stack allocations for `localtime_r`.
+        let ptr = unsafe { libc::localtime_r(&raw, &mut tm) };
+        if !ptr.is_null() {
+            if let (Ok(year), Ok(month), Ok(day), Ok(hour), Ok(minute), Ok(second)) = (
+                u32::try_from(i64::from(tm.tm_year) + 1900),
+                u32::try_from(tm.tm_mon + 1),
+                u32::try_from(tm.tm_mday),
+                u32::try_from(tm.tm_hour),
+                u32::try_from(tm.tm_min),
+                u32::try_from(tm.tm_sec.min(59)),
+            ) {
+                if (1..=9999).contains(&year)
+                    && (1..=12).contains(&month)
+                    && (1..=31).contains(&day)
+                {
+                    return (
+                        CalendarDay { year, month, day },
+                        secs_to_midnight(hour, minute, second),
+                    );
+                }
+            }
+        }
+    }
+    let (day, hour, minute, second) = utc_parts_from_unix_secs(secs);
+    (day, secs_to_midnight(hour, minute, second))
+}
+
+#[cfg(windows)]
+fn local_day_from_unix_secs(secs: i64) -> (CalendarDay, u64) {
+    let (utc_day, hour, minute, second) = utc_parts_from_unix_secs(secs);
+    if let (Ok(year), Ok(month), Ok(day)) = (
+        u16::try_from(utc_day.year),
+        u16::try_from(utc_day.month),
+        u16::try_from(utc_day.day),
+    ) {
+        let utc = windows_sys::Win32::Foundation::SYSTEMTIME {
+            wYear: year,
+            wMonth: month,
+            wDayOfWeek: 0,
+            wDay: day,
+            wHour: hour as u16,
+            wMinute: minute as u16,
+            wSecond: second as u16,
+            wMilliseconds: 0,
+        };
+        // SAFETY: `SYSTEMTIME` is a plain C value struct.
+        let mut local: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { std::mem::zeroed() };
+        // SAFETY: null timezone info asks Windows for the current local timezone rules.
+        let ok = unsafe {
+            windows_sys::Win32::System::Time::SystemTimeToTzSpecificLocalTime(
+                std::ptr::null(),
+                &utc,
+                &mut local,
+            )
+        };
+        if ok != 0 {
+            let (year, month, day) = (
+                u32::from(local.wYear),
+                u32::from(local.wMonth),
+                u32::from(local.wDay),
+            );
+            if (1..=9999).contains(&year) && (1..=12).contains(&month) && (1..=31).contains(&day) {
+                return (
+                    CalendarDay { year, month, day },
+                    secs_to_midnight(
+                        u32::from(local.wHour),
+                        u32::from(local.wMinute),
+                        u32::from(local.wSecond).min(59),
+                    ),
+                );
+            }
+        }
+    }
+    (utc_day, secs_to_midnight(hour, minute, second))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn local_day_from_unix_secs(secs: i64) -> (CalendarDay, u64) {
+    let (day, hour, minute, second) = utc_parts_from_unix_secs(secs);
+    (day, secs_to_midnight(hour, minute, second))
+}
+
+/// Format a stored due date (`YYYY-MM-DD`) for a live board row against `today`.
+///
+/// Same year: `due Mar 15` (today or future) or `overdue Mar 15` (strictly before `today`).
+/// Different year: appends the 4-digit year (`due Jun 15 2027`, `overdue Dec 20 2025`).
+pub fn format_board_due(due: &str, today: CalendarDay) -> Option<String> {
+    let day = CalendarDay::parse(due)?;
+    let month = MONTH_NAMES[(day.month - 1) as usize];
+    let prefix = if day < today { "overdue" } else { "due" };
+    if day.year == today.year {
+        Some(format!("{prefix} {month} {}", day.day))
+    } else {
+        Some(format!("{prefix} {month} {} {:04}", day.day, day.year))
+    }
 }
 
 /// A due day as stored: `None` stays `None`, and a day is checked and padded.
@@ -161,5 +359,98 @@ mod tests {
             Err(DomainError::InvalidDue(DueError::NoSuchDay))
         ));
         assert_eq!(state.get(id).expect("task").title, "Renamed");
+    }
+
+    #[test]
+    fn board_due_formats_compact_month_day_with_year_only_when_different_and_marks_past_overdue() {
+        let today = CalendarDay {
+            year: 2026,
+            month: 3,
+            day: 15,
+        };
+        // Same year: future, today (still `due`, not `overdue`), single-digit day, and overdue.
+        assert_eq!(
+            format_board_due("2026-03-20", today).as_deref(),
+            Some("due Mar 20")
+        );
+        assert_eq!(
+            format_board_due("2026-03-15", today).as_deref(),
+            Some("due Mar 15")
+        );
+        assert_eq!(
+            format_board_due("2026-04-05", today).as_deref(),
+            Some("due Apr 5")
+        );
+        assert_eq!(
+            format_board_due("2026-03-14", today).as_deref(),
+            Some("overdue Mar 14")
+        );
+        assert_eq!(
+            format_board_due("2026-01-01", today).as_deref(),
+            Some("overdue Jan 1")
+        );
+        // Different year: appends 4-digit year for both future and overdue.
+        assert_eq!(
+            format_board_due("2027-06-15", today).as_deref(),
+            Some("due Jun 15 2027")
+        );
+        assert_eq!(
+            format_board_due("2025-12-20", today).as_deref(),
+            Some("overdue Dec 20 2025")
+        );
+        // Leap day and invalid dates.
+        assert_eq!(
+            format_board_due("2028-02-29", today).as_deref(),
+            Some("due Feb 29 2028")
+        );
+        assert_eq!(format_board_due("2026-02-29", today), None);
+        assert_eq!(format_board_due("not-a-date", today), None);
+    }
+
+    #[test]
+    fn utc_calendar_conversion_handles_epoch_leap_days_and_year_boundaries() {
+        assert_eq!(
+            CalendarDay::utc_from_unix_secs(0),
+            CalendarDay {
+                year: 1970,
+                month: 1,
+                day: 1,
+            }
+        );
+        // 2024-02-29 12:00:00 UTC
+        assert_eq!(
+            CalendarDay::utc_from_unix_secs(1_709_208_000),
+            CalendarDay {
+                year: 2024,
+                month: 2,
+                day: 29,
+            }
+        );
+        // 2026-12-31 23:59:59 UTC -> 2027-01-01 00:00:00 UTC
+        assert_eq!(
+            CalendarDay::utc_from_unix_secs(1_798_761_599),
+            CalendarDay {
+                year: 2026,
+                month: 12,
+                day: 31,
+            }
+        );
+        assert_eq!(
+            CalendarDay::utc_from_unix_secs(1_798_761_600),
+            CalendarDay {
+                year: 2027,
+                month: 1,
+                day: 1,
+            }
+        );
+        // Pre-epoch: 1969-12-31 23:59:59 UTC
+        assert_eq!(
+            CalendarDay::utc_from_unix_secs(-1),
+            CalendarDay {
+                year: 1969,
+                month: 12,
+                day: 31,
+            }
+        );
     }
 }

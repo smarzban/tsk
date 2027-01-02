@@ -633,18 +633,13 @@ pub(super) fn row_label(
             .to_string(),
         TaskScope::Global => "desk".to_string(),
     });
-    fit_row_meta(None, None, thread, project)
+    fit_row_meta([thread, project])
 }
 
-/// Keep the genuine project/thread attribution intact. Relative ages belong to task-page
+/// Join non-empty row metadata segments with ` · `. Relative ages belong to task-page
 /// information, not task rows, so metadata has no fixed age reserve or artificial cap.
-pub(super) fn fit_row_meta(
-    assignee: Option<String>,
-    base: Option<String>,
-    thread: Option<String>,
-    project: Option<String>,
-) -> String {
-    [assignee, base, thread, project]
+pub(super) fn fit_row_meta(parts: impl IntoIterator<Item = Option<String>>) -> String {
+    parts
         .into_iter()
         .flatten()
         .filter(|value| !value.is_empty())
