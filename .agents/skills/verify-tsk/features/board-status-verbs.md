@@ -24,7 +24,7 @@ Preconditions:
 - The run store is empty (`control-tsk reset --run <run-id>`).
 
 - **Seed a ready task.** Run `.agents/skills/verify-tsk/scripts/control-tsk cli --run <run-id> --name verbs-seed -- add -t "Verify board verbs" --status ready --desk --json`. Exit code is `0` and stdout holds `"number":1`.
-- **Start the board and confirm paint.** Run `.agents/skills/verify-tsk/scripts/control-tsk board start --run <run-id>`, then `.agents/skills/verify-tsk/scripts/control-tsk board wait --run <run-id> "Verify board verbs"`. Dump with `.agents/skills/verify-tsk/scripts/control-tsk board dump --run <run-id> --name verbs-initial`. `Verify board verbs` appears under `ON DECK`, while `▸` starts on the Welcome notice (`N1`).
+- **Start the board and confirm paint.** Run `.agents/skills/verify-tsk/scripts/control-tsk board start --run <run-id>`, then `.agents/skills/verify-tsk/scripts/control-tsk board wait --run <run-id> "Verify board verbs"`. Dump with `.agents/skills/verify-tsk/scripts/control-tsk board dump --run <run-id> --name verbs-initial`. `Verify board verbs` appears under `ON DECK`, while `▸` starts on the `What's new in tsk` notice (`N6`).
 - **Select the seeded row.** Send `.agents/skills/verify-tsk/scripts/control-tsk board keys --run <run-id> j` and dump until `▸` sits on the `Verify board verbs` line. Save `.agents/skills/verify-tsk/scripts/control-tsk board dump --run <run-id> --name verbs-selected`.
 - **Start the task.** Run `.agents/skills/verify-tsk/scripts/control-tsk board keys --run <run-id> ctrl-s`. Dump with `--name verbs-started` and verify `Verify board verbs` now sits under `IN MOTION` with `●`. Confirm via `.agents/skills/verify-tsk/scripts/control-tsk cli --run <run-id> --name verbs-started-json -- list T1 --json`: `"status":"started"`.
 - **Mark done and open the done drawer.** Run `.agents/skills/verify-tsk/scripts/control-tsk board keys --run <run-id> ctrl-d`, then `.agents/skills/verify-tsk/scripts/control-tsk board wait --run <run-id> --absent "Verify board verbs"`. Confirm via `.agents/skills/verify-tsk/scripts/control-tsk cli --run <run-id> --name verbs-done-json -- list T1 --json`: `"status":"done"`. Press bare `d` (`.agents/skills/verify-tsk/scripts/control-tsk board keys --run <run-id> d`), wait for `DONE`, and scroll down with `j` until `Verify board verbs` is visible under `DONE`. Dump with `--name verbs-done-drawer`.
@@ -34,7 +34,7 @@ Preconditions:
 
 ## Gotchas
 
-- First full board open seeds four starter notices (`N1`–`N4`), and when the store already has a CLI-seeded task it also seeds `N5 What's new in tsk`. Because a notice already sits under `IN MOTION`, waiting for `"IN MOTION"` alone does not prove `ctrl+s`; always check `▸` and verify via `list T1 --json`.
+- First full board open seeds five starter notices (`N1`–`N5`), and when the store already has a CLI-seeded task it also seeds `N6 What's new in tsk`. Because a notice already sits under `IN MOTION`, waiting for `"IN MOTION"` alone does not prove `ctrl+s`; always check `▸` and verify via `list T1 --json`.
 - At 80×24 with starter notices present, the `DONE` drawer row opens below the bottom line; scroll down with `j` to bring the done row into view.
 - Bare `d` toggles the done drawer; mutating done is `ctrl+d`.
 - Tasks added without `--status ready` start in `open` (under `inbox`); seeding with `--status ready` puts the task directly under `ON DECK`.

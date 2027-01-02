@@ -150,7 +150,7 @@ fn full_board_open_seeds_the_guides_once_beside_existing_tasks() {
         )
         .expect("task");
     store.save(&seeded).expect("save");
-    // An existing desk gets the four starter tasks, plus one What's new row only when the
+    // An existing desk gets the five starter tasks, plus one What's new row only when the
     // bundled catalog has something to announce.
     let bundled = announcements::catalog().expect("bundled catalog");
     let newest = bundled.last().map(|entry| entry.id).unwrap_or(0);
@@ -160,8 +160,8 @@ fn full_board_open_seeds_the_guides_once_beside_existing_tasks() {
     let state = store.load().expect("load");
     assert_eq!(
         notices(&state).len(),
-        4 + whats_new,
-        "four starter tasks plus What's new for an existing desk when the catalog has entries"
+        CATALOG.len() + whats_new,
+        "five starter tasks plus What's new for an existing desk when the catalog has entries"
     );
     assert_eq!(
         notices(&state)
@@ -184,7 +184,10 @@ fn full_board_open_seeds_the_guides_once_beside_existing_tasks() {
     assert_eq!(record.announcement_watermark, newest);
 
     let _ = load_board_model().expect("second open");
-    assert_eq!(notices(&store.load().expect("reload")).len(), 4 + whats_new);
+    assert_eq!(
+        notices(&store.load().expect("reload")).len(),
+        CATALOG.len() + whats_new
+    );
 }
 
 #[test]
@@ -197,7 +200,7 @@ fn a_fresh_full_board_open_records_the_bundled_announcements_without_seeding_the
 
     let _ = load_board_model().expect("first open");
     let state = TaskStore::new(&env.dir).load().expect("load");
-    assert_eq!(notices(&state).len(), 4, "starter tasks only");
+    assert_eq!(notices(&state).len(), CATALOG.len(), "starter tasks only");
     assert!(notices(&state)
         .iter()
         .all(|task| task.title != announcements::TITLE));
@@ -379,8 +382,8 @@ fn completing_a_guide_on_the_real_board_records_its_dismissal() {
     let state_dir = root.join("state");
     let mut session = pty::Session::spawn(root, &outside, &[], &[], 24, 78);
     // Painted words are split by cursor moves, so wait on the last starter task's `N` prefix.
-    let painted = session.output_until("N4");
-    for prefix in ["N1", "N2", "N3"] {
+    let painted = session.output_until("N5");
+    for prefix in ["N1", "N2", "N3", "N4"] {
         assert!(painted.contains(prefix), "{prefix} painted: {painted}");
     }
     let store = TaskStore::new(&state_dir);
@@ -397,7 +400,11 @@ fn completing_a_guide_on_the_real_board_records_its_dismissal() {
         .filter(|task| task.status == HumanStatus::Done)
         .collect();
     assert_eq!(done.len(), 1, "ctrl+d completed the selected guide");
-    assert_eq!(notices(&state).len(), 4, "the other starter tasks stay");
+    assert_eq!(
+        notices(&state).len(),
+        CATALOG.len(),
+        "the other starter tasks stay"
+    );
     let dismissed = done[0].notice.as_ref().unwrap().catalog_id.clone();
     assert_eq!(
         delivery::load(&state_dir).guides,
@@ -424,6 +431,7 @@ fn an_upgraded_real_board_shows_whats_new_once_with_only_the_unseen_entries() {
         "guide.welcome",
         "guide.tasks",
         "guide.cli-agents",
+        "guide.environments",
         "guide.wrap-up",
     ];
     let record = delivery::DeliveryDocument {
@@ -458,6 +466,59 @@ fn an_upgraded_real_board_shows_whats_new_once_with_only_the_unseen_entries() {
     std::env::set_var("TSK_STATE_DIR", &env.dir);
     let _ = load_board_model().expect("second open");
     assert_eq!(notices(&store.load().expect("reload")).len(), 1);
+}
+
+#[test]
+fn upgrading_from_v015_guides_seeds_both_multi_env_guide_and_whats_new_once() {
+    let _lock = env_lock();
+    suppress_background_fetch();
+    let entries = announcements::catalog().expect("bundled catalog");
+    let [.., seen, newest] = entries else {
+        panic!("two bundled entries");
+    };
+    let env = StateDirEnv::set("upgrade-v015");
+    let store = TaskStore::new(&env.dir);
+    store.save(&DomainState::new()).expect("write store");
+    let v015_guides = [
+        "guide.welcome",
+        "guide.tasks",
+        "guide.cli-agents",
+        "guide.wrap-up",
+    ];
+    let record = delivery::DeliveryDocument {
+        guides: v015_guides.map(str::to_string).into(),
+        announcement_watermark: seen.id,
+    };
+    delivery::save(&env.dir, &record).expect("write record");
+
+    let _ = load_board_model().expect("first open");
+    let state = store.load().expect("load");
+    let rows = notices(&state);
+    assert_eq!(rows.len(), 2, "multi-env guide plus What's new");
+    let env_guide = rows
+        .iter()
+        .find(|task| {
+            task.notice
+                .as_ref()
+                .is_some_and(|n| n.catalog_id == "guide.environments")
+        })
+        .expect("guide.environments");
+    assert_eq!(env_guide.status, HumanStatus::Ready);
+    let whats_new = rows
+        .iter()
+        .find(|task| task.title == announcements::TITLE)
+        .expect("What's new");
+    assert_eq!(whats_new.status, HumanStatus::Review);
+    assert!(whats_new
+        .notes
+        .as_deref()
+        .is_some_and(|notes| notes.contains(&newest.title)));
+    let record = delivery::load(&env.dir);
+    assert_eq!(record.guides, catalog_ids());
+    assert_eq!(record.announcement_watermark, newest.id);
+
+    let _ = load_board_model().expect("second open");
+    assert_eq!(notices(&store.load().expect("reload")).len(), 2);
 }
 
 /// Launched from `work/alpha` while the store knows the same repository as the

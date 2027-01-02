@@ -375,7 +375,7 @@ The task picker is a search box titled `T12 runs after`, or `3 tasks run after` 
 
 ## Notices
 
-Your first board open adds four starter tasks to the desk, numbered `N1`… instead of `T`. They teach the board by being ordinary tasks: open, peek, change status, archive, or delete them. Done, archive, and delete all dismiss a notice for good.
+Your first board open adds five starter tasks to the desk, numbered `N1`… instead of `T`. They teach the board by being ordinary tasks: open, peek, change status, archive, or delete them. Done, archive, and delete all dismiss a notice for good.
 
 After an upgrade, one `What's new in tsk` notice can appear in NEEDS YOU, in review. The CLI never shows notices. See [Starter tasks](/docs/storage/#starter-tasks).
 

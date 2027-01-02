@@ -46,7 +46,7 @@ For TUI recipes, start and stop the board PTY explicitly:
 .agents/skills/verify-tsk/scripts/control-tsk board quit --run <run-id>
 ```
 
-The board is ready when `board start` returns exit `0` after seeing the rendered frame (`desk`, `NEEDS YOU`, `ON DECK`, or `no open tasks`). On an empty store, the first full board open seeds four starter notice tasks (`N1`–`N4`) on `desk` and selects Welcome (`N1`, `review`); when tasks were already seeded via the CLI beforehand, it also seeds `N5 What's new in tsk` above `N1` and selects `N5` first. `tsk list` never includes notice tasks.
+The board is ready when `board start` returns exit `0` after seeing the rendered frame (`desk`, `NEEDS YOU`, `ON DECK`, or `no open tasks`). On an empty store, the first full board open seeds five starter notice tasks (`N1`–`N5`) on `desk` and selects Welcome (`N1`, `review`); when tasks were already seeded via the CLI beforehand, it also seeds `N6 What's new in tsk` above `N1` and selects `N6` first. `tsk list` never includes notice tasks.
 
 ## Doctor
 

@@ -13,7 +13,7 @@ pub struct Guide {
     pub steps: &'static [(&'static str, bool)],
 }
 
-pub const CATALOG: [Guide; 4] = [
+pub const CATALOG: [Guide; 5] = [
     Guide {
         catalog_id: "guide.welcome",
         title: "Welcome to tsk, start here",
@@ -55,6 +55,7 @@ pub const CATALOG: [Guide; 4] = [
                 - Type `!p name` in the title to file it under a project the board already knows, by its title or folder name. A full path to an existing folder, like `!p ~/code/widget`, adds a new one. Bare `!p` keeps it on your desk.\n\
                 - Type `!t release` in the title to tag it with the thread `release`. Threads group related work, also across projects. Press `t` on the board to filter by one.\n\
                 - Type `!d 2026-11-30` in the title to give it a due day.\n\
+                - Typing any `!` token (`!p`, `!t`, `!a`, `!e`, `!b`, or `!w`) opens an inline name list that completes projects, threads, assignees, machines, branches, and tasks as you type.\n\
                 \n\
                 **Read one**\n\
                 - `→` peeks at the notes under the task. `←` or `Esc` closes the peek.\n\
@@ -65,7 +66,8 @@ pub const CATALOG: [Guide; 4] = [
                 - On the page, `ctrl+e` edits the title, then `Tab` moves to notes. `shift+Enter` saves.\n\
                 - `Enter` on a step checks it. The `+ step` row at the bottom adds one.\n\
                 - Steps never finish a task. Check every step below and this task stays `started` until you press `ctrl+d`. You decide when work is done.\n\
-                - While a task is started, blocked, or in review, its row shows how many steps are done, such as `steps 1/4`.",
+                - While a task is started, blocked, or in review, its row shows how many steps are done, such as `steps 1/4`.\n\
+                - Live rows with a due day show `due Mar 15` or `overdue Mar 15`, adding the year when different. Done tasks omit it.",
         status: HumanStatus::Started,
         steps: &[
             ("Press Enter on this step to check it", false),
@@ -107,13 +109,6 @@ pub const CATALOG: [Guide; 4] = [
                 - When a review waits on another agent profile, press `ctrl+w` on the task page to launch it as an independent reviewer. Sending the review back forwards its findings.\n\
                 - Agents can attach links and files to a task or review, and so can you: `tsk artifacts T12 add <url>`. Press `o` or click one on the task page to open it.\n\
                 \n\
-                **Work across machines**\n\
-                - The machine that has the board is its Home. There, `tsk serve --tailscale-serve` offers the board to your other machines, and `tsk serve pair --name laptop --role owner` shows a one-time code.\n\
-                - On another machine, run `tsk join <address>` before you open a board there. It asks for the code. Over ssh, use `tsk join --ssh sam@studio`.\n\
-                - Once a machine has joined, press `e` on a task to choose where it runs. `tsk edit T12 --env devbox` does the same.\n\
-                - A machine can join several Homes: `tsk join <address> --home work` adds one. Its board switches between them with `shift+H`.\n\
-                - Every step is at https://gettsk.sh/docs/environments/\n\
-                \n\
                 **Back up your board**\n\
                 Your board is stored on its Home. Run `tsk backup setup` there: with the GitHub CLI (`gh`) logged in, it makes a private `tsk-backup` repository and pushes a copy after every save. For another git host, `tsk backup add <git-url>`. `tsk restore` brings a copy back.",
         status: HumanStatus::Ready,
@@ -121,6 +116,37 @@ pub const CATALOG: [Guide; 4] = [
             ("Run tsk add -t \"Try the CLI\" in another terminal", false),
             ("Watch it appear in the ON DECK inbox", false),
             ("Run tsk status T<n> started on it", false),
+        ],
+    },
+    Guide {
+        catalog_id: "guide.environments",
+        title: "One board across your machines, and several Homes",
+        notes: "Use one board from your laptop and your servers. The machine that stores the board is its Home.\n\
+                \n\
+                **Pair another machine**\n\
+                - On your Home, run `tsk serve --tailscale-serve` to offer the board on your tailnet.\n\
+                - Create a one-time code with `tsk serve pair --name laptop --role owner`. Roles (`read-only`, `worker`, `editor`, `owner`) cap what each device may do.\n\
+                - On the other machine (with no board of its own), run `tsk join <address>` and enter the code. Over ssh, use `tsk join --ssh sam@studio`.\n\
+                \n\
+                **Work offline**\n\
+                - A paired machine keeps working when Home is out of reach. New tasks take temporary names like `L-a3f2` until Home numbers them.\n\
+                - `tsk sync` sends queued changes and merges independent field edits. If both sides changed the same field, keep yours with `tsk sync resolve 5 --keep-mine`, Home's with `tsk sync resolve 5 --keep-home`, or choose **settle sync conflict…** in the palette.\n\
+                \n\
+                **Join several Homes**\n\
+                - Add another Home with `tsk join <address> --home work`, and list them with `tsk home list`.\n\
+                - One board holds them all: `shift+H` switches Homes, and `all` lists every Home's tasks together. Target one from the CLI with `work:T12`, `--home work`, `tsk list --all-homes`, or `tsk sync --all-homes`.\n\
+                \n\
+                **Run agents on another machine**\n\
+                - Pick where a task runs with `e`, `!e devbox`, or `tsk edit T12 --env devbox`.\n\
+                - Enable the runner in that machine's `config.toml` and start `tsk runner start`. It uses that machine's own profiles and asks before each action by default.\n\
+                - Every remote launch needs your signature: start it on Home when your key is there, or sign with `tsk approve T12` (**approve launch** in the palette).\n\
+                \n\
+                Every step is at https://gettsk.sh/docs/environments/",
+        status: HumanStatus::Ready,
+        steps: &[
+            ("Read https://gettsk.sh/docs/environments/ when you want a second machine", false),
+            ("Pair another machine from your Home, then press e on a task to pick where it runs", false),
+            ("Join a second Home and press shift+H to switch between them", false),
         ],
     },
     Guide {
@@ -277,9 +303,9 @@ mod tests {
     }
 
     #[test]
-    fn first_open_seeds_four_desk_notices_and_a_second_open_adds_none() {
+    fn first_open_seeds_five_desk_notices_and_a_second_open_adds_none() {
         let store = temp_store("empty");
-        assert_eq!(seed_on_open(&store), Ok(4));
+        assert_eq!(seed_on_open(&store), Ok(CATALOG.len()));
         let state = store.load().expect("load");
         let seeded = notices(&state);
         assert_eq!(
@@ -287,7 +313,9 @@ mod tests {
                 .iter()
                 .map(|task| task.board_identifier())
                 .collect::<Vec<_>>(),
-            (1..=4).map(|n| Some(format!("N{n}"))).collect::<Vec<_>>()
+            (1..=CATALOG.len())
+                .map(|n| Some(format!("N{n}")))
+                .collect::<Vec<_>>()
         );
         assert!(seeded.iter().all(|task| task.scope == TaskScope::Global));
         assert!(seeded.iter().all(|task| task.number.is_none()));
@@ -305,7 +333,7 @@ mod tests {
         assert_eq!(delivery::load(store.path()).guides, catalog_ids());
 
         assert_eq!(seed_on_open(&store), Ok(0));
-        assert_eq!(notices(&store.load().expect("reload")).len(), 4);
+        assert_eq!(notices(&store.load().expect("reload")).len(), CATALOG.len());
         let _ = fs::remove_dir_all(store.path());
     }
 
@@ -326,7 +354,7 @@ mod tests {
         }
         store.save(&state).expect("save");
 
-        assert_eq!(seed_on_open(&store), Ok(4));
+        assert_eq!(seed_on_open(&store), Ok(CATALOG.len()));
         let state = store.load().expect("load");
         let ordinary: Vec<Option<u64>> = state
             .tasks()
@@ -336,14 +364,14 @@ mod tests {
             .collect();
         assert_eq!(ordinary, vec![Some(1), Some(2)]);
         assert_eq!(state.next_task_number, 3);
-        assert_eq!(notices(&state).len(), 4);
+        assert_eq!(notices(&state).len(), CATALOG.len());
         let _ = fs::remove_dir_all(store.path());
     }
 
     #[test]
     fn a_dismissed_guide_is_not_seeded_again_even_after_it_leaves_the_store() {
         let store = temp_store("dismiss");
-        assert_eq!(seed_on_open(&store), Ok(4));
+        assert_eq!(seed_on_open(&store), Ok(CATALOG.len()));
         let mut state = store.load().expect("load");
         let ids: Vec<uuid::Uuid> = notices(&state).iter().map(|task| task.id).collect();
         state.complete(ids[0]).expect("complete");
@@ -361,7 +389,7 @@ mod tests {
     #[test]
     fn a_lost_delivery_record_is_rebuilt_from_the_store_without_duplicates() {
         let store = temp_store("crash");
-        assert_eq!(seed_on_open(&store), Ok(4));
+        assert_eq!(seed_on_open(&store), Ok(CATALOG.len()));
         fs::remove_file(store.path().join(delivery::DELIVERY_FILE)).expect("simulate crash");
 
         assert_eq!(seed_on_open(&store), Ok(0));
@@ -370,7 +398,11 @@ mod tests {
             .iter()
             .map(|task| task.notice.as_ref().expect("notice").catalog_id.clone())
             .collect();
-        assert_eq!(notices(&state).len(), 4, "no catalog id is created twice");
+        assert_eq!(
+            notices(&state).len(),
+            CATALOG.len(),
+            "no catalog id is created twice"
+        );
         assert_eq!(ids, catalog_ids());
         assert_eq!(delivery::load(store.path()).guides, catalog_ids());
         let _ = fs::remove_dir_all(store.path());
@@ -403,7 +435,7 @@ mod tests {
     #[test]
     fn the_wrap_up_guide_says_hi_at_the_live_x_account() {
         let store = temp_store("wrap-up-x");
-        assert_eq!(seed_on_open(&store), Ok(4));
+        assert_eq!(seed_on_open(&store), Ok(CATALOG.len()));
         let state = store.load().expect("load");
         let wrap_up = notices(&state)
             .into_iter()
@@ -427,6 +459,26 @@ mod tests {
             .iter()
             .any(|guide| guide.notes.contains("tsk backup setup")
                 && guide.notes.contains("tsk restore")));
+    }
+
+    #[test]
+    fn a_dedicated_multi_env_guide_covers_pairing_homes_sync_and_runners() {
+        let guide = CATALOG
+            .iter()
+            .find(|guide| guide.catalog_id == "guide.environments")
+            .expect("dedicated multi-env guide");
+        assert_eq!(guide.status, HumanStatus::Ready);
+        for phrase in [
+            "tsk serve --tailscale-serve",
+            "tsk join <address>",
+            "tsk sync",
+            "shift+H",
+            "tsk runner start",
+            "tsk approve T12",
+            "https://gettsk.sh/docs/environments/",
+        ] {
+            assert!(guide.notes.contains(phrase), "missing {phrase}");
+        }
     }
 
     #[test]

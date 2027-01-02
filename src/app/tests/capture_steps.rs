@@ -81,7 +81,10 @@ fn copy_task_number_intent_sends_a_notice_identifier_through_the_app_handoff() {
 fn archiving_or_deleting_a_guide_on_the_board_records_its_dismissal() {
     let run_case = |label: &str, intents: &[BoardIntent]| {
         let temp = TempStore::new(label);
-        assert_eq!(crate::guides::seed_on_open(&temp.store), Ok(4));
+        assert_eq!(
+            crate::guides::seed_on_open(&temp.store),
+            Ok(crate::guides::CATALOG.len())
+        );
         std::fs::remove_file(temp.dir.join(crate::delivery::DELIVERY_FILE))
             .expect("drop the delivery record");
         let mut domain = temp.store.load().expect("load seeded board");

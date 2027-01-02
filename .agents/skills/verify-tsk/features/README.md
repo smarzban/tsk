@@ -13,7 +13,7 @@ This directory is the maintained map of user-facing `tsk` behaviour and how to p
 - Start every recipe from the baseline unless its preconditions say otherwise.
 - Treat every command as literal. Quote `'text:<string>'` whenever the string contains spaces.
 - Prefer stable CLI flags (`--desk`, `--json`, `--status`) and board text (`NEEDS YOU`, `IN MOTION`, `ON DECK`, `add to desk`) over coordinates.
-- On an empty store, the first full board open seeds four starter notice tasks (`N1`–`N4`) on `desk` and selects Welcome (`N1`, `review`); when tasks were already seeded via the CLI beforehand, it also seeds `N5 What's new in tsk` above `N1` and selects `N5` first. `tsk list` never includes notices. Always confirm `▸` sits on the target row before sending a mutating key.
+- On an empty store, the first full board open seeds five starter notice tasks (`N1`–`N5`) on `desk` and selects Welcome (`N1`, `review`); when tasks were already seeded via the CLI beforehand, it also seeds `N6 What's new in tsk` above `N1` and selects `N6` first. `tsk list` never includes notices. Always confirm `▸` sits on the target row before sending a mutating key.
 - Return to the baseline with `control-tsk reset --run <run-id>` between recipes, and run `control-tsk cleanup --run <run-id>` at the end. Leave captured evidence under `.verify/<run-id>/`.
 
 ## Proof
