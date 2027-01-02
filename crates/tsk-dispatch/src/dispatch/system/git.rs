@@ -66,9 +66,23 @@ fn cleanup_query_timeout() -> Duration {
     CLEANUP_QUERY_TIMEOUT
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Unit tests inject a deterministic timeout on one `cleanup_query` git subcommand without
+    /// racing real fast git child exits against a zero deadline.
+    static FORCE_CLEANUP_QUERY_TIMEOUT_ON: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// Dedicated timeout for cleanup's worktree listings, full untracked-file status and
 /// ancestry checks, which can exceed the short board metadata deadline.
 pub(super) fn cleanup_query(project: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    #[cfg(test)]
+    if let Some(subcommand) = FORCE_CLEANUP_QUERY_TIMEOUT_ON.with(std::cell::Cell::get) {
+        if args.first() == Some(&subcommand) {
+            return Err("git timed out".into());
+        }
+    }
     crate::git_base::git_process_output_timeout(project, args, cleanup_query_timeout())
 }
 
@@ -379,7 +393,9 @@ pub(super) fn merge_verdict(
 ) -> Result<MergeVerdict, String> {
     let mut base_available = false;
     let branch_merged = if let Some(base_ref) = dispatch.base_ref.as_deref() {
-        if base_ref_exists(project, base_ref, probes)? {
+        if base_ref_exists(project, base_ref, probes)
+            .map_err(|error| cleanup_inspection_error("ref check", error))?
+        {
             base_available = true;
             // Same deadline reasoning as the status read: this still runs before any
             // worktree or branch mutation, so a timeout here refuses safely too.
@@ -434,8 +450,7 @@ pub(super) fn base_ref_exists(
     probes: Option<&RepoProbeCache>,
 ) -> Result<bool, String> {
     let probe = || {
-        let output = cleanup_query(project, &["show-ref", "--quiet", "--verify", base_ref])
-            .map_err(|error| cleanup_inspection_error("ref check", error))?;
+        let output = cleanup_query(project, &["show-ref", "--quiet", "--verify", base_ref])?;
         match output.status.code() {
             Some(0) => Ok(true),
             Some(1) => Ok(false),
@@ -693,8 +708,7 @@ impl SystemDispatchHost {
         if let Some(kept) = branch_checked_out(project, &reference)? {
             return Ok(kept);
         }
-        let tip =
-            crate::git_base::git_process_output(project, &["rev-parse", "--verify", &reference])?;
+        let tip = cleanup_query(project, &["rev-parse", "--verify", &reference])?;
         if !tip.status.success() {
             return Ok(BranchDeletion::Kept(
                 BranchRetentionReason::BranchUnavailable,
@@ -702,8 +716,15 @@ impl SystemDispatchHost {
         }
         let tip = String::from_utf8(tip.stdout).map_err(|error| error.to_string())?;
         let tip = tip.trim();
-        if !base_ref_exists(project, base_ref, self.probes.as_ref())? {
-            return Ok(BranchDeletion::Kept(BranchRetentionReason::BaseUnavailable));
+        match base_ref_exists(project, base_ref, self.probes.as_ref()) {
+            Ok(true) => {}
+            Ok(false) => return Ok(BranchDeletion::Kept(BranchRetentionReason::BaseUnavailable)),
+            Err(error) if error == "git timed out" => {
+                return Ok(BranchDeletion::Kept(
+                    BranchRetentionReason::AncestryCheckTimedOut,
+                ));
+            }
+            Err(error) => return Err(error),
         }
         // The worktree is already gone by the time this runs, so a timeout here must retain
         // the branch rather than surface a bare process error or a false merged/not-merged
@@ -734,7 +755,7 @@ impl SystemDispatchHost {
         project: &Path,
         branch: &str,
     ) -> Result<Option<String>, String> {
-        let tip = crate::git_base::git_process_output(
+        let tip = cleanup_query(
             project,
             &[
                 "rev-parse",
@@ -809,44 +830,115 @@ mod tests {
         }
     }
 
-    #[cfg(debug_assertions)]
+    struct ForceTimeoutGuard(Option<&'static str>);
+
+    impl ForceTimeoutGuard {
+        fn on(subcommand: &'static str) -> Self {
+            let previous =
+                FORCE_CLEANUP_QUERY_TIMEOUT_ON.with(|slot| slot.replace(Some(subcommand)));
+            Self(previous)
+        }
+    }
+
+    impl Drop for ForceTimeoutGuard {
+        fn drop(&mut self) {
+            FORCE_CLEANUP_QUERY_TIMEOUT_ON.with(|slot| slot.set(self.0));
+        }
+    }
+
+    fn init_repo_with_commit(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("tsk-{label}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "tsk-test"][..],
+            &["config", "user.email", "tsk@example.test"][..],
+            &["commit", "--allow-empty", "-q", "-m", "init"][..],
+            &["branch", "feature"][..],
+        ] {
+            let status = std::process::Command::new("git")
+                .current_dir(&dir)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        }
+        dir
+    }
+
     #[test]
     fn cleanup_ref_and_config_queries_honor_cleanup_query_timeout() {
-        let dir =
-            std::env::temp_dir().join(format!("tsk-cleanup-qtimeout-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let init = std::process::Command::new("git")
-            .current_dir(&dir)
-            .args(["init", "-q"])
-            .status()
-            .unwrap();
-        assert!(init.success());
+        let dir = init_repo_with_commit("cleanup-qtimeout");
+        let dispatch = Dispatch {
+            argv: vec![],
+            worktree: dir.to_string_lossy().into_owned(),
+            branch: "main".into(),
+            base: Some("main".into()),
+            base_ref: Some("refs/heads/main".into()),
+            base_commit: None,
+            base_remote: None,
+            host: crate::domain::AgentHost::Herdr,
+            session: "s1".into(),
+            at: std::time::SystemTime::now(),
+            cleaned: false,
+            env: None,
+            operation_id: None,
+        };
 
-        // Override only cleanup's deadline to zero while git_base's default stays stretched (5s):
-        // any cleanup query that slips back onto git_base::git_process_output ignores this guard
-        // and succeeds instead of reporting a cleanup timeout.
-        let _guard = cleanup_query_timeout_guard(Duration::ZERO);
-        let ref_err = base_ref_exists(&dir, "refs/heads/main", None)
-            .expect_err("base_ref_exists must use cleanup_query");
-        assert!(
-            ref_err.contains("Git ref check timed out after 10s"),
-            "unexpected ref check error: {ref_err}"
-        );
-        let mut host = SystemDispatchHost::in_state_dir(&dir);
-        let cfg_err = host
-            .long_paths_enabled_impl(&dir)
-            .expect_err("long_paths_enabled_impl must use cleanup_query");
-        assert!(
-            cfg_err.contains("Git config check timed out after 10s"),
-            "unexpected config check error: {cfg_err}"
-        );
-        let tip_err = delete_exact_tip(
-            &dir,
-            "refs/heads/no-such-branch",
-            "1111111111111111111111111111111111111111",
-        )
-        .expect_err("delete_exact_tip fallback rev-parse must use cleanup_query");
-        assert_eq!(tip_err, "git timed out");
+        // Pre-removal inspection formats a show-ref timeout as "cleanup refused before removal".
+        {
+            let _guard = ForceTimeoutGuard::on("show-ref");
+            let err = merge_verdict(&dir, &dispatch, None, None)
+                .expect_err("merge_verdict must route base_ref_exists through cleanup_query");
+            assert!(
+                err.contains("Git ref check timed out after 10s; cleanup refused before removal"),
+                "unexpected pre-removal ref timeout: {err}"
+            );
+        }
+
+        // Post-removal branch deletion must NOT say "cleanup refused before removal" when the
+        // worktree is already gone; it retains the branch with AncestryCheckTimedOut.
+        {
+            let mut host = SystemDispatchHost::in_state_dir(&dir);
+            let _guard = ForceTimeoutGuard::on("show-ref");
+            let kept = host
+                .delete_merged_branch_impl(&dir, "feature", "refs/heads/main")
+                .expect("post-removal ref timeout must retain branch, not error");
+            assert_eq!(
+                kept,
+                BranchDeletion::Kept(BranchRetentionReason::AncestryCheckTimedOut)
+            );
+        }
+
+        {
+            let mut host = SystemDispatchHost::in_state_dir(&dir);
+            let _guard = ForceTimeoutGuard::on("config");
+            let cfg_err = host
+                .long_paths_enabled_impl(&dir)
+                .expect_err("long_paths_enabled_impl must use cleanup_query");
+            assert!(
+                cfg_err.contains("Git config check timed out after 10s"),
+                "unexpected config check error: {cfg_err}"
+            );
+        }
+
+        {
+            let _guard = ForceTimeoutGuard::on("rev-parse");
+            let tip_err = delete_exact_tip(
+                &dir,
+                "refs/heads/no-such-branch",
+                "1111111111111111111111111111111111111111",
+            )
+            .expect_err("delete_exact_tip fallback rev-parse must use cleanup_query");
+            assert_eq!(tip_err, "git timed out");
+
+            let mut host = SystemDispatchHost::in_state_dir(&dir);
+            let branch_err = host
+                .branch_tip_impl(&dir, "main")
+                .expect_err("branch_tip_impl must use cleanup_query");
+            assert_eq!(branch_err, "git timed out");
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

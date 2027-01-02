@@ -896,7 +896,7 @@ fn two_tsk_processes_on_one_state_dir_share_one_fetch() {
         ],
     );
     let state = r.root.join("state");
-    let calls_per_fetch = crate::lock_probe::upload_pack_calls_per_fetch();
+    let calls_per_fetch = crate::lock_probe::upload_pack_calls_per_fetch(&r.local);
     for (index, title) in ["first", "second"].iter().enumerate() {
         let output = Command::new(env!("CARGO_BIN_EXE_tsk"))
             .args(["add", "--state-dir"])
@@ -922,24 +922,6 @@ fn two_tsk_processes_on_one_state_dir_share_one_fetch() {
         );
     }
     assert!(state.join("fetch-stamps.json").exists());
-}
-
-#[cfg(unix)]
-#[test]
-fn upload_pack_calls_match_git_follow_remote_head_cutoff() {
-    use crate::lock_probe::upload_pack_calls_for_version;
-    assert_eq!(upload_pack_calls_for_version("git version 2.43.0\n"), 2);
-    assert_eq!(upload_pack_calls_for_version("git version 2.47.9"), 2);
-    assert_eq!(upload_pack_calls_for_version("git version 2.48.0\n"), 1);
-    assert_eq!(
-        upload_pack_calls_for_version("git version 2.48.0.windows.1"),
-        1
-    );
-    assert_eq!(
-        upload_pack_calls_for_version("git version 2.49.1 (Apple Git-155)"),
-        1
-    );
-    assert_eq!(upload_pack_calls_for_version("unexpected"), 2);
 }
 
 #[cfg(unix)]

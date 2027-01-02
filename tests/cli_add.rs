@@ -2969,7 +2969,7 @@ fn flag_and_plan_add_fetch_a_base_outside_the_store_lock() {
         .unwrap()
         .success());
     let records = lock_probe::record_lock_during_fetch(&local, &dir);
-    let calls_per_fetch = lock_probe::upload_pack_calls_per_fetch();
+    let calls_per_fetch = lock_probe::upload_pack_calls_per_fetch(&local);
     for (index, branch) in ["unlocked-flag", "unlocked-plan"].iter().enumerate() {
         assert!(Command::new("git")
             .current_dir(&remote)

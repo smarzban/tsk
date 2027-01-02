@@ -48,39 +48,14 @@ pub fn lock_records(records: &Path) -> Vec<String> {
         .collect()
 }
 
-/// How many `upload-pack` invocations one `fetch_with_remote_head` performs on a given
-/// `git --version` line: 1 on Git >= 2.48 (`remote.<r>.followRemoteHEAD=always`), 2 on older
-/// Git (`git fetch` followed by `git remote set-head <r> --auto`).
+/// Expected `upload-pack` calls per `fetch_with_remote_head` for the installed `git`, using
+/// `tsk`'s own version check: 1 on Git >= 2.48 (`followRemoteHEAD=always`), 2 on older Git
+/// (`git fetch` followed by `git remote set-head <r> --auto`).
 #[allow(dead_code)]
-pub fn upload_pack_calls_for_version(version_output: &str) -> usize {
-    let follows_remote_head = version_output
-        .trim()
-        .strip_prefix("git version ")
-        .and_then(|version| {
-            let mut parts = version.split('.');
-            let major: u32 = parts.next()?.parse().ok()?;
-            let minor: u32 = parts.next()?.parse().ok()?;
-            Some((major, minor) >= (2, 48))
-        })
-        .unwrap_or(false);
-    if follows_remote_head {
+pub fn upload_pack_calls_per_fetch(project: &Path) -> usize {
+    if tsk_tui::git_base::git_follows_remote_head_for_tests(project) {
         1
     } else {
         2
     }
-}
-
-/// Expected `upload-pack` calls per `fetch_with_remote_head` for the installed `git`.
-#[allow(dead_code)]
-pub fn upload_pack_calls_per_fetch() -> usize {
-    static CALLS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *CALLS.get_or_init(|| {
-        Command::new("git")
-            .arg("--version")
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| upload_pack_calls_for_version(&String::from_utf8_lossy(&output.stdout)))
-            .unwrap_or(2)
-    })
 }
