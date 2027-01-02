@@ -47,3 +47,15 @@ pub fn lock_records(records: &Path) -> Vec<String> {
         .map(str::to_string)
         .collect()
 }
+
+/// Expected `upload-pack` calls per `fetch_with_remote_head` for the installed `git`, using
+/// `tsk`'s own version check: 1 on Git >= 2.48 (`followRemoteHEAD=always`), 2 on older Git
+/// (`git fetch` followed by `git remote set-head <r> --auto`).
+#[allow(dead_code)]
+pub fn upload_pack_calls_per_fetch(project: &Path) -> usize {
+    if tsk_tui::git_base::git_follows_remote_head_for_tests(project) {
+        1
+    } else {
+        2
+    }
+}

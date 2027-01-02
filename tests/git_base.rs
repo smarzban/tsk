@@ -896,7 +896,8 @@ fn two_tsk_processes_on_one_state_dir_share_one_fetch() {
         ],
     );
     let state = r.root.join("state");
-    for title in ["first", "second"] {
+    let calls_per_fetch = crate::lock_probe::upload_pack_calls_per_fetch(&r.local);
+    for (index, title) in ["first", "second"].iter().enumerate() {
         let output = Command::new(env!("CARGO_BIN_EXE_tsk"))
             .args(["add", "--state-dir"])
             .arg(&state)
@@ -912,13 +913,15 @@ fn two_tsk_processes_on_one_state_dir_share_one_fetch() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        let observed = std::fs::read_to_string(&counter).unwrap().lines().count();
+        assert_eq!(
+            observed,
+            calls_per_fetch,
+            "process {} must perform exactly one shared fetch ({calls_per_fetch} upload-pack call(s))",
+            index + 1
+        );
     }
     assert!(state.join("fetch-stamps.json").exists());
-    assert_eq!(
-        std::fs::read_to_string(&counter).unwrap().lines().count(),
-        1,
-        "the second process reuses the first one's fetch"
-    );
 }
 
 #[cfg(unix)]

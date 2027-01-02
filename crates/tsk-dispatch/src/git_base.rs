@@ -909,20 +909,31 @@ fn follows_remote_head(project: &Path) -> bool {
     git_follows_remote_head(project)
 }
 
+fn parse_follows_remote_head(text: &str) -> bool {
+    text.trim()
+        .strip_prefix("git version ")
+        .and_then(|version| {
+            let mut parts = version.split('.');
+            let major: u32 = parts.next()?.parse().ok()?;
+            let minor: u32 = parts.next()?.parse().ok()?;
+            Some((major, minor) >= (2, 48))
+        })
+        .unwrap_or(false)
+}
+
 fn git_follows_remote_head(project: &Path) -> bool {
     static FOLLOWS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *FOLLOWS.get_or_init(|| {
         git_output(project, &["--version"])
             .ok()
-            .and_then(|text| {
-                let version = text.strip_prefix("git version ")?;
-                let mut parts = version.split('.');
-                let major: u32 = parts.next()?.parse().ok()?;
-                let minor: u32 = parts.next()?.parse().ok()?;
-                Some((major, minor) >= (2, 48))
-            })
-            .unwrap_or(false)
+            .is_some_and(|text| parse_follows_remote_head(&text))
     })
+}
+
+/// Test hook: whether the installed Git supports `remote.<r>.followRemoteHEAD=always` (>= 2.48).
+#[doc(hidden)]
+pub fn git_follows_remote_head_for_tests(project: &Path) -> bool {
+    git_follows_remote_head(project)
 }
 
 /// Refresh picker branches, retaining an explicit cached-ref fallback warning.
@@ -2160,5 +2171,17 @@ mod tests {
         #[cfg(not(debug_assertions))]
         assert_eq!(overridden, std::time::Duration::from_secs(5));
         assert_eq!(restored, std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn parse_follows_remote_head_matches_git_2_48_cutoff() {
+        assert!(!parse_follows_remote_head("git version 2.43.0\n"));
+        assert!(!parse_follows_remote_head("git version 2.47.9"));
+        assert!(parse_follows_remote_head("git version 2.48.0\n"));
+        assert!(parse_follows_remote_head("git version 2.48.0.windows.1"));
+        assert!(parse_follows_remote_head(
+            "git version 2.49.1 (Apple Git-155)"
+        ));
+        assert!(!parse_follows_remote_head("unexpected"));
     }
 }

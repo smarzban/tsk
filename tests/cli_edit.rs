@@ -639,7 +639,10 @@ fn edit_fetches_a_base_outside_the_store_lock() {
         .success());
     let output = edit(&dir, &["T1", "--base", "origin/unlocked-edit"]);
     assert_eq!(output.code, 0, "{output:?}");
-    assert_eq!(crate::lock_probe::lock_records(&records), ["free"]);
+    assert_eq!(
+        crate::lock_probe::lock_records(&records),
+        vec!["free"; crate::lock_probe::upload_pack_calls_per_fetch(&local)]
+    );
 }
 
 /// `tsk edit --on` changes who the open block or review waits on, in place: same record, one
