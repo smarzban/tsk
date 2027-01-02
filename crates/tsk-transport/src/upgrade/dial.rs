@@ -154,6 +154,40 @@ fn apart(usual: Duration, time: Duration, count: usize) -> Duration {
     usual.min(time / (2 * count.max(1) as u32))
 }
 
+/// Anchored stagger clock shared by [`race_by`] and [`connect_first`].
+///
+/// Each next start is scheduled relative to the anchored slot rather than `Instant::now()`,
+/// so timer-coalescing or scheduler jitter on a loaded machine cannot accumulate across many
+/// attempts and push the final attempt past `deadline`. A fast failure pulls the anchor back
+/// to `now` so the attempt started in its place still gets a full `apart` head start.
+struct Stagger {
+    deadline: Instant,
+    apart: Duration,
+    next: Instant,
+}
+
+impl Stagger {
+    fn new(started: Instant, deadline: Instant, apart: Duration) -> Self {
+        Self {
+            deadline,
+            apart,
+            next: started,
+        }
+    }
+
+    fn next_until(&mut self, more_waiting: bool) -> Instant {
+        if !more_waiting {
+            return self.deadline;
+        }
+        self.next = self.deadline.min(self.next + self.apart);
+        self.next
+    }
+
+    fn advance_on_failure(&mut self, now: Instant) {
+        self.next = self.next.min(now);
+    }
+}
+
 /// What the thread that starts the connections of a [`race`] hears.
 enum Event<T> {
     Came(usize, Result<T, DialError>),
@@ -167,7 +201,8 @@ pub(super) fn race_by<T: Send + 'static>(
     usually_apart: Duration,
     connect: impl Fn(&LinkUrl, Instant) -> io::Result<T> + Clone + Send + 'static,
 ) -> Race<T> {
-    let deadline = Instant::now() + timeout;
+    let started = Instant::now();
+    let deadline = started + timeout;
     let apart = apart(usually_apart, timeout, urls.len());
     let (send, came) = channel();
     let (tell, events) = channel();
@@ -175,10 +210,11 @@ pub(super) fn race_by<T: Send + 'static>(
     let start_all = move || {
         let mut waiting = own.into_iter().enumerate();
         let mut trying = 0;
+        let mut stagger = Stagger::new(started, deadline, apart);
         loop {
             let next = waiting.next();
             let until = match &next {
-                Some(_) => deadline.min(Instant::now() + apart),
+                Some(_) => stagger.next_until(waiting.len() > 0),
                 None if trying == 0 => return,
                 None => deadline,
             };
@@ -204,6 +240,7 @@ pub(super) fn race_by<T: Send + 'static>(
                             return;
                         }
                         if failed {
+                            stagger.advance_on_failure(Instant::now());
                             break;
                         }
                     }
@@ -358,14 +395,16 @@ pub(super) fn connect_first<T: Send + 'static>(
         left => Ok(left),
     };
     let mut last = io::Error::new(io::ErrorKind::NotFound, "the name has no address");
-    let time = deadline.saturating_duration_since(Instant::now());
+    let started = Instant::now();
+    let time = deadline.saturating_duration_since(started);
     let apart = apart(NEXT_ADDRESS, time, addresses.len());
+    let mut stagger = Stagger::new(started, deadline, apart);
     let mut waiting = addresses.into_iter();
     let (send, results) = channel();
     let mut trying = 0;
     loop {
         let next = waiting.next();
-        let patience = match &next {
+        let until = match &next {
             Some(address) => {
                 let (send, address, left) = (send.clone(), *address, left()?);
                 // Left behind when another is faster. What it connects to is closed again.
@@ -375,18 +414,21 @@ pub(super) fn connect_first<T: Send + 'static>(
                         let _ = send.send(connect(&address, left));
                     })?;
                 trying += 1;
-                left.min(apart)
+                stagger.next_until(waiting.len() > 0)
             }
             None if trying == 0 => return Err(last),
-            None => left()?,
+            None => deadline,
         };
+        let patience = until.saturating_duration_since(Instant::now());
         match results.recv_timeout(patience) {
             Ok(Ok(socket)) => return Ok(socket),
             Ok(Err(error)) => {
                 trying -= 1;
                 last = error;
+                stagger.advance_on_failure(Instant::now());
             }
-            Err(_) if next.is_some() => {}
+            Err(_) if next.is_some() && waiting.len() > 0 => {}
+            Err(_) if trying > 0 && Instant::now() < deadline => {}
             Err(_) => return Err(io::ErrorKind::TimedOut.into()),
         }
     }
@@ -405,4 +447,62 @@ fn resolve(url: &LinkUrl, timeout: Duration) -> io::Result<Vec<SocketAddr>> {
     receive
         .recv_timeout(timeout)
         .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stagger_anchors_schedule_so_wakeup_jitter_never_drifts_past_deadline() {
+        let started = Instant::now();
+        let timeout = Duration::from_millis(1500);
+        let deadline = started + timeout;
+        let count = 16;
+        let step = apart(NEXT_URL, timeout, count);
+        let mut stagger = Stagger::new(started, deadline, step);
+
+        // Simulate a slow runner where every non-zero sleep overshoots by 60ms.
+        // With unanchored `now + step`, 15 steps would drift past 1500ms (~1600ms)
+        // before attempt 15 ever starts. With anchored slots, overshoot catches up
+        // via zero-duration waits and attempt 15 starts well before the halfway mark.
+        let mut clock = started;
+        for index in 0..count {
+            let until = stagger.next_until(index + 1 < count);
+            if index + 1 < count {
+                let wait = until.saturating_duration_since(clock);
+                if !wait.is_zero() {
+                    clock += wait + Duration::from_millis(60);
+                }
+            } else {
+                assert_eq!(until, deadline);
+            }
+        }
+        assert!(
+            clock < started + Duration::from_millis(900),
+            "final attempt started too late: {:?}",
+            clock.saturating_duration_since(started)
+        );
+    }
+
+    #[test]
+    fn stagger_fast_failure_gives_the_replacement_attempt_a_full_slot() {
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(1500);
+        let step = Duration::from_millis(250);
+        let mut stagger = Stagger::new(started, deadline, step);
+
+        let first_until = stagger.next_until(true);
+        assert_eq!(first_until, started + step);
+
+        let failed_at = started + Duration::from_millis(10);
+        stagger.advance_on_failure(failed_at);
+        let second_until = stagger.next_until(true);
+        assert_eq!(second_until, failed_at + step);
+
+        // A failure reported after the slot already elapsed never pushes the anchor forward.
+        let late_failure = second_until + Duration::from_millis(40);
+        stagger.advance_on_failure(late_failure);
+        assert_eq!(stagger.next_until(true), second_until + step);
+    }
 }
