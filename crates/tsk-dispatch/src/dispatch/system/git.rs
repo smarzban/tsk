@@ -245,8 +245,7 @@ pub(in crate::dispatch) fn delete_exact_tip(
     if deleted.status.success() {
         return Ok(BranchDeletion::Removed);
     }
-    let current =
-        crate::git_base::git_process_output(project, &["rev-parse", "--verify", reference])?;
+    let current = cleanup_query(project, &["rev-parse", "--verify", reference])?;
     if current.status.success() && String::from_utf8_lossy(&current.stdout).trim() != tip {
         return Ok(BranchDeletion::Kept(BranchRetentionReason::Advanced));
     }
@@ -435,10 +434,8 @@ pub(super) fn base_ref_exists(
     probes: Option<&RepoProbeCache>,
 ) -> Result<bool, String> {
     let probe = || {
-        let output = crate::git_base::git_process_output(
-            project,
-            &["show-ref", "--quiet", "--verify", base_ref],
-        )?;
+        let output = cleanup_query(project, &["show-ref", "--quiet", "--verify", base_ref])
+            .map_err(|error| cleanup_inspection_error("ref check", error))?;
         match output.status.code() {
             Some(0) => Ok(true),
             Some(1) => Ok(false),
@@ -766,10 +763,11 @@ impl SystemDispatchHost {
     }
 
     pub(super) fn long_paths_enabled_impl(&mut self, project: &Path) -> Result<bool, String> {
-        let output = crate::git_base::git_process_output(
+        let output = cleanup_query(
             project,
             &["config", "--type=bool", "--get", "core.longpaths"],
-        )?;
+        )
+        .map_err(|error| cleanup_inspection_error("config check", error))?;
         match output.status.code() {
             Some(0) => Ok(String::from_utf8_lossy(&output.stdout).trim() == "true"),
             Some(1) => Ok(false),
@@ -809,5 +807,46 @@ mod tests {
             drop(guard);
             assert_eq!(cleanup_query_timeout(), Duration::from_secs(10));
         }
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn cleanup_ref_and_config_queries_honor_cleanup_query_timeout() {
+        let dir =
+            std::env::temp_dir().join(format!("tsk-cleanup-qtimeout-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let init = std::process::Command::new("git")
+            .current_dir(&dir)
+            .args(["init", "-q"])
+            .status()
+            .unwrap();
+        assert!(init.success());
+
+        // Override only cleanup's deadline to zero while git_base's default stays stretched (5s):
+        // any cleanup query that slips back onto git_base::git_process_output ignores this guard
+        // and succeeds instead of reporting a cleanup timeout.
+        let _guard = cleanup_query_timeout_guard(Duration::ZERO);
+        let ref_err = base_ref_exists(&dir, "refs/heads/main", None)
+            .expect_err("base_ref_exists must use cleanup_query");
+        assert!(
+            ref_err.contains("Git ref check timed out after 10s"),
+            "unexpected ref check error: {ref_err}"
+        );
+        let mut host = SystemDispatchHost::in_state_dir(&dir);
+        let cfg_err = host
+            .long_paths_enabled_impl(&dir)
+            .expect_err("long_paths_enabled_impl must use cleanup_query");
+        assert!(
+            cfg_err.contains("Git config check timed out after 10s"),
+            "unexpected config check error: {cfg_err}"
+        );
+        let tip_err = delete_exact_tip(
+            &dir,
+            "refs/heads/no-such-branch",
+            "1111111111111111111111111111111111111111",
+        )
+        .expect_err("delete_exact_tip fallback rev-parse must use cleanup_query");
+        assert_eq!(tip_err, "git timed out");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
