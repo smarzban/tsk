@@ -214,9 +214,10 @@ fn commit_of(project: &Path, reference: &str, row: Option<&RefRow>) -> Result<St
     }
 }
 
-/// Local remote names that carry a non-empty `url` or `pushurl` in this repository's config
-/// (including local `[include]` / `[includeIf]` files, never global or system Git config).
-fn local_remotes(project: &Path) -> Result<Vec<String>, String> {
+/// Whether the repository has a local remote with a non-empty address (including local
+/// `[include]` / `[includeIf]` files). `git remote` also lists one that only has other settings,
+/// and global Git config does not belong to this repo.
+pub(crate) fn has_remote(project: &Path) -> Result<bool, String> {
     let addresses = [
         "config",
         "--local",
@@ -229,45 +230,38 @@ fn local_remotes(project: &Path) -> Result<Vec<String>, String> {
     match output.status.code() {
         Some(0) => {
             let stdout = String::from_utf8_lossy(&output.stdout);
-            let mut names = Vec::new();
-            for entry in stdout.split('\0') {
-                let Some((key, value)) = entry.split_once('\n') else {
-                    continue;
-                };
-                if value.trim().is_empty() {
-                    continue;
-                }
-                if let Some(name) = key
-                    .strip_prefix("remote.")
-                    .and_then(|rest| {
-                        rest.strip_suffix(".url")
-                            .or_else(|| rest.strip_suffix(".pushurl"))
-                    })
-                    .filter(|name| !name.is_empty())
-                {
-                    if !names.iter().any(|existing| existing == name) {
-                        names.push(name.to_string());
-                    }
-                }
-            }
-            Ok(names)
+            let has_address = stdout.split('\0').any(|entry| {
+                entry
+                    .split_once('\n')
+                    .is_some_and(|(_, value)| !value.trim().is_empty())
+            });
+            Ok(has_address)
         }
-        Some(1) => Ok(Vec::new()),
+        Some(1) => Ok(false),
         _ => Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
     }
 }
 
-/// Whether the repository has a local remote with a non-empty address. `git remote` also
-/// lists one that only has other settings, and global Git config does not belong to this repo.
-pub(crate) fn has_remote(project: &Path) -> Result<bool, String> {
-    local_remotes(project).map(|names| !names.is_empty())
+/// Whether `remote` has a non-empty fetch URL in this repository's own config (including local
+/// `[include]` / `[includeIf]` files, never global or system Git config).
+fn has_local_fetch_url(project: &Path, remote: &str) -> bool {
+    let key = format!("remote.{remote}.url");
+    let Ok(output) = git_process_output(
+        project,
+        &["config", "--local", "--includes", "--get-all", &key],
+    ) else {
+        return false;
+    };
+    output.status.success()
+        && String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .any(|line| !line.trim().is_empty())
 }
 
 /// The configured remotes, listed once per resolution and only when a name needs them.
 struct Remotes<'a> {
     project: &'a Path,
     names: Option<Option<Vec<String>>>,
-    local_names: Option<Option<Vec<String>>>,
 }
 
 impl<'a> Remotes<'a> {
@@ -275,7 +269,6 @@ impl<'a> Remotes<'a> {
         Self {
             project,
             names: None,
-            local_names: None,
         }
     }
 
@@ -288,24 +281,6 @@ impl<'a> Remotes<'a> {
                     .map(|text| text.lines().map(str::to_string).collect())
             })
             .as_deref()
-    }
-
-    fn local_list(&mut self) -> Option<&[String]> {
-        let project = self.project;
-        self.local_names
-            .get_or_insert_with(|| local_remotes(project).ok())
-            .as_deref()
-    }
-
-    /// True only when this repository's local config reports zero remotes with an address.
-    /// A failed or timed-out `git config` returns false so callers never fall back on a guess.
-    fn local_is_empty(&mut self) -> bool {
-        self.local_list().is_some_and(|names| names.is_empty())
-    }
-
-    fn has_local(&mut self, name: &str) -> bool {
-        self.local_list()
-            .is_some_and(|names| names.iter().any(|remote| remote == name))
     }
 
     /// As [`remote_for_ref`]. A name without `/` belongs to no remote, so asks Git nothing.
@@ -547,8 +522,7 @@ pub fn default_branch_name(project: &Path) -> Option<String> {
     {
         return Some(name);
     }
-    let mut remotes = Remotes::new(project);
-    local_head_default(project, &mut remotes)
+    local_head_default(project)
         .and_then(|(reference, _)| reference.strip_prefix("refs/heads/").map(str::to_string))
 }
 
@@ -556,8 +530,8 @@ pub fn default_branch_name(project: &Path) -> Option<String> {
 /// names (`refs/heads/<branch>`), only when it already points at a commit. Detached or unborn
 /// `HEAD`, or any repository with a local remote, returns `None` so callers keep the standard
 /// refusal.
-fn local_head_default(project: &Path, remotes: &mut Remotes<'_>) -> Option<(String, String)> {
-    if !remotes.local_is_empty() {
+fn local_head_default(project: &Path) -> Option<(String, String)> {
+    if !matches!(has_remote(project), Ok(false)) {
         return None;
     }
     let output = git_process_output(project, &["symbolic-ref", "--quiet", "HEAD"]).ok()?;
@@ -883,13 +857,10 @@ pub fn fetch_remote_outcome(project: &Path, remote: &str) -> Result<FetchOutcome
 }
 
 /// Default-base resolution: the window counts only when its fetch also refreshed
-/// `<remote>/HEAD`. Skips `git fetch` when `remote` is not configured so a remote-less
-/// repository never spawns a fetch (or fetches a local `./origin` directory).
-fn fetch_remote_with_head(
-    project: &Path,
-    remote: &str,
-    remotes: &mut Remotes<'_>,
-) -> Result<FetchOutcome, String> {
+/// `<remote>/HEAD`. Skips `git fetch` when `remote` has no local fetch URL so a remote-less
+/// repository never spawns a fetch, fetches a local `./origin` directory, or fetches an
+/// unrelated global `origin` entry.
+fn fetch_remote_with_head(project: &Path, remote: &str) -> Result<FetchOutcome, String> {
     if remote.is_empty() || remote.starts_with('-') || remote == "." {
         return Err("invalid remote".into());
     }
@@ -900,7 +871,7 @@ fn fetch_remote_with_head(
         std::time::SystemTime::now,
         FetchNeed::RefsAndHead,
         || {
-            if !remotes.has_local(remote) {
+            if !has_local_fetch_url(project, remote) {
                 return Err(format!("no remote named {remote}"));
             }
             fetch_with_remote_head(project, remote)
@@ -1159,7 +1130,7 @@ fn resolve_with(
         // Refresh origin/HEAD with the branches: an existing local symbolic ref can be stale
         // after the hosting service changes its default. The window is reused only when its
         // fetch refreshed the default too.
-        match fetch.then(|| fetch_remote_with_head(project, "origin", &mut remotes)) {
+        match fetch.then(|| fetch_remote_with_head(project, "origin")) {
             None | Some(Ok(FetchOutcome::Fetched | FetchOutcome::Reused)) => {}
             Some(Err(reason)) => {
                 warning = Some(format!("{reason}; using cached origin default ref"));
@@ -1180,7 +1151,7 @@ fn resolve_with(
                     let commit = commit_of(project, &reference, None)?;
                     (reference, commit)
                 }
-                Err(refusal) => match local_head_default(project, &mut remotes) {
+                Err(refusal) => match local_head_default(project) {
                     Some((reference, commit)) => {
                         selected_remote = None;
                         warning = None;
